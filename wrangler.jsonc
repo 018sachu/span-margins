@@ -1,0 +1,9 @@
+// Cloudflare deploy settings: `npx wrangler deploy` publishes the site/ folder
+// as the span-margins Worker (static assets only, free).
+{
+  "name": "span-margins",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./site"
+  }
+}

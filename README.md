@@ -83,25 +83,25 @@ span-margins/
 │   ├── css/style.css
 │   └── js/{app.js, margin.js}
 ├── tests/                    unit tests on a small slice of a real SPAN file
-├── scripts/run_daily.bat     fetch + build in one step (Windows)
+├── scripts/                run_daily.bat (fetch, build, deploy), schedule_task.bat
+├── wrangler.jsonc            Cloudflare deploy settings
 └── docs/                     screenshots
 ```
 
-## Updating daily
+## Deploying and automating
 
-On Windows, schedule `scripts\run_daily.bat` in Task Scheduler (for example every 30 minutes, 9:00–18:00 on
-weekdays) to pick up the intraday files. Each SPAN file is parsed once and cached in `store/`, so updates take
-seconds.
+The site is static and runs free on Cloudflare (Workers static assets). One-time setup, with
+[Node.js](https://nodejs.org) installed:
 
-## Deploying
-
-The site is static, so it can be hosted for free on **Cloudflare Pages**:
-
-```bash
-npx wrangler pages deploy site --project-name span-margins
+```bat
+npx wrangler login
+scripts\run_daily.bat deploy        :: fetch + build + publish (uses wrangler.jsonc)
+scripts\schedule_task.bat           :: run that every 30 min, 09:00-19:00, Mon-Fri
 ```
 
-`site/_headers` sets open CORS on `/api/*`.
+The scheduled task fetches each new SPAN file as NSE publishes it, rebuilds and republishes. Each file is
+parsed once and cached in `store/`, so a run takes seconds. Logs go to `logs/run.log`. The PC has to be on
+for the task to run.
 
 ## Run the tests
 

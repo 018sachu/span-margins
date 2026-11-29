@@ -12,3 +12,7 @@ __pycache__/
 *.part
 .DS_Store
 Thumbs.db
+
+# run logs
+logs/
+.wrangler/
