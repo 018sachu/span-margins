@@ -1,0 +1,14 @@
+# NSE files and generated data (rebuilt by build.py)
+raw/*
+!raw/.keep
+store/
+site/api/
+
+# your machine's settings (copy config.local.example.json)
+config.local.json
+
+__pycache__/
+*.pyc
+*.part
+.DS_Store
+Thumbs.db

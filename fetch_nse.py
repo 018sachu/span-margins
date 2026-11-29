@@ -1,0 +1,131 @@
+"""
+Download NSE Clearing SPAN files (and the F&O lot-size list) into raw/.
+
+    python fetch_nse.py                    # today's files that are out so far
+    python fetch_nse.py --date 2026-11-27  # one day
+    python fetch_nse.py --from 2026-11-01 --to 2026-11-27
+    python fetch_nse.py --lots             # also get lot sizes (contract files + fo_mktlots.csv)
+
+Files that already exist are skipped, so it is safe to run every 30 minutes
+(Windows Task Scheduler or cron), followed by `python build.py`.
+
+NOTE: NSE changes its archive addresses from time to time and rejects requests that
+don't look like a browser. If downloads start failing, open the NSE "All Reports"
+page in a browser, copy the link of one SPAN zip, and update URL_TEMPLATE below.
+"""
+from __future__ import annotations
+
+import argparse
+import time
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from span.config import raw_dir as configured_raw_dir
+
+ROOT = Path(__file__).resolve().parent
+# NSE now serves its archives from nseindia.in (nseindia.com redirects there); both are tried.
+HOSTS = ["https://nsearchives.nseindia.in", "https://nsearchives.nseindia.com"]
+SPAN_PATH = "/archives/nsccl/span/nsccl.{ymd}.{snap}.zip"
+LOTS_PATH = "/content/fo/fo_mktlots.csv"
+# Daily contract files with exact lot size per expiry ("F&O-MII - Contract File" on All Reports).
+CONTRACT_PATHS = {
+    "NSE_FO_contract_{dmy}.csv.gz": "/content/fo/NSE_FO_contract_{dmy}.csv.gz",                 # NSE contracts
+    "NSE_FO_contract_interop_{dmy}.csv.gz": "/content/fo/interop/NSE_FO_contract_{dmy}.csv.gz",  # NSE + BSE
+}
+SNAPS = ["i1", "i2", "i3", "i4", "i5", "s"]
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+    "Accept": "*/*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.nseindia.com/all-reports-derivatives",
+}
+
+
+def raw_dir() -> Path:
+    return configured_raw_dir(create=True)
+
+
+def get_any(path: str, dest: Path) -> str:
+    """Try each NSE host in turn; return the first success or the last error."""
+    status = ""
+    for host in HOSTS:
+        status = get(host + path, dest)
+        if status.startswith("ok"):
+            return status
+    return status
+
+
+def get(url: str, dest: Path) -> str:
+    req = urllib.request.Request(url, headers=HEADERS)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = r.read()
+    except urllib.error.HTTPError as e:
+        return f"HTTP {e.code}"
+    except Exception as e:  # network errors, timeouts
+        return f"error: {e}"
+    if len(data) < 1000 or (dest.suffix == ".zip" and data[:2] != b"PK") \
+            or (dest.suffix == ".gz" and data[:2] != b"\x1f\x8b"):
+        return "not a zip (not published yet, or blocked)"
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+    return f"ok {len(data) / 1e6:.1f} MB"
+
+
+def fetch_day(d: date, out: Path) -> None:
+    if d.weekday() >= 5:
+        return
+    ymd = d.strftime("%Y%m%d")
+    for snap in SNAPS:
+        dest = out / f"nsccl.{ymd}.{snap}.zip"
+        if dest.exists():
+            continue
+        status = get_any(SPAN_PATH.format(ymd=ymd, snap=snap), dest)
+        print(f"{dest.name}: {status}")
+        time.sleep(1)  # be polite to NSE
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--date")
+    ap.add_argument("--from", dest="start")
+    ap.add_argument("--to", dest="end")
+    ap.add_argument("--lots", action="store_true", help="download fo_mktlots.csv (lot sizes)")
+    a = ap.parse_args()
+    out = raw_dir()
+    p = lambda s: datetime.strptime(s, "%Y-%m-%d").date()
+
+    if a.start:
+        d, end = p(a.start), p(a.end) if a.end else date.today()
+        while d <= end:
+            fetch_day(d, out)
+            d += timedelta(days=1)
+    else:
+        fetch_day(p(a.date) if a.date else date.today(), out)
+
+    if a.lots:
+        print("fo_mktlots.csv:", get_any(LOTS_PATH, out / "fo_mktlots.csv"))
+        # newest contract files: try today, then step back over weekends/holidays
+        d = p(a.date) if a.date else date.today()
+        for _ in range(7):
+            dmy = d.strftime("%d%m%Y")
+            got = False
+            for name, path in CONTRACT_PATHS.items():
+                dest = out / name.format(dmy=dmy)
+                if dest.exists():
+                    got = True
+                    continue
+                st = get_any(path.format(dmy=dmy), dest)
+                print(f"{dest.name}: {st}")
+                got = got or st.startswith("ok")
+            if got:
+                break
+            d -= timedelta(days=1)
+
+
+if __name__ == "__main__":
+    main()

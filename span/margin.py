@@ -1,0 +1,146 @@
+"""
+SPAN margin engine (Python). site/js/margin.js is a line-by-line port of this file,
+and tests/test_margin.py checks that both give the same numbers.
+
+Position: {"u": "NIFTY", "kind": "F" | "C" | "P", "pe": "20261229", "k": 26000 (options only),
+           "qty": signed units (+ long, - short)}
+
+Per underlying (SPAN "combined commodity"):
+  scenario loss[s] = sum(qty * riskArray[s])          (16 scenarios)
+  scan risk        = max(0, max(scenario loss))
+  calendar spread  = flat charge per spread formed between expiries (from the file's dSpread list)
+  SPAN             = max(scan + spread, short-option-minimum) - value of long options, floored at 0
+Exposure margin (not in the SPAN file; set in config.json):
+  futures          = |qty| * futures price * rate
+  short options    = |qty| * underlying price * rate
+Premium            = long options pay it, short options receive it (shown separately)
+
+This follows how NSE describes SPAN; broker numbers can differ a little (rounding, extra
+margins on expiry day, their own add-ons). Always verify against your broker.
+"""
+from __future__ import annotations
+
+DEFAULT_CONFIG = {
+    "index_underlyings": ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX", "BANKEX", "SENSEX50"],
+    "exposure_index_pct": 2.0,
+    "exposure_stock_pct": 3.5,
+    "exposure_overrides_pct": {},
+}
+
+
+def find_contract(under: dict, pos: dict) -> dict | None:
+    if pos["kind"] == "F":
+        for f in under["futures"]:
+            if f["pe"] == pos["pe"]:
+                return f
+        return None
+    for o in under["options"]:
+        if o["pe"] == pos["pe"] and o["o"] == pos["kind"] and abs(o["k"] - float(pos["k"])) < 1e-6:
+            return o
+    return None
+
+
+def exposure_rate(sym: str, cfg: dict) -> float:
+    if sym in cfg.get("exposure_overrides_pct", {}):
+        return cfg["exposure_overrides_pct"][sym] / 100.0
+    if sym in cfg["index_underlyings"]:
+        return cfg["exposure_index_pct"] / 100.0
+    return cfg["exposure_stock_pct"] / 100.0
+
+
+def spread_charge(under: dict, deltas: dict[str, float]) -> tuple[float, list]:
+    """Form calendar spreads in the order the file lists them. deltas: expiry -> net delta (units)."""
+    rem = dict(deltas)
+    total = 0.0
+    used = []
+    for sp in under["spreads"]:
+        legs = sp["legs"]
+        if len(legs) < 2:
+            continue
+        # side A legs must share a sign, side B legs the opposite sign
+        a = [l for l in legs if l["rs"] == "A"]
+        b = [l for l in legs if l["rs"] == "B"]
+        if not a or not b:
+            continue
+        da = [rem.get(l["pe"], 0.0) for l in a]
+        db = [rem.get(l["pe"], 0.0) for l in b]
+        if any(abs(x) < 1e-9 for x in da + db):
+            continue
+        sign_a = 1 if da[0] > 0 else -1
+        if any((x > 0) != (sign_a > 0) for x in da) or any((x > 0) == (sign_a > 0) for x in db):
+            continue
+        n = min(abs(rem[l["pe"]]) / l["i"] for l in a + b)
+        if n <= 1e-9:
+            continue
+        for l in a + b:
+            x = rem[l["pe"]]
+            rem[l["pe"]] = x - (n * l["i"] if x > 0 else -n * l["i"])
+        charge = n * sp["rate"]
+        total += charge
+        used.append({"legs": [l["pe"] for l in a + b], "spreads": n, "rate": sp["rate"], "charge": charge})
+    return total, used
+
+
+def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -> dict:
+    scen = [0.0] * 16
+    deltas: dict[str, float] = {}
+    long_opt_value = 0.0
+    premium_paid = 0.0
+    premium_recv = 0.0
+    exposure = 0.0
+    short_opts = 0.0
+    rate = exposure_rate(sym, cfg)
+    missing = []
+
+    for pos in positions:
+        c = find_contract(under, pos)
+        if c is None:
+            missing.append(pos)
+            continue
+        q = float(pos["qty"])
+        for i in range(16):
+            scen[i] += q * c["ra"][i]
+        deltas[c["pe"]] = deltas.get(c["pe"], 0.0) + q * c["d"]
+        if pos["kind"] == "F":
+            exposure += abs(q) * c["p"] * rate
+        else:
+            if q > 0:
+                long_opt_value += q * c["p"]
+                premium_paid += q * c["p"]
+            else:
+                premium_recv += -q * c["p"]
+                short_opts += -q
+                exposure += -q * under["spot"] * rate
+
+    scan = max(0.0, max(scen))
+    spread, spreads_used = spread_charge(under, deltas)
+    som = short_opts * under.get("som", 0.0)
+    span = max(0.0, max(scan + spread, som) - long_opt_value)
+    worst = max(range(16), key=lambda i: scen[i])
+    return {
+        "underlying": sym,
+        "scan": scan,
+        "worstScenario": worst + 1,
+        "scenarios": scen,
+        "spread": spread,
+        "spreadsUsed": spreads_used,
+        "som": som,
+        "longOptionValue": long_opt_value,
+        "span": span,
+        "exposure": exposure,
+        "exposureRatePct": rate * 100,
+        "premiumPaid": premium_paid,
+        "premiumReceived": premium_recv,
+        "total": span + exposure + premium_paid,
+        "missing": missing,
+    }
+
+
+def portfolio_margin(snapshot: dict, positions: list[dict], cfg: dict | None = None) -> dict:
+    cfg = {**DEFAULT_CONFIG, **(cfg or {})}
+    by_u: dict[str, list] = {}
+    for p in positions:
+        by_u.setdefault(p["u"], []).append(p)
+    rows = [underlying_margin(u, snapshot["underlyings"][u], ps, cfg) for u, ps in by_u.items()]
+    tot = {k: sum(r[k] for r in rows) for k in ("span", "exposure", "premiumPaid", "premiumReceived", "total")}
+    return {"byUnderlying": rows, **tot}

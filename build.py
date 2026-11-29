@@ -1,0 +1,356 @@
+"""
+Build the site's data from a folder of NSE SPAN files.
+
+    python build.py                      # reads raw/ (or "raw_dir" in config.json)
+    python build.py --raw "E:\\Python\\Span file"
+    python build.py --rebuild            # re-parse everything, ignore the cache
+
+Steps
+  1. Parse every new .spn/.zip in the raw folder into a small per-underlying summary
+     (cached in store/summaries/, so each file is parsed only once).
+  2. For the newest snapshot, write full contract data for the margin calculator.
+  3. Rebuild history, margin-change lists, CSV exports and the static API under site/api/v1/.
+
+Snapshots per day: i1 = begin day, i2..i5 = intraday, s = end of day.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import gzip
+import io
+import re
+import json
+import shutil
+import sys
+import time
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from span.config import load_config, raw_dir as configured_raw_dir
+from span.parser import parse_span, snapshot_from_name
+
+ROOT = Path(__file__).resolve().parent
+STORE = ROOT / "store"
+SUMMARIES = STORE / "summaries"
+SITE = ROOT / "site"
+API = SITE / "api" / "v1"
+SNAP_ORDER = {"i1": 1, "i2": 2, "i3": 3, "i4": 4, "i5": 5, "s": 9}
+SNAP_LABEL = {"i1": "Begin day", "i2": "Intraday 1", "i3": "Intraday 2", "i4": "Intraday 3",
+              "i5": "Intraday 4", "s": "End of day"}
+
+
+def rnd(x, n=2):
+    return round(float(x), n)
+
+
+def snap_key(date: str, snap: str) -> tuple:
+    return (date, SNAP_ORDER.get(snap, 0))
+
+
+# ---------------------------------------------------------------- summaries
+def summarise(snapshot: dict) -> dict:
+    """One small row per underlying: what the history and change pages need."""
+    rows = {}
+    for sym, u in snapshot["underlyings"].items():
+        spot = u["spot"] or (u["futures"][0]["p"] if u["futures"] else 0)
+        row = {
+            "spot": rnd(spot),
+            "priceScan": rnd(u["priceScan"]),
+            "scanPct": rnd(u["priceScan"] / spot * 100, 3) if spot else None,
+            "volScan": u["volScan"],
+            "spreadRate": u["spreads"][0]["rate"] if u["spreads"] else None,
+        }
+        if u["futures"]:
+            f = u["futures"][0]
+            long_ = max(0.0, max(f["ra"]))
+            short = max(0.0, max(-a for a in f["ra"]))
+            row.update({
+                "futExpiry": f["pe"],
+                "fut": rnd(f["p"]),
+                "futScanLong": rnd(long_),       # SPAN per unit, 1 long near-month future
+                "futScanShort": rnd(short),      # SPAN per unit, 1 short near-month future
+                "futScanPct": rnd(max(long_, short) / f["p"] * 100, 3) if f["p"] else None,
+            })
+        if u["options"] and spot:
+            first = u["options"][0]["pe"]
+            near = [o for o in u["options"] if o["pe"] == first]
+            k = min({o["k"] for o in near}, key=lambda s: abs(s - spot))
+            atm = [o for o in near if o["k"] == k]
+            ivs = [o["v"] for o in atm if o["v"]]
+            if ivs:
+                row["atmIv"] = rnd(sum(ivs) / len(ivs) * 100, 2)
+                row["ivExpiry"] = first
+            short_call = next((o for o in atm if o["o"] == "C"), None)
+            if short_call:
+                row["atmShortCallScan"] = rnd(max(0.0, max(-a for a in short_call["ra"])))
+        rows[sym] = row
+    return {"date": snapshot["date"], "snap": snapshot["snapshot"], "created": snapshot["created"],
+            "source": snapshot["source"], "rows": rows}
+
+
+def compact_contracts(u: dict) -> dict:
+    """Calculator format: small arrays instead of dicts (about 3x smaller JSON)."""
+    opts: dict[str, list] = {}
+    for o in u["options"]:
+        opts.setdefault(o["pe"], []).append([o["o"], o["k"], o["p"], o["d"], o["v"], o["ra"]])
+    return {
+        "spot": u["spot"], "priceScan": u["priceScan"], "volScan": u["volScan"], "som": u["som"],
+        "spreads": u["spreads"],
+        "futures": [[f["pe"], f["p"], f["d"], f["ra"]] for f in u["futures"]],
+        "options": opts,
+    }
+
+
+# ---------------------------------------------------------------- lot sizes
+NSE_EPOCH = datetime(1980, 1, 1)  # NSE contract files count expiry in seconds from 1 Jan 1980
+CONTRACT_RE = re.compile(r"FO_contract.*?(\d{8})\.csv(\.gz)?$", re.IGNORECASE)
+
+
+def _lots_from_contract_file(p: Path, lots: dict) -> int:
+    """NSE_FO_contract_DDMMYYYY.csv(.gz): one row per contract with TckrSymb, XpryDt, MinLot."""
+    opener = gzip.open if p.suffix.lower() == ".gz" else open
+    n = 0
+    with opener(p, "rt", newline="", encoding="utf-8", errors="ignore") as fh:
+        for r in csv.DictReader(fh):
+            try:
+                sym = r["TckrSymb"].strip().upper()
+                lot = int(float(r["MinLot"]))
+                pe = (NSE_EPOCH + timedelta(seconds=int(float(r["XpryDt"])))).strftime("%Y%m%d")
+            except (KeyError, ValueError, TypeError):
+                continue
+            if sym and lot > 0:
+                lots.setdefault(sym, {})[pe] = lot
+                n += 1
+    return n
+
+
+def _lots_from_mktlots(p: Path, lots: dict) -> int:
+    """fo_mktlots.csv: one row per symbol, one column per contract month (DEC-26, JAN-27, ...)."""
+    with open(p, newline="", encoding="utf-8", errors="ignore") as fh:
+        rows = list(csv.reader(fh))
+    header, n = None, 0
+    for r in rows:
+        cells = [c.strip() for c in r]
+        if len(cells) > 2 and cells[1].upper() == "SYMBOL":
+            header = [c.upper() for c in cells]
+            continue
+        if not header or len(cells) < 3 or not cells[1]:
+            continue
+        m = lots.setdefault(cells[1].upper(), {})
+        for h, v in zip(header[2:], cells[2:]):
+            if v.isdigit() and h:
+                m.setdefault(h, int(v))
+                n += 1
+    return n
+
+
+def load_lots(folders: list[Path]) -> dict:
+    """
+    Lot sizes -> {SYMBOL: {"20261229": 30, "DEC-26": 30, ...}}.
+    Exact expiry dates come from NSE's contract files (NSE_FO_contract_DDMMYYYY.csv.gz, and the
+    NSE+BSE "interop" one if you save it e.g. as NSE_FO_contract_interop_DDMMYYYY.csv.gz).
+    Month keys come from fo_mktlots.csv and are used only when the exact expiry is missing.
+    """
+    lots: dict[str, dict] = {}
+    seen = set()
+    contract_files = []
+    for d in folders:
+        if d.exists():
+            contract_files += [p for p in d.iterdir() if CONTRACT_RE.search(p.name)]
+    # newest date first; per date prefer .gz then .csv, and read each distinct file name stem once
+    def ckey(p):
+        ddmmyyyy = CONTRACT_RE.search(p.name).group(1)
+        return ddmmyyyy[4:] + ddmmyyyy[2:4] + ddmmyyyy[:2]
+    newest = max((ckey(p) for p in contract_files), default=None)
+    for p in sorted(contract_files, key=lambda p: (p.suffix != ".gz", p.name)):
+        if ckey(p) != newest:
+            continue
+        stem = p.name.lower().removesuffix(".gz")
+        if stem in seen:
+            continue
+        seen.add(stem)
+        print(f"lot sizes: {_lots_from_contract_file(p, lots):,} contracts from {p.name}")
+    for d in folders:
+        p = d / "fo_mktlots.csv"
+        if p.exists():
+            print(f"lot sizes: {_lots_from_mktlots(p, lots):,} month entries from fo_mktlots.csv")
+            break
+    if not lots:
+        print("lot sizes: none found; calculator will work in units. Put NSE_FO_contract_DDMMYYYY.csv.gz "
+              "or fo_mktlots.csv in the raw folder (python fetch_nse.py --lots).")
+    return lots
+
+
+# ---------------------------------------------------------------- main build
+def write_json(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
+
+
+def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = STORE) -> None:
+    t0 = time.time()
+    summaries_dir = store / "summaries"
+    cfg = load_config()
+    summaries_dir.mkdir(parents=True, exist_ok=True)
+    manifest_p = store / "manifest.json"
+    manifest = {} if rebuild or not manifest_p.exists() else json.loads(manifest_p.read_text())
+
+    files = sorted([p for p in raw_dir.iterdir()
+                    if p.suffix.lower() in (".spn", ".zip") and snapshot_from_name(p.name)[1]])
+    by_snap = {}
+    for p in sorted(files, key=lambda p: p.suffix.lower() != ".spn"):
+        by_snap.setdefault(snapshot_from_name(p.name), p)
+    files = sorted(by_snap.values())
+    if not files:
+        sys.exit(f"No SPAN files (.spn/.zip named like nsccl.YYYYMMDD.i1.zip) in {raw_dir}")
+
+    # newest snapshot by (date, i1<i2<..<s)
+    def fkey(p):
+        d, s = snapshot_from_name(p.name)
+        return (d, SNAP_ORDER.get(s, 0))
+    latest_file = max(files, key=fkey)
+
+    new = 0
+    latest = None
+    for p in files:
+        stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}"
+        if manifest.get(p.name) == stamp and p != latest_file:
+            continue
+        snap = parse_span(p)
+        summ = summarise(snap)
+        write_json(summaries_dir / f"{summ['date']}_{summ['snap']}.json", summ)
+        manifest[p.name] = stamp
+        new += 1
+        print(f"parsed {p.name}: {len(snap['underlyings'])} underlyings")
+        if p == latest_file:
+            latest = snap
+    if latest is None:
+        latest = parse_span(latest_file)
+    manifest_p.write_text(json.dumps(manifest, indent=1))
+
+    # ---- load all summaries, sorted oldest -> newest
+    summaries = [json.loads(p.read_text()) for p in summaries_dir.glob("*.json")]
+    summaries.sort(key=lambda s: snap_key(s["date"], s["snap"]))
+    cur = summaries[-1]
+
+    if api.exists():
+        shutil.rmtree(api)
+    api.mkdir(parents=True)
+
+    # ---- calculator contracts (latest snapshot only)
+    for sym, u in latest["underlyings"].items():
+        write_json(api / "contracts" / f"{sym}.json", compact_contracts(u))
+
+    # ---- lot sizes
+    lots = load_lots([raw_dir, ROOT / "raw", ROOT])
+    write_json(api / "lots.json", lots)
+
+    # ---- history per underlying
+    hist: dict[str, list] = {}
+    for s in summaries:
+        for sym, r in s["rows"].items():
+            hist.setdefault(sym, []).append({"date": s["date"], "snap": s["snap"], **r})
+    for sym, rows in hist.items():
+        write_json(api / "history" / f"{sym}.json", rows)
+
+    # ---- changes: latest vs previous snapshot, vs previous day's last snapshot, vs today's first
+    def find(pred):
+        for s in reversed(summaries[:-1]):
+            if pred(s):
+                return s
+        return None
+    prev_snap = find(lambda s: True)
+    prev_day = find(lambda s: s["date"] < cur["date"])
+    day_first = next((s for s in summaries if s["date"] == cur["date"]), None)
+    if day_first is cur:
+        day_first = None
+
+    def delta(a, b, key="scanPct"):
+        if not b:
+            return None
+        x, y = a.get(key), b.get(key)
+        return rnd(x - y, 3) if x is not None and y is not None else None
+
+    change_rows = []
+    for sym, r in cur["rows"].items():
+        change_rows.append({
+            "sym": sym,
+            "spot": r["spot"],
+            "scanPct": r["scanPct"],
+            "futScanPct": r.get("futScanPct"),
+            "atmIv": r.get("atmIv"),
+            "dPrevSnap": delta(r, prev_snap and prev_snap["rows"].get(sym)),
+            "dPrevDay": delta(r, prev_day and prev_day["rows"].get(sym)),
+            "dIntraday": delta(r, day_first and day_first["rows"].get(sym)),
+            "dIvPrevDay": delta(r, prev_day and prev_day["rows"].get(sym), "atmIv"),
+        })
+    change_rows.sort(key=lambda x: -abs(x["dPrevDay"] or x["dPrevSnap"] or 0))
+    ref = lambda s: s and {"date": s["date"], "snap": s["snap"]}
+    changes = {"date": cur["date"], "snap": cur["snap"], "created": cur["created"],
+               "prevSnap": ref(prev_snap), "prevDay": ref(prev_day), "dayFirst": ref(day_first),
+               "rows": change_rows}
+    write_json(api / "changes" / "latest.json", changes)
+
+    # ---- meta / index
+    index_set = set(cfg.get("index_underlyings", []))
+    meta = {
+        "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "latest": {"date": cur["date"], "snap": cur["snap"], "label": SNAP_LABEL.get(cur["snap"], cur["snap"]),
+                   "created": cur["created"], "source": cur["source"]},
+        "snapshots": [{"date": s["date"], "snap": s["snap"]} for s in summaries],
+        "underlyings": sorted(
+            [{"sym": sym, "spot": r["spot"], "scanPct": r["scanPct"], "index": sym in index_set,
+              "expiries": sorted({f["pe"] for f in latest["underlyings"][sym]["futures"]}
+                                 | {o["pe"] for o in latest["underlyings"][sym]["options"]})}
+             for sym, r in cur["rows"].items() if sym in latest["underlyings"]],
+            key=lambda x: (not x["index"], x["sym"])),
+        # underlyings with no NSE contract-file entry are BSE-only (SENSEX, BANKEX, ...)
+        "bse": sorted(sym for sym in latest["underlyings"]
+                      if any(any(k.isdigit() for k in m) for m in lots.values())
+                      and not any(k.isdigit() for k in lots.get(sym, {}))),
+        "config": {k: cfg[k] for k in ("index_underlyings", "exposure_index_pct", "exposure_stock_pct",
+                                         "exposure_overrides_pct") if k in cfg},
+    }
+    write_json(api / "meta.json", meta)
+
+    # ---- CSV exports
+    exp = api / "exports"
+    exp.mkdir(parents=True, exist_ok=True)
+    cols = ["date", "snap", "sym", "spot", "priceScan", "scanPct", "volScan", "fut", "futExpiry",
+            "futScanLong", "futScanShort", "futScanPct", "atmIv", "ivExpiry", "atmShortCallScan", "spreadRate"]
+    with open(exp / "span_history.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(cols)
+        for s in summaries:
+            for sym, r in sorted(s["rows"].items()):
+                w.writerow([s["date"], s["snap"], sym] + [r.get(c, "") for c in cols[3:]])
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["sym", "type", "expiry", "strike", "price", "delta", "iv", "priceScan"] + [f"ra{i}" for i in range(1, 17)])
+    for sym, u in sorted(latest["underlyings"].items()):
+        for f in u["futures"]:
+            w.writerow([sym, "FUT", f["pe"], "", f["p"], f["d"], "", f["ps"]] + f["ra"])
+        for o in u["options"]:
+            w.writerow([sym, "CE" if o["o"] == "C" else "PE", o["pe"], o["k"], o["p"], o["d"], o["v"], o["ps"]] + o["ra"])
+    name = f"span_contracts_{cur['date']}_{cur['snap']}"
+    with zipfile.ZipFile(exp / "latest_contracts.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(name + ".csv", buf.getvalue())
+    write_json(exp / "index.json", {
+        "span_history.csv": "Per underlying, per snapshot: spot, price scan %, near-month futures SPAN per unit, ATM IV",
+        "latest_contracts.zip": f"Every futures and options contract in the latest snapshot ({name}) with its 16-scenario risk array",
+    })
+
+    print(f"built {len(summaries)} snapshots ({new} newly parsed), latest {cur['date']} {cur['snap']}, "
+          f"{len(latest['underlyings'])} underlyings in {time.time() - t0:.1f}s -> {api}")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--raw", help="folder with SPAN .zip/.spn files (default: config raw_dir or ./raw)")
+    ap.add_argument("--rebuild", action="store_true", help="re-parse every file")
+    a = ap.parse_args()
+    raw = Path(a.raw).resolve() if a.raw else configured_raw_dir()
+    build(raw, a.rebuild)

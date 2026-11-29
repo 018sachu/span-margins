@@ -1,0 +1,128 @@
+# SPAN Margins
+
+**A free NSE F&O margin calculator, margin history and margin-change tracker, built from NSE Clearing's official SPAN® risk files.**
+
+[![tests](https://github.com/018sachu/span-margins/actions/workflows/tests.yml/badge.svg)](https://github.com/018sachu/span-margins/actions/workflows/tests.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
+![License](https://img.shields.io/badge/license-MIT-lightgrey)
+
+![Margin calculator](docs/calculator.png)
+
+## Features
+
+| | |
+|---|---|
+| **Margin calculator** | SPAN + exposure margin for any mix of futures and options, with the hedge benefit NSE gives. Runs entirely in the browser. |
+| **Margin changes** | Which underlyings' margin rose or fell vs the previous file, the start of the day and the previous day. |
+| **History** | Chart of each underlying's SPAN % and futures margin per lot across every SPAN file loaded. |
+| **Data & API** | CSV / JSON downloads and static JSON endpoints, CORS open. |
+
+Covers all 229 underlyings in the SPAN file (NSE and BSE contracts), with exact lot sizes per expiry.
+
+![Margin changes](docs/margin-changes.png)
+
+## Quick start
+
+Needs Python 3.10+. No packages to install.
+
+```bash
+git clone https://github.com/018sachu/span-margins.git
+cd span-margins
+
+python fetch_nse.py --lots      # today's SPAN files + lot sizes from NSE, into raw/
+python build.py                 # raw/ -> site/api/v1/
+python -m http.server 8000 --directory site
+```
+
+Open http://localhost:8000.
+
+Already have SPAN files somewhere else? Copy `config.local.example.json` to `config.local.json` and set
+`raw_dir` to that folder (it's git-ignored, so it stays on your machine).
+
+## How it works
+
+```
+NSE files (raw/)                     build.py                         site/ (static)
+─────────────────                    ────────                         ──────────────
+nsccl.YYYYMMDD.i1..i5, s   ──►  parse each SPAN file once  ──►   api/v1/contracts/*.json  (calculator)
+NSE_FO_contract_*.csv.gz   ──►  summarise per underlying   ──►   api/v1/history/*.json
+fo_mktlots.csv                  diff against earlier files ──►   api/v1/changes/latest.json
+                                                                  api/v1/exports/*.csv|zip
+```
+
+NSE Clearing publishes six SPAN files a day: begin-of-day (`i1`), four intraday updates (`i2`–`i5`) and
+end-of-day (`s`). Each one gives, for every contract, the profit or loss of one unit in 16 market scenarios
+(price up/down ⅓, ⅔ and the full scan range, volatility up/down, two extreme moves).
+
+**Margin per underlying:**
+
+1. **Scan risk.** Add up qty × risk array across all positions, then take the worst of the 16 scenarios. Hedges offset here.
+2. **Calendar spread charge.** For futures across expiries, at the flat rate in the file.
+3. **SPAN** = max(scan risk + spread charge, short-option minimum) − value of long options (floored at 0).
+4. **Exposure margin.** Rate × notional on futures and short options (`config.json`: 2% index, 3.5% stock by default).
+5. **Premium.** Paid on long options.
+
+The same engine is written in Python (`span/margin.py`) and JavaScript (`site/js/margin.js`). The tests
+check that both give the same answer to the paisa.
+
+## Project layout
+
+```
+span-margins/
+├── build.py                  raw files -> site data
+├── fetch_nse.py              downloads SPAN files and lot sizes from NSE
+├── config.json               exposure rates, index list, raw folder
+├── config.local.example.json template for your own machine's settings
+├── span/
+│   ├── parser.py             streaming SPAN XML parser (~3 s per 50 MB file)
+│   ├── margin.py             margin engine
+│   └── config.py             settings loader
+├── site/                     the website: plain HTML/CSS/JS + Lightweight Charts
+│   ├── index.html
+│   ├── css/style.css
+│   └── js/{app.js, margin.js}
+├── tests/                    unit tests on a small slice of a real SPAN file
+├── scripts/run_daily.bat     fetch + build in one step (Windows)
+└── docs/                     screenshots
+```
+
+## Updating daily
+
+On Windows, schedule `scripts\run_daily.bat` in Task Scheduler (for example every 30 minutes, 9:00–18:00 on
+weekdays) to pick up the intraday files. Each SPAN file is parsed once and cached in `store/`, so updates take
+seconds.
+
+## Deploying
+
+The site is static, so it can be hosted for free on **Cloudflare Pages**:
+
+```bash
+npx wrangler pages deploy site --project-name span-margins
+```
+
+`site/_headers` sets open CORS on `/api/*`.
+
+## Run the tests
+
+```bash
+python -m unittest discover tests -v
+```
+
+The browser-engine check needs Node.js and is skipped without it. The tests also run on every push via GitHub Actions.
+
+## Caveats
+
+- Margins are **estimates**. Brokers may add expiry-day ELM, ad-hoc margins or their own buffers, so compare with your broker before relying on a number.
+- Exposure rates aren't in the SPAN file. Set exact per-stock rates in `config.json` → `exposure_overrides_pct`.
+- Lot sizes for BSE contracts need NSE's "NSE and BSE Exclusive Contract" file (`fetch_nse.py --lots` gets it).
+- NSE changes its download addresses from time to time. If `fetch_nse.py` starts failing, see the note at the top of the file.
+
+## Disclaimer
+
+Not investment advice. Data © NSE Clearing Ltd / NSE. SPAN® is a registered trademark of CME Group; this
+project is not affiliated with CME, NSE or BSE.
+
+## License
+
+[MIT](LICENSE)

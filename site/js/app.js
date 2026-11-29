@@ -1,0 +1,398 @@
+import { expandUnderlying, portfolioMargin, SCENARIOS } from "./margin.js";
+
+const API = "api/v1/";
+const $ = (s, el = document) => el.querySelector(s);
+const app = $("#app");
+const S = { meta: null, lots: {}, contracts: {}, changes: null, positions: loadPositions() };
+
+// ------------------------------------------------------------------ helpers
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const inr = (x, d = 0) => "₹" + Number(x || 0).toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d });
+const num = (x, d = 2) => (x == null ? "–" : Number(x).toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d }));
+const pe2date = (pe) => `${+pe.slice(6, 8)} ${MONTHS[+pe.slice(4, 6) - 1][0]}${MONTHS[+pe.slice(4, 6) - 1].slice(1).toLowerCase()} ${pe.slice(0, 4)}`;
+const iso2date = (d) => pe2date(d.replaceAll("-", ""));
+const SNAP = { i1: "Begin day", i2: "Intraday 1", i3: "Intraday 2", i4: "Intraday 3", i5: "Intraday 4", s: "End of day" };
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const signed = (x, d = 2, unit = "") => (x == null ? '<span class="muted">–</span>'
+  : `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : ""}${num(x, d)}${unit}</span>`);
+
+async function getJSON(path) {
+  const r = await fetch(API + path);
+  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  return r.json();
+}
+async function contracts(sym) {
+  if (!S.contracts[sym]) S.contracts[sym] = expandUnderlying(await getJSON(`contracts/${encodeURIComponent(sym)}.json`));
+  return S.contracts[sym];
+}
+// Lot size for one expiry: exact date (NSE contract file) > same month (fo_mktlots.csv or another
+// expiry that month) > null, which makes the calculator work in units.
+function lotFor(sym, pe) {
+  const m = S.lots[sym];
+  if (!m) return null;
+  if (m[pe]) return m[pe];
+  const month = `${MONTHS[+pe.slice(4, 6) - 1]}-${pe.slice(2, 4)}`;
+  if (m[month]) return m[month];
+  const same = Object.keys(m).find((k) => /^\d{8}$/.test(k) && k.slice(0, 6) === pe.slice(0, 6));
+  return same ? m[same] : null;
+}
+// NSE Clearing's SPAN file also carries BSE contracts. With NSE's contract file loaded, an expiry it
+// doesn't list is a BSE one (BSE index contracts like SENSEX aren't in it at all).
+function isBse(sym, pe) {
+  const m = S.lots[sym];
+  const nseDates = m ? Object.keys(m).filter((k) => /^\d{8}$/.test(k)) : [];
+  if (!nseDates.length) return S.meta.bse?.includes(sym) ?? false;
+  return !nseDates.includes(pe);
+}
+function loadPositions() {
+  try { return JSON.parse(localStorage.getItem("span-positions") || "[]"); } catch { return []; }
+}
+function savePositions() {
+  try { localStorage.setItem("span-positions", JSON.stringify(S.positions)); } catch {}
+}
+const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+// ------------------------------------------------------------------ router
+const routes = { calculator: calculatorPage, changes: changesPage, history: historyPage, data: dataPage };
+async function route() {
+  const [name, arg] = location.hash.replace(/^#\/?/, "").split("/");
+  const page = routes[name] ? name : "calculator";
+  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("on", a.dataset.route === page));
+  try {
+    await routes[page](arg && decodeURIComponent(arg));
+  } catch (e) {
+    app.innerHTML = `<div class="card empty">Couldn't load data: ${esc(e.message)}.<br>Run <code>python build.py</code> first.</div>`;
+  }
+}
+
+// ------------------------------------------------------------------ calculator
+async function calculatorPage() {
+  const unders = S.meta.underlyings;
+  app.innerHTML = `
+    <h1>F&amp;O margin calculator</h1>
+    <p class="lede">SPAN and exposure margin for any mix of NSE futures and options, calculated in your browser from
+      NSE Clearing's ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file of ${iso2date(S.meta.latest.date)}.
+      Hedged positions get the same offset NSE gives.</p>
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h2>Add a position</h2>
+          <div class="form">
+            <div><label>Underlying</label>
+              <input id="fU" list="uList" value="NIFTY" autocomplete="off">
+              <datalist id="uList">${unders.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
+            <div><label>Type</label>
+              <select id="fKind"><option value="F">Futures</option><option value="C">Call (CE)</option><option value="P">Put (PE)</option></select></div>
+            <div><label>Expiry</label><select id="fPe"></select></div>
+            <div><label>Strike</label><select id="fK"></select></div>
+            <div><label id="fQtyL">Lots</label><input id="fQty" type="number" min="1" value="1"></div>
+            <div class="wide"><label>Side</label>
+              <div class="seg"><button id="fBuy" class="on buy">Buy</button><button id="fSell">Sell</button></div></div>
+            <div class="wide"><label>&nbsp;</label><div class="hint" id="fInfo"></div></div>
+            <div><label>&nbsp;</label><button class="primary" id="fAdd" style="width:100%">Add</button></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions</h2>
+            <button id="clearAll" class="ghost" style="font-size:13px">Clear all</button></div>
+          <div class="scroll"><table id="posTable"></table></div>
+        </div>
+      </div>
+      <div class="card" id="result"></div>
+    </div>`;
+
+  let side = 1;
+  const fU = $("#fU"), fKind = $("#fKind"), fPe = $("#fPe"), fK = $("#fK"), fQty = $("#fQty");
+
+  async function refreshForm(keepPe) {
+    const sym = fU.value.trim().toUpperCase();
+    if (!unders.some((u) => u.sym === sym)) { $("#fInfo").textContent = "Pick an underlying from the list."; return; }
+    const c = await contracts(sym);
+    const kind = fKind.value;
+    const exps = kind === "F" ? c.futures.map((f) => f.pe) : [...new Set(c.options.map((o) => o.pe))];
+    const prevPe = keepPe ? fPe.value : null;
+    fPe.innerHTML = exps.map((pe) => `<option value="${pe}">${pe2date(pe)}${isBse(sym, pe) ? " · BSE" : ""}</option>`).join("");
+    if (prevPe && exps.includes(prevPe)) fPe.value = prevPe;
+    fK.disabled = kind === "F";
+    if (kind === "F") fK.innerHTML = "<option>–</option>";
+    else {
+      const ks = [...new Set(c.options.filter((o) => o.pe === fPe.value && o.o === kind).map((o) => o.k))].sort((a, b) => a - b);
+      const atm = ks.reduce((b, k) => (Math.abs(k - c.spot) < Math.abs(b - c.spot) ? k : b), ks[0]);
+      fK.innerHTML = ks.map((k) => `<option value="${k}" ${k === atm ? "selected" : ""}>${num(k, k % 1 ? 2 : 0)}</option>`).join("");
+    }
+    updateInfo();
+  }
+  function updateInfo() {
+    const sym = fU.value.trim().toUpperCase();
+    const c = S.contracts[sym];
+    if (!c || !fPe.value) return;
+    const lot = lotFor(sym, fPe.value);
+    $("#fQtyL").textContent = lot ? `Lots (${lot}/lot)` : "Quantity (units)";
+    const pos = { kind: fKind.value, pe: fPe.value, k: fK.value };
+    const ct = pos.kind === "F" ? c.futures.find((f) => f.pe === pos.pe)
+      : c.options.find((o) => o.pe === pos.pe && o.o === pos.kind && o.k === Number(pos.k));
+    $("#fInfo").innerHTML = ct ? `Price <b>${num(ct.p)}</b> · delta ${num(ct.d, 2)}${ct.v ? ` · IV ${num(ct.v * 100, 1)}%` : ""} · spot ${num(c.spot)}` : "";
+  }
+
+  let curSym = fU.value.trim().toUpperCase();
+  fU.addEventListener("change", () => {
+    const sym = fU.value.trim().toUpperCase();
+    if (sym === curSym) return; // same underlying: keep the chosen expiry and strike
+    curSym = sym;
+    refreshForm(false);
+  });
+  fKind.addEventListener("change", () => refreshForm(true));
+  fPe.addEventListener("change", () => refreshForm(true));
+  fK.addEventListener("change", updateInfo);
+  $("#fBuy").onclick = () => { side = 1; $("#fBuy").className = "on buy"; $("#fSell").className = ""; };
+  $("#fSell").onclick = () => { side = -1; $("#fSell").className = "on sell"; $("#fBuy").className = ""; };
+  $("#fAdd").onclick = () => {
+    const sym = fU.value.trim().toUpperCase();
+    if (!S.contracts[sym] || !fPe.value) return;
+    const n = Math.max(1, Math.round(Number(fQty.value) || 1));
+    const lot = lotFor(sym, fPe.value) || 1;
+    S.positions.push({ u: sym, kind: fKind.value, pe: fPe.value, k: fKind.value === "F" ? null : Number(fK.value),
+      qty: side * n * lot, lots: n, lot });
+    savePositions();
+    renderPositions();
+  };
+  $("#clearAll").onclick = () => { S.positions = []; savePositions(); renderPositions(); };
+  await refreshForm(false);
+  renderPositions();
+}
+
+async function renderPositions() {
+  const t = $("#posTable");
+  if (!t) return;
+  if (!S.positions.length) {
+    t.innerHTML = `<tr><td class="empty">No positions yet. Add one above. Try a short NIFTY straddle, then add a long put and watch the margin drop.</td></tr>`;
+    $("#result").innerHTML = `<div class="muted">Margin appears here.</div>`;
+    return;
+  }
+  await Promise.all([...new Set(S.positions.map((p) => p.u))].map(contracts));
+  const label = (p) => `${esc(p.u)} ${pe2date(p.pe)}${isBse(p.u, p.pe) ? " (BSE)" : ""} ${p.kind === "F" ? "FUT" : num(p.k, p.k % 1 ? 2 : 0) + (p.kind === "C" ? " CE" : " PE")}`;
+  t.innerHTML = `<tr><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th></th></tr>` +
+    S.positions.map((p, i) => {
+      const c = S.contracts[p.u];
+      const ct = p.kind === "F" ? c.futures.find((f) => f.pe === p.pe) : c.options.find((o) => o.pe === p.pe && o.o === p.kind && o.k === p.k);
+      const q = Math.abs(p.qty);
+      return `<tr><td>${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
+        <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
+        <td class="num">${p.lot > 1 ? `${p.lots} × ${p.lot}` : num(q, 0)}</td>
+        <td class="num">${ct ? num(ct.p) : "–"}</td>
+        <td><button class="x" data-i="${i}" title="Remove">✕</button></td></tr>`;
+    }).join("");
+  t.querySelectorAll(".x").forEach((b) => (b.onclick = () => { S.positions.splice(+b.dataset.i, 1); savePositions(); renderPositions(); }));
+
+  const cfg = S.meta.config;
+  const r = portfolioMargin(S.contracts, S.positions, cfg);
+  const solo = S.positions.reduce((s, p) => s + portfolioMargin(S.contracts, [p], cfg).total, 0);
+  const benefit = solo - r.total;
+  const rows = r.byUnderlying.map((u) => `
+    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b></div><div class="v"><b>${inr(u.span + u.exposure + u.premiumPaid)}</b></div>
+      <div class="sub">Scan risk (worst of 16 scenarios)</div><div class="v sub">${inr(u.scan)}</div>
+      <div class="sub" colspan="2" style="grid-column:span 2;padding-left:24px;font-size:12px">Worst case: ${SCENARIOS[u.worstScenario - 1]}</div>
+      ${u.spread ? `<div class="sub">Calendar spread charge</div><div class="v sub">${inr(u.spread)}</div>` : ""}
+      ${u.longOptionValue ? `<div class="sub">Less long option value</div><div class="v sub">−${inr(u.longOptionValue)}</div>` : ""}
+      <div class="sub">Exposure @ ${num(u.exposureRatePct, 1)}%</div><div class="v sub">${inr(u.exposure)}</div>
+    </div>`).join("");
+  $("#result").innerHTML = `
+    <div class="muted" style="font-size:13px">Total margin required</div>
+    <div class="total">${inr(r.total)}</div>
+    <div class="kv">
+      <div>SPAN margin</div><div class="v">${inr(r.span)}</div>
+      <div>Exposure margin</div><div class="v">${inr(r.exposure)}</div>
+      <div>Premium payable (buys)</div><div class="v">${inr(r.premiumPaid)}</div>
+      <div class="muted">Premium receivable (sells)</div><div class="v muted">${inr(r.premiumReceived)}</div>
+    </div>
+    ${benefit > 1 ? `<div class="benefit">Hedge benefit: <b>${inr(benefit)}</b> less than placing each leg on its own (${inr(solo)}).</div>` : ""}
+    ${rows}
+    <p class="hint" style="margin-top:18px">Estimate from NSE's SPAN file. Brokers may add extra margin (expiry-day ELM, peak-margin buffers, their own risk add-ons).</p>`;
+}
+
+// ------------------------------------------------------------------ changes
+async function changesPage() {
+  S.changes ||= await getJSON("changes/latest.json");
+  const ch = S.changes;
+  const refLabel = (r) => (r ? `${iso2date(r.date)} ${SNAP[r.snap] || r.snap}` : "n/a");
+  const key = ch.prevDay ? "dPrevDay" : ch.dayFirst ? "dIntraday" : "dPrevSnap";
+  const vs = { dPrevDay: "prev day", dIntraday: "start of day", dPrevSnap: "prev file" }[key];
+  const withD = ch.rows.filter((r) => r[key] != null);
+  const ups = withD.filter((r) => r[key] > 0.0005).length, downs = withD.filter((r) => r[key] < -0.0005).length;
+  const top = [...withD].sort((a, b) => b[key] - a[key]);
+  const rise = top[0] && top[0][key] > 0.0005 ? top[0] : null;
+  const fall = top.at(-1) && top.at(-1)[key] < -0.0005 ? top.at(-1) : null;
+  let filter = "all", q = "", sortKey = key, dir = -1;
+
+  app.innerHTML = `
+    <h1>Margin changes</h1>
+    <p class="lede">How much SPAN margin moved for every F&amp;O underlying, as a share of its price. Margin % here is NSE's
+      price scan range divided by the underlying price: roughly the SPAN on an unhedged future.
+      Latest: <b>${iso2date(ch.date)} ${SNAP[ch.snap] || ch.snap}</b>${[
+        ch.prevDay && `the previous day (${refLabel(ch.prevDay)})`,
+        ch.dayFirst && `the start of the day (${refLabel(ch.dayFirst)})`,
+        ch.prevSnap && `the previous file (${refLabel(ch.prevSnap)})`,
+      ].filter(Boolean).reduce((t, x, i, a) => t + (i === 0 ? ", compared with " : i === a.length - 1 ? " and " : ", ") + x, "")}.</p>
+    <div class="stats">
+      <div class="stat"><div class="l">Margin up vs ${vs}</div><div class="n up">${ups}</div></div>
+      <div class="stat"><div class="l">Margin down vs ${vs}</div><div class="n down">${downs}</div></div>
+      <div class="stat"><div class="l">Biggest rise</div><div class="n">${rise ? esc(rise.sym) : "–"}</div><div class="l">${rise ? signed(rise[key], 2, " pp") : "none"}</div></div>
+      <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall[key], 2, " pp") : "none"}</div></div>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <input id="q" placeholder="Search symbol…">
+        <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">Stocks</button></div>
+        <span class="muted" style="font-size:12px">pp = percentage points. Click a row for its history.</span>
+      </div>
+      <div class="scroll"><table id="chT"></table></div>
+    </div>`;
+
+  const idx = new Set(S.meta.underlyings.filter((u) => u.index).map((u) => u.sym));
+  const cols = [
+    ["sym", "Symbol"], ["spot", "Price", 2], ["scanPct", "SPAN %", 2], ["dPrevSnap", "vs prev file"],
+    ["dIntraday", "vs begin of day"], ["dPrevDay", "vs prev day"], ["atmIv", "ATM IV %", 1], ["dIvPrevDay", "IV chg"],
+  ];
+  function draw() {
+    let rows = ch.rows.filter((r) => (filter === "all" || (filter === "index") === idx.has(r.sym)) && r.sym.includes(q));
+    rows = rows.sort((a, b) => {
+      const x = a[sortKey], y = b[sortKey];
+      if (sortKey === "sym") return dir * x.localeCompare(y);
+      return dir * ((x ?? -1e9) - (y ?? -1e9));
+    });
+    const maxPct = Math.max(...ch.rows.map((r) => r.scanPct || 0));
+    $("#chT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}<th></th></tr>` +
+      rows.map((r) => `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
+        <td><b>${esc(r.sym)}</b></td><td class="num">${num(r.spot)}</td><td class="num">${num(r.scanPct)}%</td>
+        <td class="num">${signed(r.dPrevSnap)}</td><td class="num">${signed(r.dIntraday)}</td><td class="num">${signed(r.dPrevDay)}</td>
+        <td class="num">${num(r.atmIv, 1)}</td><td class="num">${signed(r.dIvPrevDay, 1)}</td>
+        <td style="width:90px"><div class="bar" style="width:${((r.scanPct || 0) / maxPct) * 80}px"></div></td></tr>`).join("") ||
+      `<tr><td class="empty" colspan="9">Nothing matches.</td></tr>`;
+    $("#chT").querySelectorAll("th.sort").forEach((th) => (th.onclick = () => {
+      dir = sortKey === th.dataset.k ? -dir : th.dataset.k === "sym" ? 1 : -1;
+      sortKey = th.dataset.k; draw();
+    }));
+    $("#chT").querySelectorAll("tr[data-s]").forEach((tr) => (tr.onclick = () => (location.hash = `#/history/${encodeURIComponent(tr.dataset.s)}`)));
+  }
+  $("#q").oninput = (e) => { q = e.target.value.trim().toUpperCase(); draw(); };
+  app.querySelectorAll(".chips button").forEach((b) => (b.onclick = () => {
+    filter = b.dataset.f; app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === b)); draw();
+  }));
+  draw();
+}
+
+// ------------------------------------------------------------------ history
+let chart = null;
+async function historyPage(sym) {
+  sym = (sym || "NIFTY").toUpperCase();
+  const rows = await getJSON(`history/${encodeURIComponent(sym)}.json`);
+  const lot = rows.length && rows.at(-1).futExpiry ? lotFor(sym, rows.at(-1).futExpiry) : null;
+  const last = rows.at(-1);
+  app.innerHTML = `
+    <div class="toolbar" style="justify-content:space-between">
+      <div><h1>${esc(sym)} margin history</h1>
+      <p class="lede" style="margin:0">SPAN as a share of price, and the SPAN on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future, for every SPAN file loaded.</p></div>
+      <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
+        <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
+    </div>
+    <div class="stats" style="margin-top:16px">
+      <div class="stat"><div class="l">SPAN % of price</div><div class="n">${num(last.scanPct)}%</div></div>
+      <div class="stat"><div class="l">Short future SPAN / ${lot ? "lot" : "unit"}</div><div class="n">${last.futScanShort != null ? inr(last.futScanShort * (lot || 1)) : "–"}</div></div>
+      <div class="stat"><div class="l">ATM IV (${last.ivExpiry ? pe2date(last.ivExpiry) : "–"})</div><div class="n">${num(last.atmIv, 1)}%</div></div>
+      <div class="stat"><div class="l">Files loaded</div><div class="n">${rows.length}</div></div>
+    </div>
+    <div class="card"><div class="toolbar"><div class="chips"><button data-m="d" class="on">Daily (last file each day)</button><button data-m="a">Every file</button></div></div><div id="chart"></div></div>
+    <div class="card scroll"><table id="hT"></table></div>`;
+
+  $("#hU").onchange = (e) => (location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`);
+  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Price</th><th class="num">Price scan</th><th class="num">SPAN %</th>
+      <th class="num">Short fut SPAN / ${lot ? "lot" : "unit"}</th><th class="num">ATM IV %</th></tr>` +
+    [...rows].reverse().map((r) => `<tr><td>${iso2date(r.date)}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${num(r.spot)}</td>
+      <td class="num">${num(r.priceScan)}</td><td class="num">${num(r.scanPct)}%</td>
+      <td class="num">${r.futScanShort != null ? inr(r.futScanShort * (lot || 1)) : "–"}</td><td class="num">${num(r.atmIv, 1)}</td></tr>`).join("");
+
+  const draw = (mode) => {
+    const el = $("#chart");
+    if (chart) { chart.remove(); chart = null; }
+    if (!window.LightweightCharts) { el.innerHTML = `<div class="empty">Chart library didn't load (offline?).</div>`; return; }
+    let pts = rows;
+    if (mode === "d") { const m = new Map(); rows.forEach((r) => m.set(r.date, r)); pts = [...m.values()]; }
+    // Lightweight Charts needs strictly increasing times; for "every file" mode space snapshots by hour.
+    const ORD = { i1: 9, i2: 11, i3: 12, i4: 13, i5: 14, s: 16 };
+    const tm = (r) => (mode === "d" ? r.date : Date.UTC(+r.date.slice(0, 4), +r.date.slice(5, 7) - 1, +r.date.slice(8, 10), ORD[r.snap] || 0) / 1000);
+    chart = LightweightCharts.createChart(el, {
+      autoSize: true,
+      layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: "IBM Plex Sans" },
+      grid: { vertLines: { color: cssVar("--line") }, horzLines: { color: cssVar("--line") } },
+      leftPriceScale: { visible: true, borderColor: cssVar("--line") },
+      rightPriceScale: { borderColor: cssVar("--line") },
+      timeScale: { borderColor: cssVar("--line"), timeVisible: mode !== "d" },
+    });
+    const a = chart.addLineSeries({ color: cssVar("--accent"), lineWidth: 2, title: "SPAN %", priceScaleId: "right",
+      priceFormat: { type: "custom", formatter: (v) => v.toFixed(2) + "%" } });
+    a.setData(pts.filter((r) => r.scanPct != null).map((r) => ({ time: tm(r), value: r.scanPct })));
+    const b = chart.addLineSeries({ color: cssVar("--dim"), lineWidth: 1, lineStyle: 2, title: `Short fut / ${lot ? "lot" : "unit"}`, priceScaleId: "left" });
+    b.setData(pts.filter((r) => r.futScanShort != null).map((r) => ({ time: tm(r), value: r.futScanShort * (lot || 1) })));
+    chart.timeScale().fitContent();
+  };
+  app.querySelectorAll(".chips button").forEach((btn) => (btn.onclick = () => {
+    app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === btn)); draw(btn.dataset.m);
+  }));
+  draw("d");
+}
+
+// ------------------------------------------------------------------ data & api
+async function dataPage() {
+  const files = await getJSON("exports/index.json");
+  const base = new URL(API, location.href).href;
+  app.innerHTML = `
+    <h1>Data &amp; API</h1>
+    <p class="lede">Everything on this site is plain JSON and CSV, free to use. No key needed, CORS open.
+      ${S.meta.snapshots.length} SPAN files loaded, latest ${iso2date(S.meta.latest.date)} ${SNAP[S.meta.latest.snap]}
+      (NSE file created ${esc(S.meta.latest.created || "")}).</p>
+    <div class="card"><h2>Downloads</h2><table>
+      ${Object.entries(files).map(([f, d]) => `<tr><td><a href="${API}exports/${f}" download>${f}</a></td><td class="muted">${esc(d)}</td></tr>`).join("")}
+    </table></div>
+    <div class="card api"><h2>API</h2><p class="muted" style="margin-top:0">Base URL <code>${esc(base)}</code></p><table>
+      <tr><td>meta.json</td><td class="muted">Latest file, list of loaded files, underlyings with expiries, exposure settings</td></tr>
+      <tr><td>changes/latest.json</td><td class="muted">SPAN % per underlying and its change vs previous file, start of day and previous day</td></tr>
+      <tr><td>history/{SYMBOL}.json</td><td class="muted">Every loaded file for one underlying: price, price scan, SPAN %, near-month futures SPAN per unit, ATM IV</td></tr>
+      <tr><td>contracts/{SYMBOL}.json</td><td class="muted">Latest file, every contract with price, delta, IV and its 16-scenario risk array (compact arrays)</td></tr>
+      <tr><td>lots.json</td><td class="muted">Lot sizes by contract month, from NSE's fo_mktlots.csv</td></tr>
+    </table>
+    <p class="hint">Example: <code>curl ${esc(base)}history/NIFTY.json</code></p></div>
+    <div class="card"><h2>How the margin is calculated</h2>
+      <p>NSE Clearing publishes SPAN files six times a day (begin day, four intraday updates, end of day). Each lists, for every
+      futures and options contract, how much one unit gains or loses in 16 market scenarios: price up or down by
+      ⅓, ⅔ and the full price-scan range, volatility up or down, plus two extreme moves.</p>
+      <p>For a portfolio, each scenario's losses are added across all positions in the same underlying, and the worst
+      scenario is the <b>scan risk</b>. That's why hedges cut the margin: a long put gains in the same scenarios where a
+      short future loses. A <b>calendar spread charge</b> is added for futures across expiries, and the value of long options is
+      credited. <b>Exposure margin</b> is added on futures and short options (${num(S.meta.config.exposure_index_pct ?? 2, 1)}% for
+      index, ${num(S.meta.config.exposure_stock_pct ?? 3.5, 1)}% for stocks, set in <code>config.json</code>).</p></div>`;
+}
+
+// ------------------------------------------------------------------ boot
+const themeLabel = () => ($("#themeBtn").textContent = document.documentElement.dataset.theme === "dark" ? "Light mode" : "Dark mode");
+themeLabel();
+$("#themeBtn").onclick = () => {
+  const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+  themeLabel();
+  try { localStorage.setItem("span-theme", t); } catch {}
+  route();
+};
+(async () => {
+  try {
+    [S.meta, S.lots] = await Promise.all([getJSON("meta.json"), getJSON("lots.json").catch(() => ({}))]);
+  } catch (e) {
+    $("#asof").textContent = "";
+    app.innerHTML = `<div class="card empty">No data yet. Put SPAN files in <code>raw/</code> and run <code>python build.py</code>.<br>${esc(e.message)}</div>`;
+    return;
+  }
+  const L = S.meta.latest;
+  $("#asof").innerHTML = `SPAN file: <b>${iso2date(L.date)} · ${esc(L.label)}</b> &nbsp;·&nbsp; ${S.meta.underlyings.length} underlyings
+    &nbsp;·&nbsp; source <code>${esc(L.source)}</code>${Object.keys(S.lots).length ? "" : ' &nbsp;·&nbsp; <span class="up">lot sizes missing: quantities are in units</span>'}`;
+  window.addEventListener("hashchange", route);
+  route();
+})();
