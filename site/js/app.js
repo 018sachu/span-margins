@@ -15,6 +15,12 @@ const SNAP = { i1: "Begin day", i2: "Intraday 1", i3: "Intraday 2", i4: "Intrada
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const signed = (x, d = 2, unit = "") => (x == null ? '<span class="muted">–</span>'
   : `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : ""}${num(x, d)}${unit}</span>`);
+// percentage change of a price: green when it rises
+const priceChg = (cur, prev) => {
+  if (cur == null || !prev) return '<span class="muted">–</span>';
+  const p = ((cur - prev) / prev) * 100;
+  return `<span class="${p > 0 ? "gain" : p < 0 ? "loss" : "muted"}">${p > 0 ? "+" : ""}${num(p)}%</span>`;
+};
 
 async function getJSON(path) {
   const r = await fetch(API + path);
@@ -282,16 +288,20 @@ async function changesPage() {
 }
 
 // ------------------------------------------------------------------ history
-let chart = null;
+let chart = null, pchart = null;
 async function historyPage(sym) {
   sym = (sym || "NIFTY").toUpperCase();
   const rows = await getJSON(`history/${encodeURIComponent(sym)}.json`);
   const lot = rows.length && rows.at(-1).futExpiry ? lotFor(sym, rows.at(-1).futExpiry) : null;
   const last = rows.at(-1);
+  // last file of each day, oldest first: used for day-on-day price change
+  const daily = [...rows.reduce((m, r) => m.set(r.date, r), new Map()).values()];
+  const prevDay = daily.length > 1 ? daily.at(-2) : null;
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>${esc(sym)} margin history</h1>
-      <p class="lede" style="margin:0">SPAN as a share of price, and the SPAN on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future, for every SPAN file loaded.</p></div>
+      <p class="lede" style="margin:0">SPAN as a share of price, the SPAN on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future,
+      and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over ${daily.length} day${daily.length === 1 ? "" : "s"}.</p></div>
       <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
         <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
     </div>
@@ -299,24 +309,28 @@ async function historyPage(sym) {
       <div class="stat"><div class="l">SPAN % of price</div><div class="n">${num(last.scanPct)}%</div></div>
       <div class="stat"><div class="l">Short future SPAN / ${lot ? "lot" : "unit"}</div><div class="n">${last.futScanShort != null ? inr(last.futScanShort * (lot || 1)) : "–"}</div></div>
       <div class="stat"><div class="l">ATM IV (${last.ivExpiry ? pe2date(last.ivExpiry) : "–"})</div><div class="n">${num(last.atmIv, 1)}%</div></div>
-      <div class="stat"><div class="l">Files loaded</div><div class="n">${rows.length}</div></div>
+      <div class="stat"><div class="l">Price</div><div class="n">${num(last.spot)}</div>
+        <div class="s">${prevDay ? `${priceChg(last.spot, prevDay.spot)} <span class="muted">vs ${iso2date(prevDay.date)}</span>` : '<span class="muted">no earlier day yet</span>'}</div></div>
     </div>
-    <div class="card"><div class="toolbar"><div class="chips"><button data-m="d" class="on">Daily (last file each day)</button><button data-m="a">Every file</button></div></div><div id="chart"></div></div>
+    <div class="card"><div class="toolbar"><div class="chips"><button data-m="d" class="on">Daily (last file each day)</button><button data-m="a">Every file</button></div></div>
+      <div id="chart"></div>
+      <div class="chart-title">${esc(sym)} price</div><div id="pchart"></div></div>
     <div class="card scroll"><table id="hT"></table></div>`;
 
   $("#hU").onchange = (e) => (location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`);
-  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Price</th><th class="num">Price scan</th><th class="num">SPAN %</th>
+  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Price</th><th class="num">Chg vs prev file</th><th class="num">Price scan</th><th class="num">SPAN %</th>
       <th class="num">Short fut SPAN / ${lot ? "lot" : "unit"}</th><th class="num">ATM IV %</th></tr>` +
-    [...rows].reverse().map((r) => `<tr><td>${iso2date(r.date)}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${num(r.spot)}</td>
+    rows.map((r, i) => [r, rows[i - 1]]).reverse().map(([r, p]) => `<tr><td>${iso2date(r.date)}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${num(r.spot)}</td>
+      <td class="num">${priceChg(r.spot, p && p.spot)}</td>
       <td class="num">${num(r.priceScan)}</td><td class="num">${num(r.scanPct)}%</td>
       <td class="num">${r.futScanShort != null ? inr(r.futScanShort * (lot || 1)) : "–"}</td><td class="num">${num(r.atmIv, 1)}</td></tr>`).join("");
 
   const draw = (mode) => {
     const el = $("#chart");
     if (chart) { chart.remove(); chart = null; }
+    if (pchart) { pchart.remove(); pchart = null; }
     if (!window.LightweightCharts) { el.innerHTML = `<div class="empty">Chart library didn't load (offline?).</div>`; return; }
-    let pts = rows;
-    if (mode === "d") { const m = new Map(); rows.forEach((r) => m.set(r.date, r)); pts = [...m.values()]; }
+    const pts = mode === "d" ? daily : rows;
     // Lightweight Charts needs strictly increasing times; for "every file" mode space snapshots by hour.
     const ORD = { i1: 9, i2: 11, i3: 12, i4: 13, i5: 14, s: 16 };
     const tm = (r) => (mode === "d" ? r.date : Date.UTC(+r.date.slice(0, 4), +r.date.slice(5, 7) - 1, +r.date.slice(8, 10), ORD[r.snap] || 0) / 1000);
@@ -324,8 +338,8 @@ async function historyPage(sym) {
       autoSize: true,
       layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: "IBM Plex Sans" },
       grid: { vertLines: { color: cssVar("--line") }, horzLines: { color: cssVar("--line") } },
-      leftPriceScale: { visible: true, borderColor: cssVar("--line") },
-      rightPriceScale: { borderColor: cssVar("--line") },
+      leftPriceScale: { visible: true, borderColor: cssVar("--line"), minimumWidth: 90 },
+      rightPriceScale: { borderColor: cssVar("--line"), minimumWidth: 90 },
       timeScale: { borderColor: cssVar("--line"), timeVisible: mode !== "d" },
     });
     const a = chart.addLineSeries({ color: cssVar("--accent"), lineWidth: 2, title: "SPAN %", priceScaleId: "right",
@@ -334,6 +348,29 @@ async function historyPage(sym) {
     const b = chart.addLineSeries({ color: cssVar("--dim"), lineWidth: 1, lineStyle: 2, title: `Short fut / ${lot ? "lot" : "unit"}`, priceScaleId: "left" });
     b.setData(pts.filter((r) => r.futScanShort != null).map((r) => ({ time: tm(r), value: r.futScanShort * (lot || 1) })));
     chart.timeScale().fitContent();
+
+    // price chart underneath, on the same dates, scrolling and zooming together with the margin chart
+    pchart = LightweightCharts.createChart($("#pchart"), {
+      autoSize: true,
+      layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: "IBM Plex Sans" },
+      grid: { vertLines: { color: cssVar("--line") }, horzLines: { color: cssVar("--line") } },
+      // same scale widths as the margin chart above, so the dates line up
+      leftPriceScale: { visible: true, borderColor: cssVar("--line"), minimumWidth: 90 },
+      rightPriceScale: { borderColor: cssVar("--line"), minimumWidth: 90 },
+      timeScale: { borderColor: cssVar("--line"), timeVisible: mode !== "d" },
+    });
+    const pData = pts.filter((r) => r.spot).map((r) => ({ time: tm(r), value: r.spot }));
+    const up = pData.length > 1 && pData.at(-1).value >= pData[0].value;
+    const c = pchart.addAreaSeries({ lineColor: cssVar(up ? "--down" : "--up"), lineWidth: 2, title: "Price",
+      topColor: cssVar(up ? "--down" : "--up") + "33", bottomColor: "transparent", priceScaleId: "right" });
+    c.setData(pData);
+    pchart.timeScale().fitContent();
+    let syncing = false;
+    const link = (from, to) => from.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+      if (syncing || !r) return;
+      syncing = true; to.timeScale().setVisibleLogicalRange(r); syncing = false;
+    });
+    link(chart, pchart); link(pchart, chart);
   };
   app.querySelectorAll(".chips button").forEach((btn) => (btn.onclick = () => {
     app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === btn)); draw(btn.dataset.m);
