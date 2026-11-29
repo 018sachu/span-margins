@@ -4,7 +4,9 @@ Download NSE Clearing SPAN files (and the F&O lot-size list) into raw/.
     python fetch_nse.py                    # today's files that are out so far
     python fetch_nse.py --date 2026-11-27  # one day
     python fetch_nse.py --from 2026-11-01 --to 2026-11-27
+    python fetch_nse.py --latest           # today, or the last trading day if none are out yet
     python fetch_nse.py --lots             # also get lot sizes (contract files + fo_mktlots.csv)
+                                           # and exposure rates (ael_DDMMYYYY.csv)
 
 Files that already exist are skipped, so it is safe to run every 30 minutes
 (Windows Task Scheduler or cron), followed by `python build.py`.
@@ -34,6 +36,8 @@ CONTRACT_PATHS = {
     "NSE_FO_contract_{dmy}.csv.gz": "/content/fo/NSE_FO_contract_{dmy}.csv.gz",                 # NSE contracts
     "NSE_FO_contract_interop_{dmy}.csv.gz": "/content/fo/interop/NSE_FO_contract_{dmy}.csv.gz",  # NSE + BSE
 }
+# Daily exposure (ELM) rates per stock, incl. additional ELM ("Exposure Limit File" on All Reports).
+EXPOSURE_PATH = "/archives/exp_lim/ael_{dmy}.csv"
 SNAPS = ["i1", "i2", "i3", "i4", "i5", "s"]
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -68,7 +72,8 @@ def get(url: str, dest: Path) -> str:
     except Exception as e:  # network errors, timeouts
         return f"error: {e}"
     if len(data) < 1000 or (dest.suffix == ".zip" and data[:2] != b"PK") \
-            or (dest.suffix == ".gz" and data[:2] != b"\x1f\x8b"):
+            or (dest.suffix == ".gz" and data[:2] != b"\x1f\x8b") \
+            or (dest.suffix == ".csv" and data.lstrip()[:1] == b"<"):  # an HTML error page
         return "not a zip (not published yet, or blocked)"
     tmp = dest.with_suffix(dest.suffix + ".part")
     tmp.write_bytes(data)
@@ -89,12 +94,29 @@ def fetch_day(d: date, out: Path) -> None:
         time.sleep(1)  # be polite to NSE
 
 
+def fetch_exposure(d: date, out: Path) -> None:
+    """Newest exposure file: try day d, then step back over weekends/holidays."""
+    for _ in range(7):
+        dest = out / f"ael_{d.strftime('%d%m%Y')}.csv"
+        if dest.exists():
+            return
+        if d.weekday() < 5:
+            st = get_any(EXPOSURE_PATH.format(dmy=d.strftime("%d%m%Y")), dest)
+            print(f"{dest.name}: {st}")
+            if st.startswith("ok"):
+                return
+        d -= timedelta(days=1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--date")
     ap.add_argument("--from", dest="start")
     ap.add_argument("--to", dest="end")
-    ap.add_argument("--lots", action="store_true", help="download fo_mktlots.csv (lot sizes)")
+    ap.add_argument("--latest", action="store_true",
+                    help="today's files, or the last trading day's if none are out yet")
+    ap.add_argument("--lots", action="store_true",
+                    help="also download lot sizes (contract files, fo_mktlots.csv) and exposure rates (ael_*.csv)")
     a = ap.parse_args()
     out = raw_dir()
     p = lambda s: datetime.strptime(s, "%Y-%m-%d").date()
@@ -104,10 +126,19 @@ def main():
         while d <= end:
             fetch_day(d, out)
             d += timedelta(days=1)
+    elif a.latest:
+        # today, or the last trading day before it (weekends, holidays, before the first file is out)
+        d = date.today()
+        for _ in range(7):
+            fetch_day(d, out)
+            if any(out.glob(f"nsccl.{d.strftime('%Y%m%d')}.*.zip")):
+                break
+            d -= timedelta(days=1)
     else:
         fetch_day(p(a.date) if a.date else date.today(), out)
 
     if a.lots:
+        fetch_exposure(p(a.date) if a.date else date.today(), out)
         print("fo_mktlots.csv:", get_any(LOTS_PATH, out / "fo_mktlots.csv"))
         # newest contract files: try today, then step back over weekends/holidays
         d = p(a.date) if a.date else date.today()

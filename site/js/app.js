@@ -368,8 +368,10 @@ async function dataPage() {
       <p>For a portfolio, each scenario's losses are added across all positions in the same underlying, and the worst
       scenario is the <b>scan risk</b>. That's why hedges cut the margin: a long put gains in the same scenarios where a
       short future loses. A <b>calendar spread charge</b> is added for futures across expiries, and the value of long options is
-      credited. <b>Exposure margin</b> is added on futures and short options (${num(S.meta.config.exposure_index_pct ?? 2, 1)}% for
-      index, ${num(S.meta.config.exposure_stock_pct ?? 3.5, 1)}% for stocks, set in <code>config.json</code>).</p></div>`;
+      credited. <b>Exposure margin</b> is added on futures and short options: ${num(S.meta.config.exposure_index_pct ?? 2, 1)}% for
+      index, and for stocks ${S.meta.exposureFile
+        ? `the rate in NSE's exposure file (<code>${esc(S.meta.exposureFile)}</code>, including any additional ELM)`
+        : `${num(S.meta.config.exposure_stock_pct ?? 3.5, 1)}%`}. Any rate can be overridden in <code>config.json</code>.</p></div>`;
 }
 
 // ------------------------------------------------------------------ boot

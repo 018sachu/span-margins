@@ -1,8 +1,10 @@
 # NSE files and generated data (rebuilt by build.py)
 raw/*
 !raw/.keep
-store/
 site/api/
+# parse cache stays local; the per-snapshot summaries (the margin history) are kept in git
+store/*
+!store/summaries/
 
 # your machine's settings (copy config.local.example.json)
 config.local.json

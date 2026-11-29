@@ -30,7 +30,7 @@ Needs Python 3.10+. No packages to install.
 git clone https://github.com/018sachu/span-margins.git
 cd span-margins
 
-python fetch_nse.py --lots      # today's SPAN files + lot sizes from NSE, into raw/
+python fetch_nse.py --lots      # today's SPAN files + lot sizes + exposure rates from NSE, into raw/
 python build.py                 # raw/ -> site/api/v1/
 python -m http.server 8000 --directory site
 ```
@@ -48,6 +48,7 @@ NSE files (raw/)                     build.py                         site/ (sta
 nsccl.YYYYMMDD.i1..i5, s   ──►  parse each SPAN file once  ──►   api/v1/contracts/*.json  (calculator)
 NSE_FO_contract_*.csv.gz   ──►  summarise per underlying   ──►   api/v1/history/*.json
 fo_mktlots.csv                  diff against earlier files ──►   api/v1/changes/latest.json
+ael_DDMMYYYY.csv (exposure)                                       api/v1/meta.json
                                                                   api/v1/exports/*.csv|zip
 ```
 
@@ -60,7 +61,9 @@ end-of-day (`s`). Each one gives, for every contract, the profit or loss of one 
 1. **Scan risk.** Add up qty × risk array across all positions, then take the worst of the 16 scenarios. Hedges offset here.
 2. **Calendar spread charge.** For futures across expiries, at the flat rate in the file.
 3. **SPAN** = max(scan risk + spread charge, short-option minimum) − value of long options (floored at 0).
-4. **Exposure margin.** Rate × notional on futures and short options (`config.json`: 2% index, 3.5% stock by default).
+4. **Exposure margin.** Rate × notional on futures and short options. Stocks use NSE's daily exposure file
+   (`ael_DDMMYYYY.csv`, including additional ELM); indices use `exposure_index_pct` (2%). Without the file,
+   stocks fall back to `exposure_stock_pct` (3.5%).
 5. **Premium.** Paid on long options.
 
 The same engine is written in Python (`span/margin.py`) and JavaScript (`site/js/margin.js`). The tests
@@ -83,25 +86,49 @@ span-margins/
 │   ├── css/style.css
 │   └── js/{app.js, margin.js}
 ├── tests/                    unit tests on a small slice of a real SPAN file
-├── scripts/                run_daily.bat (fetch, build, deploy), schedule_task.bat
+├── scripts/                  run_daily.bat (fetch, build, deploy), schedule_task.bat
+├── .github/workflows/        update.yml (scheduled cloud run), tests.yml
 ├── wrangler.jsonc            Cloudflare deploy settings
 └── docs/                     screenshots
 ```
 
 ## Deploying and automating
 
-The site is static and runs free on Cloudflare (Workers static assets). One-time setup, with
-[Node.js](https://nodejs.org) installed:
+The site is static and runs free on Cloudflare (Workers static assets).
+
+### In the cloud (GitHub Actions, no PC needed)
+
+`.github/workflows/update.yml` fetches, builds and deploys every 30 minutes, 08:30–19:00 IST, Mon–Fri.
+The margin history (`store/summaries/`) is committed back to the repo after each run, which also keeps
+GitHub from pausing the schedule for inactivity. One-time setup:
+
+1. Push this repo to GitHub.
+2. Cloudflare → My Profile → API Tokens → Create Token → **Edit Cloudflare Workers** template.
+   Under *Account Resources* pick only your account; under *Zone Resources* pick *All zones from an account*
+   (or remove the zone rows if you don't use a custom domain). Set an expiry date if you like.
+3. GitHub repo → Settings → Secrets and variables → Actions → add `CLOUDFLARE_API_TOKEN` (the token) and
+   `CLOUDFLARE_ACCOUNT_ID` (the ID in your dashboard URL).
+4. Actions → **update** → *Run workflow* once to check it works.
+
+GitHub emails you when a run fails (for example if NSE starts blocking downloads from GitHub's servers).
+
+### On your own PC (Windows)
+
+With [Node.js](https://nodejs.org) installed:
 
 ```bat
-npx wrangler login
+npx.cmd wrangler login
 scripts\run_daily.bat deploy        :: fetch + build + publish (uses wrangler.jsonc)
 scripts\schedule_task.bat           :: run that every 30 min, 09:00-19:00, Mon-Fri
 ```
 
-The scheduled task fetches each new SPAN file as NSE publishes it, rebuilds and republishes. Each file is
-parsed once and cached in `store/`, so a run takes seconds. Logs go to `logs/run.log`. The PC has to be on
-for the task to run.
+Logs go to `logs/run.log`. The PC has to be on for the task to run. Use one or the other, not both.
+
+### Security
+
+The site has no server code, logins or user data: the calculator runs in the visitor's browser.
+`site/_headers` sets a strict Content-Security-Policy (scripts only from the site itself), blocks framing,
+and forces HTTPS. The chart library is served from `site/vendor/` rather than a CDN.
 
 ## Run the tests
 
@@ -114,7 +141,9 @@ The browser-engine check needs Node.js and is skipped without it. The tests also
 ## Caveats
 
 - Margins are **estimates**. Brokers may add expiry-day ELM, ad-hoc margins or their own buffers, so compare with your broker before relying on a number.
-- Exposure rates aren't in the SPAN file. Set exact per-stock rates in `config.json` → `exposure_overrides_pct`.
+- Exposure rates aren't in the SPAN file; they come from NSE's `ael_DDMMYYYY.csv` (`fetch_nse.py --lots` gets it).
+  Rates you set in `config.json` → `exposure_overrides_pct` win over the file. The file's higher `OTM` rate for
+  deep out-of-the-money short options isn't applied, because the file doesn't say which strikes it covers.
 - Lot sizes for BSE contracts need NSE's "NSE and BSE Exclusive Contract" file (`fetch_nse.py --lots` gets it).
 - NSE changes its download addresses from time to time. If `fetch_nse.py` starts failing, see the note at the top of the file.
 

@@ -3,6 +3,9 @@
 {
   "name": "span-margins",
   "compatibility_date": "2026-11-01",
+  // only the public workers.dev link; no extra per-version preview links
+  "workers_dev": true,
+  "preview_urls": false,
   "assets": {
     "directory": "./site"
   }

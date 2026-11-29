@@ -1,0 +1,6 @@
+# Windows batch files need CRLF line endings; everything else is stored with LF.
+* text=auto
+*.bat text eol=crlf
+*.png binary
+*.gz binary
+*.zip binary

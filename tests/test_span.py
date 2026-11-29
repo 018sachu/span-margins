@@ -93,20 +93,29 @@ class BuildTests(unittest.TestCase):
             raw = tmp / "raw"
             raw.mkdir()
             shutil.copy(FIXTURE, raw / FIXTURE.name)
+            (raw / "ael_26112026.csv").write_text(   # older file: must be ignored
+                "Sr No.,Symbol,Instrument Type,Normal ELM Margin%,Additional ELM%,Total applicable ELM%\n"
+                "1,RELIANCE,OTH,3.5,0,3.5\n")
+            (raw / "ael_27112026.csv").write_text(
+                "Sr No.,Symbol,Instrument Type,Normal ELM Margin%,Additional ELM% for Trade Date 27-Nov-2026,"
+                "Total applicable ELM%\n"
+                "1,RELIANCE,OTH,3.5,15,18.5\n2,RELIANCE,OTM,5.25,15.75,21\n")
             api = tmp / "api"
             build(raw, api=api, store=tmp / "store")
             meta = json.loads((api / "meta.json").read_text())
             self.assertEqual(meta["latest"]["date"], "2026-11-27")
+            self.assertEqual(meta["exposureFile"], "ael_27112026.csv")
+            self.assertEqual(meta["config"]["exposure_overrides_pct"]["RELIANCE"], 18.5)  # OTH total, not OTM
             for f in ("contracts/NIFTY.json", "history/NIFTY.json", "changes/latest.json",
                       "exports/span_history.csv", "exports/latest_contracts.zip"):
                 self.assertTrue((api / f).exists(), f)
             if not shutil.which("node"):
                 self.skipTest("Node.js not installed: skipping browser-engine check")
-            self._compare_js(api)
+            self._compare_js(api, meta["config"])
         finally:
             shutil.rmtree(tmp)
 
-    def _compare_js(self, api):
+    def _compare_js(self, api, cfg):
         """The browser engine (site/js/margin.js) must match the Python one to the paisa."""
         snap = parse_span(FIXTURE)
         n = snap["underlyings"]["NIFTY"]
@@ -125,11 +134,14 @@ class BuildTests(unittest.TestCase):
           const u = {{}};
           for (const s of ["NIFTY", "RELIANCE"])
             u[s] = expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(api / "contracts"))} + "/" + s + ".json")));
-          console.log(JSON.stringify({json.dumps(cases)}.map((c) => portfolioMargin(u, c, {{}}))));
+          console.log(JSON.stringify({json.dumps(cases)}.map((c) => portfolioMargin(u, c, {json.dumps(cfg)}))));
         """
         out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
-        for case, j in zip(cases, json.loads(out.stdout)):
-            p = portfolio_margin(snap, case)
+        results = json.loads(out.stdout)
+        rel = next(r for r in results[1]["byUnderlying"] if r["underlying"] == "RELIANCE")
+        self.assertAlmostEqual(rel["exposureRatePct"], 18.5)  # browser uses the exposure-file rate
+        for case, j in zip(cases, results):
+            p = portfolio_margin(snap, case, cfg)
             for key in ("span", "exposure", "premiumPaid", "total"):
                 self.assertAlmostEqual(p[key], j[key], places=2, msg=f"{key} for {case}")
 

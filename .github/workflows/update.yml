@@ -1,0 +1,74 @@
+# Fetches the latest NSE files, rebuilds the site and publishes it to Cloudflare,
+# every 30 minutes on weekdays during Indian market hours. No PC needed.
+#
+# One-time setup (repo → Settings → Secrets and variables → Actions → New repository secret):
+#   CLOUDFLARE_API_TOKEN   token from the "Edit Cloudflare Workers" template, scoped to your account only
+#   CLOUDFLARE_ACCOUNT_ID  the ID in your dashboard URL: dash.cloudflare.com/<this>/...
+name: update
+
+on:
+  schedule:
+    # GitHub cron is UTC: 03:00-13:30 UTC = 08:30-19:00 IST, Mon-Fri. Runs can start a few minutes late.
+    - cron: "*/30 3-13 * * 1-5"
+  workflow_dispatch: # "Run workflow" button for a manual run
+
+permissions:
+  contents: write # only to commit the history files in store/summaries
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Kolkata
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # NSE files from earlier runs, so each run downloads only what's new.
+      # History itself lives in git (store/summaries), so a lost cache costs nothing but time.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            raw
+            store/manifest.json
+          key: nse-${{ github.run_id }}
+          restore-keys: nse-
+
+      - name: Fetch from NSE
+        run: python fetch_nse.py --latest --lots
+
+      - name: Build
+        run: python build.py
+
+      - name: Save history to the repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add store/summaries
+          if git diff --cached --quiet; then echo "no new history"; exit 0; fi
+          git commit -m "data: $(date +'%Y-%m-%d %H:%M') IST"
+          git pull --rebase
+          git push
+
+      - name: Deploy to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.169.1 deploy
+
+      - name: Drop NSE files older than 5 days from the cache
+        if: always()
+        run: find raw -type f -mtime +5 ! -name .keep -delete || true

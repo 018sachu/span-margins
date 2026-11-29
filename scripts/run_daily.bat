@@ -15,6 +15,11 @@ if errorlevel 1 (
 )
 if /i "%1"=="deploy" (
   call npx wrangler deploy >> logs\run.log 2>&1
+  if errorlevel 1 (
+    echo Deploy FAILED, see logs\run.log. If not logged in, run: npx.cmd wrangler login
+    echo ==== Deploy FAILED ==== >> logs\run.log
+    exit /b 1
+  )
   echo Deployed. See logs\run.log
 )
 if /i "%1"=="serve" (

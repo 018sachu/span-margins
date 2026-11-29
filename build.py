@@ -2,7 +2,7 @@
 Build the site's data from a folder of NSE SPAN files.
 
     python build.py                      # reads raw/ (or "raw_dir" in config.json)
-    python build.py --raw "E:\\Python\\Span file"
+    python build.py --raw "D:/path/to/span/files"
     python build.py --rebuild            # re-parse everything, ignore the cache
 
 Steps
@@ -183,6 +183,39 @@ def load_lots(folders: list[Path]) -> dict:
     return lots
 
 
+# ---------------------------------------------------------------- exposure rates
+EXPOSURE_RE = re.compile(r"^ael_(\d{2})(\d{2})(\d{4})\.csv$", re.IGNORECASE)
+
+
+def _exposure_from_file(p: Path) -> dict:
+    """ael_DDMMYYYY.csv: Sr No., Symbol, Instrument Type (OTH/OTM), Normal ELM%, Additional ELM%, Total%.
+    OTH is the rate for futures and options; OTM (1.5x, for deep out-of-the-money short options) isn't
+    used, because the file doesn't say which strikes count as deep OTM."""
+    rates = {}
+    with open(p, newline="", encoding="utf-8", errors="ignore") as fh:
+        for r in csv.reader(fh):
+            if len(r) < 6 or r[2].strip().upper() != "OTH":
+                continue
+            try:
+                rates[r[1].strip().upper()] = float(r[5])
+            except ValueError:
+                continue
+    return rates
+
+
+def load_exposure(folders: list[Path]) -> tuple[dict, str | None]:
+    """Per-stock exposure % from the newest NSE exposure file -> ({SYMBOL: pct}, file name)."""
+    files = [p for d in folders if d.exists() for p in d.iterdir() if EXPOSURE_RE.match(p.name)]
+    if not files:
+        print("exposure: no ael_DDMMYYYY.csv found; using the flat rates in config.json "
+              "(python fetch_nse.py --lots downloads it)")
+        return {}, None
+    newest = max(files, key=lambda p: EXPOSURE_RE.match(p.name).group(3, 2, 1))
+    rates = _exposure_from_file(newest)
+    print(f"exposure: {len(rates)} stock rates from {newest.name}")
+    return rates, newest.name
+
+
 # ---------------------------------------------------------------- main build
 def write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -246,6 +279,10 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
     # ---- lot sizes
     lots = load_lots([raw_dir, ROOT / "raw", ROOT])
     write_json(api / "lots.json", lots)
+
+    # ---- exposure: NSE's per-stock file, then config.json overrides on top (yours win)
+    file_rates, exposure_file = load_exposure([raw_dir, ROOT / "raw", ROOT])
+    cfg["exposure_overrides_pct"] = {**file_rates, **cfg.get("exposure_overrides_pct", {})}
 
     # ---- history per underlying
     hist: dict[str, list] = {}
@@ -312,6 +349,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
                       and not any(k.isdigit() for k in lots.get(sym, {}))),
         "config": {k: cfg[k] for k in ("index_underlyings", "exposure_index_pct", "exposure_stock_pct",
                                          "exposure_overrides_pct") if k in cfg},
+        "exposureFile": exposure_file,
     }
     write_json(api / "meta.json", meta)
 
