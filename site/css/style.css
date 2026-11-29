@@ -19,6 +19,13 @@ a { color: var(--accent); text-decoration: none; }
 nav { display: flex; gap: 4px; flex: 1; flex-wrap: wrap; }
 nav a { color: var(--dim); padding: 6px 12px; border-radius: 8px; font-weight: 500; }
 nav a.on { color: var(--ink); background: var(--chip); }
+/* phones: logo and theme button on one row, the menu below as a single row you can swipe */
+@media (max-width: 700px) {
+  .top { gap: 10px; justify-content: space-between; }
+  nav { order: 3; flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -4px; }
+  nav::-webkit-scrollbar { display: none; }
+  nav a { white-space: nowrap; padding: 6px 10px; }
+}
 .asof { padding: 8px 28px; font-size: 13px; color: var(--dim); border-bottom: 1px solid var(--line); }
 .asof b { color: var(--ink); font-weight: 600; }
 main { max-width: 1180px; margin: 0 auto; padding: 28px; }
@@ -37,6 +44,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 @media (max-width: 700px) { .form { grid-template-columns: 1fr 1fr; } }
 button { font: inherit; cursor: pointer; border-radius: 8px; padding: 8px 14px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+a.btn { display: inline-block; border-radius: 8px; padding: 8px 14px; background: var(--accent); color: #fff; font-weight: 600; white-space: nowrap; }
+a.btn:hover { filter: brightness(1.08); }
 button.ghost { background: transparent; border: none; font-size: 18px; color: var(--dim); }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; width: 100%; }
 .seg button { border: none; border-radius: 0; flex: 1; padding: 8px 6px; background: var(--bg); color: var(--dim); }

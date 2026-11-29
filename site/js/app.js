@@ -13,8 +13,11 @@ const pe2date = (pe) => `${+pe.slice(6, 8)} ${MONTHS[+pe.slice(4, 6) - 1][0]}${M
 const iso2date = (d) => pe2date(d.replaceAll("-", ""));
 const SNAP = { i1: "Begin day", i2: "Intraday 1", i3: "Intraday 2", i4: "Intraday 3", i5: "Intraday 4", s: "End of day" };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const signed = (x, d = 2, unit = "") => (x == null ? '<span class="muted">–</span>'
-  : `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : ""}${num(x, d)}${unit}</span>`);
+const signed = (x, d = 2, unit = "") => {
+  if (x == null) return '<span class="muted">–</span>';
+  x = Math.round(x * 10 ** d) / 10 ** d || 0; // a change that rounds to 0.00 shows as plain 0.00, not "+0.00" in colour
+  return `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : ""}${num(x, d)}${unit}</span>`;
+};
 // percentage change of a price: green when it rises
 const priceChg = (cur, prev) => {
   if (cur == null || !prev) return '<span class="muted">–</span>';
@@ -59,7 +62,7 @@ function savePositions() {
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 // ------------------------------------------------------------------ router
-const routes = { calculator: calculatorPage, changes: changesPage, history: historyPage, data: dataPage };
+const routes = { calculator: calculatorPage, changes: changesPage, bod: bodPage, history: historyPage, data: dataPage };
 async function route() {
   const [name, arg] = location.hash.replace(/^#\/?/, "").split("/");
   const page = routes[name] ? name : "calculator";
@@ -287,6 +290,81 @@ async function changesPage() {
   draw();
 }
 
+// ------------------------------------------------------------------ begin of day vs begin of day
+async function bodPage() {
+  let bod;
+  try { bod = await getJSON("bod/latest.json"); }
+  catch { app.innerHTML = `<div class="card empty">Needs two trading days with a begin-of-day SPAN file.</div>`; return; }
+  const d1 = iso2date(bod.prevDate), d2 = iso2date(bod.date);
+  const withT = bod.rows.filter((r) => r.totalChgPct != null);
+  const ups = withT.filter((r) => r.totalChgPct > 0.005).length, downs = withT.filter((r) => r.totalChgPct < -0.005).length;
+  const byChg = [...withT].sort((a, b) => b.totalChgPct - a.totalChgPct);
+  const rise = byChg[0]?.totalChgPct > 0.005 ? byChg[0] : null;
+  const fall = byChg.at(-1)?.totalChgPct < -0.005 ? byChg.at(-1) : null;
+  const pchg = (x) => (x == null ? '<span class="muted">–</span>'
+    : `<span class="${x > 0 ? "gain" : x < 0 ? "loss" : "muted"}">${x > 0 ? "+" : ""}${num(x)}%</span>`);
+  const money = (x) => (x == null ? "–" : inr(x));
+  const moneyChg = (x) => (x == null ? '<span class="muted">–</span>'
+    : `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : x < 0 ? "−" : ""}${inr(Math.abs(x))}</span>`);
+  let filter = "all", q = "", sortKey = "totalChgPct", dir = -1;
+
+  app.innerHTML = `
+    <div class="toolbar" style="justify-content:space-between">
+      <div><h1>Begin of day vs begin of day</h1>
+      <p class="lede" style="margin:0">Each underlying at the start of <b>${d2}</b> compared with the start of <b>${d1}</b>
+        (NSE's first SPAN file of each day). Margin is for one lot of the near-month future, short:
+        SPAN plus exposure (futures price × that day's exposure rate).</p></div>
+      <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">Download CSV</a>
+    </div>
+    <div class="stats" style="margin-top:16px">
+      <div class="stat"><div class="l">Margin up</div><div class="n up">${ups}</div></div>
+      <div class="stat"><div class="l">Margin down</div><div class="n down">${downs}</div></div>
+      <div class="stat"><div class="l">Biggest rise</div><div class="n">${rise ? esc(rise.sym) : "–"}</div><div class="l">${rise ? signed(rise.totalChgPct, 2, "%") : "none"}</div></div>
+      <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall.totalChgPct, 2, "%") : "none"}</div></div>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <input id="q" placeholder="Search symbol…">
+        <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">Stocks</button></div>
+        <span class="muted" style="font-size:12px">pp = percentage points. Margin rising is red. Click a row for its history.</span>
+      </div>
+      <div class="scroll"><table id="bodT"></table></div>
+    </div>`;
+
+  const idx = new Set(S.meta.underlyings.filter((u) => u.index).map((u) => u.sym));
+  const cols = [
+    ["sym", "Symbol"], ["price", "Price"], ["priceChgPct", "Price chg"],
+    ["spanPct", "SPAN %"], ["spanPctChg", "SPAN chg"],
+    ["expPct", "Exposure %"], ["totalPrev", `Margin/lot ${d1}`], ["total", `Margin/lot ${d2}`],
+    ["totalChg", "Margin chg"], ["totalChgPct", "Margin chg %"], ["iv", "ATM IV %"], ["ivChg", "IV chg"],
+  ];
+  function draw() {
+    let rows = bod.rows.filter((r) => (filter === "all" || (filter === "index") === idx.has(r.sym)) && r.sym.includes(q));
+    rows.sort((a, b) => (sortKey === "sym" ? dir * a.sym.localeCompare(b.sym) : dir * ((a[sortKey] ?? -1e15) - (b[sortKey] ?? -1e15))));
+    $("#bodT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>` +
+      rows.map((r) => `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
+        <td><b>${esc(r.sym)}</b>${r.lot ? ` <span class="muted" style="font-size:12px">×${r.lot}</span>` : ""}</td>
+        <td class="num">${num(r.price)}</td><td class="num">${pchg(r.priceChgPct)}</td>
+        <td class="num">${num(r.spanPct)}%</td><td class="num">${signed(r.spanPctChg, 2, " pp")}</td>
+        <td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}${r.expPctPrev != null && r.expPct !== r.expPctPrev
+          ? ` <span class="muted" style="font-size:12px">(was ${num(r.expPctPrev)}%)</span>` : ""}</td>
+        <td class="num">${money(r.totalPrev)}</td><td class="num"><b>${money(r.total)}</b></td>
+        <td class="num">${moneyChg(r.totalChg)}</td><td class="num">${signed(r.totalChgPct, 2, "%")}</td>
+        <td class="num">${num(r.iv, 1)}</td><td class="num">${signed(r.ivChg, 2, " pp")}</td></tr>`).join("") ||
+      `<tr><td class="empty" colspan="${cols.length}">Nothing matches.</td></tr>`;
+    $("#bodT").querySelectorAll("th.sort").forEach((th) => (th.onclick = () => {
+      dir = sortKey === th.dataset.k ? -dir : th.dataset.k === "sym" ? 1 : -1;
+      sortKey = th.dataset.k; draw();
+    }));
+    $("#bodT").querySelectorAll("tr[data-s]").forEach((tr) => (tr.onclick = () => (location.hash = `#/history/${encodeURIComponent(tr.dataset.s)}`)));
+  }
+  $("#q").oninput = (e) => { q = e.target.value.trim().toUpperCase(); draw(); };
+  app.querySelectorAll(".chips button").forEach((b) => (b.onclick = () => {
+    filter = b.dataset.f; app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === b)); draw();
+  }));
+  draw();
+}
+
 // ------------------------------------------------------------------ history
 let chart = null, pchart = null;
 async function historyPage(sym) {
@@ -410,6 +488,7 @@ async function dataPage() {
     <div class="card api"><h2>API</h2><p class="muted" style="margin-top:0">Base URL <code>${esc(base)}</code></p><table>
       <tr><td>meta.json</td><td class="muted">Latest file, list of loaded files, underlyings with expiries, exposure settings</td></tr>
       <tr><td>changes/latest.json</td><td class="muted">SPAN % per underlying and its change vs previous file, start of day and previous day</td></tr>
+      <tr><td>bod/latest.json</td><td class="muted">Latest begin of day vs previous begin of day: price, SPAN %, futures SPAN + exposure margin per lot, ATM IV</td></tr>
       <tr><td>history/{SYMBOL}.json</td><td class="muted">Every loaded file for one underlying: price, price scan, SPAN %, near-month futures SPAN per unit, ATM IV</td></tr>
       <tr><td>contracts/{SYMBOL}.json</td><td class="muted">Latest file, every contract with price, delta, IV and its 16-scenario risk array (compact arrays)</td></tr>
       <tr><td>lots.json</td><td class="muted">Lot sizes by contract month, from NSE's fo_mktlots.csv</td></tr>

@@ -276,6 +276,81 @@ def prune_history(summaries_dir: Path, days: int) -> int:
     return n
 
 
+# ---------------------------------------------------------------- begin of day vs begin of day
+MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+BOD_COLS = [  # (key, CSV header)
+    ("sym", "Symbol"), ("lot", "Lot size"),
+    ("pricePrev", "Price prev BOD"), ("price", "Price BOD"), ("priceChgPct", "Price chg %"),
+    ("spanPctPrev", "SPAN % prev BOD"), ("spanPct", "SPAN % BOD"), ("spanPctChg", "SPAN % chg (pp)"),
+    ("spanLotPrev", "Fut SPAN/lot prev BOD"), ("spanLot", "Fut SPAN/lot BOD"),
+    ("expPctPrev", "Exposure % prev BOD"), ("expPct", "Exposure % BOD"),
+    ("expLotPrev", "Exposure/lot prev BOD"), ("expLot", "Exposure/lot BOD"),
+    ("totalPrev", "Total margin/lot prev BOD"), ("total", "Total margin/lot BOD"),
+    ("totalChg", "Total margin chg (Rs)"), ("totalChgPct", "Total margin chg %"),
+    ("ivPrev", "ATM IV % prev BOD"), ("iv", "ATM IV % BOD"), ("ivChg", "ATM IV chg (pp)"),
+]
+
+
+def lot_for(lots: dict, sym: str, pe: str | None) -> int | None:
+    """Lot size for an expiry: exact date, else its month (fo_mktlots), else any expiry in that month."""
+    m = lots.get(sym) or {}
+    if not pe:
+        return None
+    if pe in m:
+        return m[pe]
+    month = f"{MONTHS[int(pe[4:6]) - 1]}-{pe[2:4]}"
+    if month in m:
+        return m[month]
+    return next((v for k, v in m.items() if k.isdigit() and k[:6] == pe[:6]), None)
+
+
+def bod_vs_bod(summaries: list[dict], lots: dict) -> dict | None:
+    """
+    Latest trading day's begin-of-day file (i1) against the previous trading day's begin-of-day file:
+    price, SPAN %, near-month futures margin per lot (SPAN on a short future + exposure) and ATM IV.
+    None until there are two days with a begin-of-day file.
+    """
+    bods = [s for s in summaries if s["snap"] == "i1"]
+    if len(bods) < 2:
+        return None
+    prev, cur = bods[-2], bods[-1]
+
+    def margin(r, lot):
+        span = r.get("futScanShort") * lot if r.get("futScanShort") is not None and lot else None
+        exp = r["fut"] * r["expPct"] / 100 * lot if r.get("fut") and r.get("expPct") is not None and lot else None
+        return span, exp, (span + exp if span is not None and exp is not None else None)
+
+    def diff(a, b, n=2):
+        return rnd(b - a, n) if a is not None and b is not None else None
+
+    def pct(a, b):
+        return rnd((b - a) / a * 100, 2) if a and b is not None else None
+
+    rows = []
+    for sym, b in sorted(cur["rows"].items()):
+        a = prev["rows"].get(sym)
+        if not a:
+            continue  # new underlying: nothing to compare with
+        lot = lot_for(lots, sym, b.get("futExpiry"))
+        lot_a = lot_for(lots, sym, a.get("futExpiry")) or lot
+        sa, ea, ta = margin(a, lot_a)
+        sb, eb, tb = margin(b, lot)
+        r2 = lambda x: rnd(x, 2) if x is not None else None
+        rows.append({
+            "sym": sym, "lot": lot,
+            "pricePrev": a["spot"], "price": b["spot"], "priceChgPct": pct(a["spot"], b["spot"]),
+            "spanPctPrev": a.get("scanPct"), "spanPct": b.get("scanPct"),
+            "spanPctChg": diff(a.get("scanPct"), b.get("scanPct"), 3),
+            "spanLotPrev": r2(sa), "spanLot": r2(sb),
+            "expPctPrev": a.get("expPct"), "expPct": b.get("expPct"),
+            "expLotPrev": r2(ea), "expLot": r2(eb),
+            "totalPrev": r2(ta), "total": r2(tb), "totalChg": diff(ta, tb), "totalChgPct": pct(ta, tb),
+            "ivPrev": a.get("atmIv"), "iv": b.get("atmIv"), "ivChg": diff(a.get("atmIv"), b.get("atmIv")),
+        })
+    return {"date": cur["date"], "prevDate": prev["date"],
+            "created": cur["created"], "prevCreated": prev["created"], "rows": rows}
+
+
 # ---------------------------------------------------------------- main build
 def write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -402,6 +477,11 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
                "rows": change_rows}
     write_json(api / "changes" / "latest.json", changes)
 
+    # ---- begin of day vs previous begin of day (page + CSV)
+    bod = bod_vs_bod(summaries, lots)
+    if bod:
+        write_json(api / "bod" / "latest.json", bod)
+
     # ---- meta / index
     index_set = set(cfg.get("index_underlyings", []))
     meta = {
@@ -448,10 +528,20 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
     name = f"span_contracts_{cur['date']}_{cur['snap']}"
     with zipfile.ZipFile(exp / "latest_contracts.zip", "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(name + ".csv", buf.getvalue())
-    write_json(exp / "index.json", {
+    index = {
         "span_history.csv": "Per underlying, per snapshot: spot, price scan %, near-month futures SPAN per unit, ATM IV",
         "latest_contracts.zip": f"Every futures and options contract in the latest snapshot ({name}) with its 16-scenario risk array",
-    })
+    }
+    if bod:
+        # utf-8-sig so Excel opens it with the right encoding
+        with open(exp / "bod_vs_bod.csv", "w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow([h for _, h in BOD_COLS])
+            for r in bod["rows"]:
+                w.writerow(["" if r[k] is None else r[k] for k, _ in BOD_COLS])
+        index["bod_vs_bod.csv"] = (f"Begin of day {bod['date']} vs begin of day {bod['prevDate']}, per underlying: price, "
+                                   "SPAN %, near-month futures SPAN + exposure = total margin per lot, ATM IV, and the changes")
+    write_json(exp / "index.json", index)
 
     print(f"built {len(summaries)} snapshots ({new} newly parsed), latest {cur['date']} {cur['snap']}, "
           f"{len(latest['underlyings'])} underlyings in {time.time() - t0:.1f}s -> {api}")

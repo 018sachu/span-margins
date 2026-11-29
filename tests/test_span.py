@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from build import build, prune_history  # noqa: E402
+from build import bod_vs_bod, build, prune_history  # noqa: E402
 from span.margin import portfolio_margin  # noqa: E402
 from span.parser import parse_span, snapshot_from_name  # noqa: E402
 
@@ -106,6 +106,24 @@ class HistoryWindowTests(unittest.TestCase):
             self.assertEqual(prune_history(tmp, 3), 0)  # idempotent
         finally:
             shutil.rmtree(tmp)
+
+
+class BodTests(unittest.TestCase):
+    def test_bod_vs_bod(self):
+        def snap(date, s, spot, fut, scan, exp):
+            return {"date": date, "snap": s, "created": "", "rows": {"ABC": {
+                "spot": spot, "scanPct": 10.0, "fut": fut, "futExpiry": "20261229",
+                "futScanShort": scan, "expPct": exp, "atmIv": 30.0}}}
+        summaries = [snap("2026-11-26", "i1", 100, 101, 10, 3.5), snap("2026-11-26", "s", 99, 100, 10, 3.5),
+                     snap("2026-11-27", "i1", 110, 111, 12, 18.5), snap("2026-11-27", "i2", 1, 1, 1, 1)]
+        bod = bod_vs_bod(summaries, {"ABC": {"20261229": 100}})
+        self.assertEqual((bod["prevDate"], bod["date"]), ("2026-11-26", "2026-11-27"))  # i1 vs i1, not s or i2
+        r = bod["rows"][0]
+        self.assertEqual(r["priceChgPct"], 10.0)
+        self.assertAlmostEqual(r["totalPrev"], 10 * 100 + 101 * 0.035 * 100)  # SPAN + exposure, per lot
+        self.assertAlmostEqual(r["total"], 12 * 100 + 111 * 0.185 * 100)
+        self.assertAlmostEqual(r["totalChg"], r["total"] - r["totalPrev"], places=2)
+        self.assertIsNone(bod_vs_bod(summaries[:2], {}))  # one day only: nothing to compare
 
 
 class BuildTests(unittest.TestCase):
