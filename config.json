@@ -3,5 +3,6 @@
   "index_underlyings": ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX", "BANKEX", "SENSEX50"],
   "exposure_index_pct": 2.0,
   "exposure_stock_pct": 3.5,
-  "exposure_overrides_pct": {}
+  "exposure_overrides_pct": {},
+  "history_days": 25
 }

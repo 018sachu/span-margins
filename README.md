@@ -15,7 +15,7 @@
 |---|---|
 | **Margin calculator** | SPAN + exposure margin for any mix of futures and options, with the hedge benefit NSE gives. Runs entirely in the browser. |
 | **Margin changes** | Which underlyings' margin rose or fell vs the previous file, the start of the day and the previous day. |
-| **History** | Chart of each underlying's SPAN % and futures margin per lot across every SPAN file loaded. |
+| **History** | Charts of each underlying's SPAN %, futures margin per lot and price over the last 25 trading days: begin and end of day for earlier days, every file for the latest day. |
 | **Data & API** | CSV / JSON downloads and static JSON endpoints, CORS open. |
 
 Covers all 229 underlyings in the SPAN file (NSE and BSE contracts), with exact lot sizes per expiry.
@@ -99,6 +99,8 @@ The site is static and runs free on Cloudflare (Workers static assets).
 ### In the cloud (GitHub Actions, no PC needed)
 
 `.github/workflows/update.yml` fetches, builds and deploys every 30 minutes, 08:30–19:00 IST, Mon–Fri.
+Each run gets all of today's SPAN files and fills in the begin/end-of-day files of any earlier day missing
+from the history window (`history_days` in `config.json`, 25 trading days).
 The margin history (`store/summaries/`) is committed back to the repo after each run, which also keeps
 GitHub from pausing the schedule for inactivity. One-time setup:
 

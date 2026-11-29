@@ -203,6 +203,44 @@ def _exposure_from_file(p: Path) -> dict:
     return rates
 
 
+def add_exposure_to_history(summaries_dir: Path, folders: list[Path], cfg: dict) -> int:
+    """
+    Record each snapshot's exposure rate per underlying ("expPct") in its saved summary, using NSE's
+    exposure file for that same day (stocks, incl. additional ELM) or the index rate from config.json.
+    Rates are stored, so later runs don't need old exposure files. A summary is (re)done when it has
+    no rates yet, or only had an earlier day's file and that day's own file is now available.
+    Returns how many summaries were updated.
+    """
+    files = {}
+    for d in folders:
+        if d.exists():
+            for p in d.iterdir():
+                m = EXPOSURE_RE.match(p.name)
+                if m:
+                    files.setdefault(f"{m.group(3)}-{m.group(2)}-{m.group(1)}", p)  # ISO date -> file
+    index_set = set(cfg.get("index_underlyings", []))
+    manual = cfg.get("exposure_overrides_pct", {})
+    cache, n = {}, 0
+    for sp in summaries_dir.glob("*.json"):
+        s = json.loads(sp.read_text())
+        exact = files.get(s["date"])
+        if "expFile" in s and (s["expFile"] == (exact and exact.name) or not exact):
+            continue  # already has that day's rates (or nothing better is available)
+        src = exact or files.get(max((d for d in files if d <= s["date"]), default=""), None)
+        if src is None and "expFile" in s:
+            continue
+        if src not in cache:
+            cache[src] = _exposure_from_file(src) if src else {}
+        rates = cache[src]
+        for sym, row in s["rows"].items():
+            row["expPct"] = manual.get(sym) or rates.get(sym) or (
+                cfg.get("exposure_index_pct", 2.0) if sym in index_set else cfg.get("exposure_stock_pct", 3.5))
+        s["expFile"] = src.name if src else None
+        sp.write_text(json.dumps(s, separators=(",", ":")), encoding="utf-8")
+        n += 1
+    return n
+
+
 def load_exposure(folders: list[Path]) -> tuple[dict, str | None]:
     """Per-stock exposure % from the newest NSE exposure file -> ({SYMBOL: pct}, file name)."""
     files = [p for d in folders if d.exists() for p in d.iterdir() if EXPOSURE_RE.match(p.name)]
@@ -214,6 +252,28 @@ def load_exposure(folders: list[Path]) -> tuple[dict, str | None]:
     rates = _exposure_from_file(newest)
     print(f"exposure: {len(rates)} stock rates from {newest.name}")
     return rates, newest.name
+
+
+# ---------------------------------------------------------------- history window
+PAST_SNAPS = ("i1", "s")  # earlier days keep begin of day and end of day; the latest day keeps every file
+
+
+def prune_history(summaries_dir: Path, days: int) -> int:
+    """
+    Keep the last `days` trading days. The latest day keeps every snapshot; earlier days keep only
+    begin of day (i1) and end of day (s). Returns how many summary files were deleted.
+    """
+    files = {p: p.stem.rsplit("_", 1) for p in summaries_dir.glob("*.json") if "_" in p.stem}
+    dates = sorted({d for d, _ in files.values()})
+    if not dates or days <= 0:
+        return 0
+    keep, latest = set(dates[-days:]), dates[-1]
+    n = 0
+    for p, (d, s) in files.items():
+        if d not in keep or (d != latest and s not in PAST_SNAPS):
+            p.unlink()
+            n += 1
+    return n
 
 
 # ---------------------------------------------------------------- main build
@@ -244,10 +304,14 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
         d, s = snapshot_from_name(p.name)
         return (d, SNAP_ORDER.get(s, 0))
     latest_file = max(files, key=fkey)
+    latest_day = snapshot_from_name(latest_file.name)[0]
 
     new = 0
     latest = None
     for p in files:
+        d, s = snapshot_from_name(p.name)
+        if d != latest_day and s not in PAST_SNAPS:
+            continue  # earlier days keep only begin and end of day: don't bother parsing their intraday files
         stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}"
         if manifest.get(p.name) == stamp and p != latest_file:
             continue
@@ -262,6 +326,14 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
     if latest is None:
         latest = parse_span(latest_file)
     manifest_p.write_text(json.dumps(manifest, indent=1))
+
+    # ---- trim the history window
+    dropped = prune_history(summaries_dir, int(cfg.get("history_days", 25)))
+    if dropped:
+        print(f"history: dropped {dropped} snapshots (older than the window, or intraday files of earlier days)")
+    filled = add_exposure_to_history(summaries_dir, [raw_dir, ROOT / "raw", ROOT], cfg)
+    if filled:
+        print(f"history: added exposure rates to {filled} snapshots")
 
     # ---- load all summaries, sorted oldest -> newest
     summaries = [json.loads(p.read_text()) for p in summaries_dir.glob("*.json")]

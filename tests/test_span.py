@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from build import build  # noqa: E402
+from build import build, prune_history  # noqa: E402
 from span.margin import portfolio_margin  # noqa: E402
 from span.parser import parse_span, snapshot_from_name  # noqa: E402
 
@@ -86,6 +86,28 @@ class MarginTests(unittest.TestCase):
         self.assertGreater(r["premiumPaid"], 0)
 
 
+class HistoryWindowTests(unittest.TestCase):
+    def test_prune_keeps_window_and_today_intraday(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            days = ["2026-11-20", "2026-11-23", "2026-11-25", "2026-11-26", "2026-11-27"]
+            for d in days:
+                for s in ("i1", "i2", "i3", "i4", "i5", "s"):
+                    (tmp / f"{d}_{s}.json").write_text("{}")
+            dropped = prune_history(tmp, 3)
+            left = sorted(p.stem for p in tmp.glob("*.json"))
+            self.assertEqual(left, [
+                "2026-11-25_i1", "2026-11-25_s",            # earlier days: begin and end of day only
+                "2026-11-26_i1", "2026-11-26_s",
+                "2026-11-27_i1", "2026-11-27_i2", "2026-11-27_i3",  # latest day: every file
+                "2026-11-27_i4", "2026-11-27_i5", "2026-11-27_s",
+            ])
+            self.assertEqual(dropped, 30 - len(left))
+            self.assertEqual(prune_history(tmp, 3), 0)  # idempotent
+        finally:
+            shutil.rmtree(tmp)
+
+
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
         tmp = Path(tempfile.mkdtemp())
@@ -106,6 +128,10 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(meta["latest"]["date"], "2026-11-27")
             self.assertEqual(meta["exposureFile"], "ael_27112026.csv")
             self.assertEqual(meta["config"]["exposure_overrides_pct"]["RELIANCE"], 18.5)  # OTH total, not OTM
+            # history carries that day's exposure rate: the file for the SPAN file's own date (27 Nov), not 26 Nov
+            rel = json.loads((api / "history" / "RELIANCE.json").read_text())[-1]
+            self.assertEqual(rel["expPct"], 18.5)
+            self.assertEqual(json.loads((api / "history" / "NIFTY.json").read_text())[-1]["expPct"], 2.0)  # index rate
             for f in ("contracts/NIFTY.json", "history/NIFTY.json", "changes/latest.json",
                       "exports/span_history.csv", "exports/latest_contracts.zip"):
                 self.assertTrue((api / f).exists(), f)

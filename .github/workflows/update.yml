@@ -47,8 +47,10 @@ jobs:
           key: nse-${{ github.run_id }}
           restore-keys: nse-
 
+      # Today's files (all of them), plus begin/end-of-day files for any earlier day missing from
+      # the 25-day history. Days already saved in store/summaries are skipped without a request.
       - name: Fetch from NSE
-        run: python fetch_nse.py --latest --lots
+        run: python fetch_nse.py --latest --lots --backfill
 
       - name: Build
         run: python build.py
@@ -69,6 +71,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx --yes wrangler@4.169.1 deploy
 
-      - name: Drop NSE files older than 5 days from the cache
+      # Earlier days live on in store/summaries, so the cache only needs the latest day's SPAN files
+      # (to avoid downloading them again) and recent lot-size/exposure files.
+      - name: Keep only the latest day's NSE files in the cache
         if: always()
-        run: find raw -type f -mtime +5 ! -name .keep -delete || true
+        run: |
+          latest=$(ls raw/nsccl.* 2>/dev/null | sed -E 's/.*nsccl\.([0-9]{8}).*/\1/' | sort | tail -1)
+          [ -n "$latest" ] && find raw -name 'nsccl.*' ! -name "nsccl.$latest.*" -delete
+          find raw -type f -mtime +5 ! -name .keep -delete || true

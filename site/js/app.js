@@ -297,17 +297,25 @@ async function historyPage(sym) {
   // last file of each day, oldest first: used for day-on-day price change
   const daily = [...rows.reduce((m, r) => m.set(r.date, r), new Map()).values()];
   const prevDay = daily.length > 1 ? daily.at(-2) : null;
+  // margin on one short near-month future, per lot: SPAN + exposure (futures price x that day's exposure rate)
+  const L = lot || 1, per = lot ? "lot" : "unit";
+  const spanL = (r) => (r.futScanShort != null ? r.futScanShort * L : null);
+  const expL = (r) => (r.fut != null && r.expPct != null ? (r.fut * r.expPct) / 100 * L : null);
+  const totL = (r) => (spanL(r) != null && expL(r) != null ? spanL(r) + expL(r) : null);
+  const rupees = (x) => (x == null ? "–" : inr(x));
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>${esc(sym)} margin history</h1>
-      <p class="lede" style="margin:0">SPAN as a share of price, the SPAN on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future,
-      and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over ${daily.length} day${daily.length === 1 ? "" : "s"}.</p></div>
+      <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + exposure),
+      SPAN as a share of price, and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
+      ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Earlier days show begin and end of day; the latest day shows every file.</p></div>
       <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
         <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
     </div>
     <div class="stats" style="margin-top:16px">
       <div class="stat"><div class="l">SPAN % of price</div><div class="n">${num(last.scanPct)}%</div></div>
-      <div class="stat"><div class="l">Short future SPAN / ${lot ? "lot" : "unit"}</div><div class="n">${last.futScanShort != null ? inr(last.futScanShort * (lot || 1)) : "–"}</div></div>
+      <div class="stat"><div class="l">Short future margin / ${per}</div><div class="n">${rupees(totL(last) ?? spanL(last))}</div>
+        <div class="s muted">SPAN ${rupees(spanL(last))} + exposure ${rupees(expL(last))}${last.expPct != null ? ` (${num(last.expPct, 2)}%)` : ""}</div></div>
       <div class="stat"><div class="l">ATM IV (${last.ivExpiry ? pe2date(last.ivExpiry) : "–"})</div><div class="n">${num(last.atmIv, 1)}%</div></div>
       <div class="stat"><div class="l">Price</div><div class="n">${num(last.spot)}</div>
         <div class="s">${prevDay ? `${priceChg(last.spot, prevDay.spot)} <span class="muted">vs ${iso2date(prevDay.date)}</span>` : '<span class="muted">no earlier day yet</span>'}</div></div>
@@ -318,12 +326,14 @@ async function historyPage(sym) {
     <div class="card scroll"><table id="hT"></table></div>`;
 
   $("#hU").onchange = (e) => (location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`);
-  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Price</th><th class="num">Chg vs prev file</th><th class="num">Price scan</th><th class="num">SPAN %</th>
-      <th class="num">Short fut SPAN / ${lot ? "lot" : "unit"}</th><th class="num">ATM IV %</th></tr>` +
+  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Price</th><th class="num">Chg vs prev file</th><th class="num">SPAN %</th>
+      <th class="num">Fut SPAN / ${per}</th><th class="num">Exposure %</th><th class="num">Exposure / ${per}</th>
+      <th class="num">Total margin / ${per}</th><th class="num">ATM IV %</th></tr>` +
     rows.map((r, i) => [r, rows[i - 1]]).reverse().map(([r, p]) => `<tr><td>${iso2date(r.date)}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${num(r.spot)}</td>
-      <td class="num">${priceChg(r.spot, p && p.spot)}</td>
-      <td class="num">${num(r.priceScan)}</td><td class="num">${num(r.scanPct)}%</td>
-      <td class="num">${r.futScanShort != null ? inr(r.futScanShort * (lot || 1)) : "–"}</td><td class="num">${num(r.atmIv, 1)}</td></tr>`).join("");
+      <td class="num">${priceChg(r.spot, p && p.spot)}</td><td class="num">${num(r.scanPct)}%</td>
+      <td class="num">${rupees(spanL(r))}</td><td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}</td>
+      <td class="num">${rupees(expL(r))}</td><td class="num"><b>${rupees(totL(r))}</b></td>
+      <td class="num">${num(r.atmIv, 1)}</td></tr>`).join("");
 
   const draw = (mode) => {
     const el = $("#chart");
@@ -345,8 +355,15 @@ async function historyPage(sym) {
     const a = chart.addLineSeries({ color: cssVar("--accent"), lineWidth: 2, title: "SPAN %", priceScaleId: "right",
       priceFormat: { type: "custom", formatter: (v) => v.toFixed(2) + "%" } });
     a.setData(pts.filter((r) => r.scanPct != null).map((r) => ({ time: tm(r), value: r.scanPct })));
-    const b = chart.addLineSeries({ color: cssVar("--dim"), lineWidth: 1, lineStyle: 2, title: `Short fut / ${lot ? "lot" : "unit"}`, priceScaleId: "left" });
-    b.setData(pts.filter((r) => r.futScanShort != null).map((r) => ({ time: tm(r), value: r.futScanShort * (lot || 1) })));
+    // rupee series per lot, on the left scale: total (solid), SPAN (dashed), exposure (dotted)
+    const money = { type: "custom", formatter: (v) => "₹" + Math.round(v).toLocaleString("en-IN") };
+    const series = (color, width, style, title, f) => {
+      const s = chart.addLineSeries({ color, lineWidth: width, lineStyle: style, title, priceScaleId: "left", priceFormat: money });
+      s.setData(pts.filter((r) => f(r) != null).map((r) => ({ time: tm(r), value: f(r) })));
+    };
+    series(cssVar("--ink"), 2, 0, `Total / ${per}`, totL);
+    series(cssVar("--dim"), 1, 2, `SPAN / ${per}`, spanL);
+    series(cssVar("--exp"), 2, 1, `Exposure / ${per}`, expL);
     chart.timeScale().fitContent();
 
     // price chart underneath, on the same dates, scrolling and zooming together with the margin chart

@@ -1,11 +1,13 @@
 :root {
   --bg: #fafaf9; --panel: #ffffff; --ink: #1c1917; --dim: #78716c; --line: #e7e5e4;
   --accent: #ea580c; --accent-soft: #fff1e6; --up: #dc2626; --down: #16a34a; --chip: #f5f5f4;
+  --exp: #2563eb; /* exposure margin series */
   --mono: "IBM Plex Mono", ui-monospace, monospace;
 }
 [data-theme="dark"] {
   --bg: #0c0a09; --panel: #171412; --ink: #f5f5f4; --dim: #a8a29e; --line: #292524;
   --accent: #fb923c; --accent-soft: #2a1a0e; --up: #f87171; --down: #4ade80; --chip: #221e1b;
+  --exp: #60a5fa;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 "IBM Plex Sans", system-ui, sans-serif; }

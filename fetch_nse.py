@@ -5,6 +5,8 @@ Download NSE Clearing SPAN files (and the F&O lot-size list) into raw/.
     python fetch_nse.py --date 2026-11-27  # one day
     python fetch_nse.py --from 2026-11-01 --to 2026-11-27
     python fetch_nse.py --latest           # today, or the last trading day if none are out yet
+    python fetch_nse.py --backfill         # begin/end-of-day files for the earlier days in the history window
+                                           # (history_days in config.json, default 25); skips days already saved
     python fetch_nse.py --lots             # also get lot sizes (contract files + fo_mktlots.csv)
                                            # and exposure rates (ael_DDMMYYYY.csv)
 
@@ -24,7 +26,7 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from span.config import raw_dir as configured_raw_dir
+from span.config import load_config, raw_dir as configured_raw_dir
 
 ROOT = Path(__file__).resolve().parent
 # NSE now serves its archives from nseindia.in (nseindia.com redirects there); both are tried.
@@ -94,6 +96,54 @@ def fetch_day(d: date, out: Path) -> None:
         time.sleep(1)  # be polite to NSE
 
 
+PAST_SNAPS = ("i1", "s")  # previous days keep only begin-of-day and end-of-day
+SUMMARIES = ROOT / "store" / "summaries"
+
+
+def latest_span_day(out: Path) -> date | None:
+    """Newest date with a SPAN file downloaded or in the saved history."""
+    days = {p.name.split(".")[1] for p in out.glob("nsccl.*") if p.name.split(".")[1].isdigit()}
+    days |= {p.stem.split("_")[0].replace("-", "") for p in SUMMARIES.glob("*.json")}
+    return datetime.strptime(max(days), "%Y%m%d").date() if days else None
+
+
+def backfill(days: int, out: Path, before: date) -> None:
+    """
+    Begin-of-day and end-of-day files for the `days` trading days before `before`.
+    A file is skipped if it's already downloaded or already in the saved history
+    (store/summaries), so a normal run makes no requests; it only fills gaps.
+    Holidays have no files, so they don't count towards `days`.
+    """
+    d, found, weekdays = before - timedelta(days=1), 0, 0
+    while found < days and weekdays < days * 2:
+        if d.weekday() < 5:
+            weekdays += 1
+            ymd, iso = d.strftime("%Y%m%d"), d.isoformat()
+            have = lambda snap: ((SUMMARIES / f"{iso}_{snap}.json").exists()
+                                 or any(out.glob(f"nsccl.{ymd}.{snap}.*")))
+            for snap in PAST_SNAPS:
+                if not have(snap):
+                    status = get_any(SPAN_PATH.format(ymd=ymd, snap=snap), out / f"nsccl.{ymd}.{snap}.zip")
+                    print(f"nsccl.{ymd}.{snap}.zip: {status}")
+                    time.sleep(1)  # be polite to NSE
+                    if status.startswith("ok"):
+                        fetch_exposure_day(d, out)  # that day's exposure rates, for the history
+            if any(have(s) for s in PAST_SNAPS):
+                found += 1
+        d -= timedelta(days=1)
+    print(f"backfill: {found} earlier trading days available (begin and end of day)")
+
+
+def fetch_exposure_day(d: date, out: Path) -> bool:
+    """The exposure file for exactly day d, if NSE has it. True if it's available."""
+    dest = out / f"ael_{d.strftime('%d%m%Y')}.csv"
+    if dest.exists():
+        return True
+    st = get_any(EXPOSURE_PATH.format(dmy=d.strftime("%d%m%Y")), dest)
+    print(f"{dest.name}: {st}")
+    return st.startswith("ok")
+
+
 def fetch_exposure(d: date, out: Path) -> None:
     """Newest exposure file: try day d, then step back over weekends/holidays."""
     for _ in range(7):
@@ -117,6 +167,8 @@ def main():
                     help="today's files, or the last trading day's if none are out yet")
     ap.add_argument("--lots", action="store_true",
                     help="also download lot sizes (contract files, fo_mktlots.csv) and exposure rates (ael_*.csv)")
+    ap.add_argument("--backfill", action="store_true",
+                    help="also fill in begin/end-of-day files for earlier days (history_days in config.json)")
     a = ap.parse_args()
     out = raw_dir()
     p = lambda s: datetime.strptime(s, "%Y-%m-%d").date()
@@ -136,6 +188,11 @@ def main():
             d -= timedelta(days=1)
     else:
         fetch_day(p(a.date) if a.date else date.today(), out)
+
+    if a.backfill:
+        # History keeps `history_days` trading days including the latest one, so fetch one fewer before
+        # the latest day that has SPAN files (today once its first file is out; otherwise the last trading day).
+        backfill(int(load_config().get("history_days", 25)) - 1, out, latest_span_day(out) or date.today())
 
     if a.lots:
         fetch_exposure(p(a.date) if a.date else date.today(), out)
