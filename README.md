@@ -101,7 +101,7 @@ The site is static and runs free on Cloudflare (Workers static assets).
 
 ### In the cloud (GitHub Actions, no PC needed)
 
-`.github/workflows/update.yml` fetches, builds and deploys every 30 minutes, 08:30–19:00 IST, Mon–Fri.
+`.github/workflows/update.yml` fetches, builds and deploys every 30 minutes, 07:30–19:00 IST, Mon–Fri.
 Each run gets all of today's SPAN files and fills in the begin/end-of-day files of any earlier day missing
 from the history window (`history_days` in `config.json`, 25 trading days).
 The margin history (`store/summaries/`) is committed back to the repo after each run, which also keeps

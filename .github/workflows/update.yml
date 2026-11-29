@@ -1,5 +1,5 @@
 # Fetches the latest NSE files, rebuilds the site and publishes it to Cloudflare,
-# every 30 minutes on weekdays during Indian market hours. No PC needed.
+# every 30 minutes on weekdays, 07:30-19:00 IST. No PC needed.
 #
 # One-time setup (repo → Settings → Secrets and variables → Actions → New repository secret):
 #   CLOUDFLARE_API_TOKEN   token from the "Edit Cloudflare Workers" template, scoped to your account only,
@@ -9,8 +9,8 @@ name: update
 
 on:
   schedule:
-    # GitHub cron is UTC: 03:00-13:30 UTC = 08:30-19:00 IST, Mon-Fri. Runs can start a few minutes late.
-    - cron: "*/30 3-13 * * 1-5"
+    # GitHub cron is UTC: 02:00-13:30 UTC = 07:30-19:00 IST, Mon-Fri. Runs can start a few minutes late.
+    - cron: "*/30 2-13 * * 1-5"
   workflow_dispatch: # "Run workflow" button for a manual run
   push: # also run once whenever this workflow itself changes, to check it straight away
     branches: [main]
