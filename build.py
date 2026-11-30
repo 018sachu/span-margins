@@ -173,6 +173,11 @@ def add_mcx_margins_to_history(summaries_dir: Path, folders: list[Path], cfg: di
             if r:
                 row["expPct"] = r["elmS"]
                 row["othPct"] = rnd(mcx_extra_pct(r), 4)
+            for expiry, future in row.get("futuresByExpiry", {}).items():
+                rate = m.get(sym, {}).get(expiry)
+                if rate:
+                    future["expPct"] = rate["elmS"]
+                    future["othPct"] = rnd(mcx_extra_pct(rate), 4)
         s["marginFile"] = f.name
         s["expFile"] = s.get("expFile")  # keep add_exposure_to_history from overwriting the file's ELM
         sp.write_text(json.dumps(s, separators=(",", ":")), encoding="utf-8")
@@ -189,7 +194,7 @@ def snap_key(date: str, snap: str) -> tuple:
 
 
 # ---------------------------------------------------------------- summaries
-def summarise(snapshot: dict) -> dict:
+def summarise(snapshot: dict, include_expiries: bool = False) -> dict:
     """One small row per underlying: what the history and change pages need."""
     rows = {}
     for sym, u in snapshot["underlyings"].items():
@@ -212,6 +217,11 @@ def summarise(snapshot: dict) -> dict:
                 "futScanShort": rnd(short),      # SPAN per unit, 1 short near-month future
                 "futScanPct": rnd(max(long_, short) / f["p"] * 100, 3) if f["p"] else None,
             })
+        if include_expiries:
+            row["futuresByExpiry"] = {
+                f["pe"]: {"fut": rnd(f["p"]), "futScanShort": rnd(max(0.0, max(-a for a in f["ra"])))}
+                for f in u["futures"]
+            }
         if u["options"] and spot:
             first = u["options"][0]["pe"]
             near = [o for o in u["options"] if o["pe"] == first]
@@ -637,11 +647,11 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     new = 0
     latest = None
     for p in files:
-        stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}"
+        stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}" + ("-expiries-v1" if mcx else "")
         if manifest.get(p.name) == stamp and p != latest_file:
             continue
         snap = parse_span(p)
-        summ = summarise(snap)
+        summ = summarise(snap, include_expiries=mcx)
         write_json(summaries_dir / f"{summ['date']}_{summ['snap']}.json", summ)
         manifest[p.name] = stamp
         new += 1
@@ -818,7 +828,8 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         "latest": {"date": cur["date"], "snap": cur["snap"], "label": SNAP_LABEL.get(cur["snap"], cur["snap"]),
                    "created": cur["created"], "source": cur["source"]},
         "snapshots": [{"date": s["date"], "snap": s["snap"]} for s in summaries],
-        "historyExpiries": sorted({r["futExpiry"] for rows in hist.values() for r in rows if r.get("futExpiry")}),
+        "historyExpiries": sorted({pe for rows in hist.values() for r in rows
+                                   for pe in (r.get("futExpiry"), *r.get("futuresByExpiry", {})) if pe}),
         "underlyings": sorted(
             [{"sym": sym, "spot": r["spot"], "scanPct": r["scanPct"], "index": sym in index_set,
               "expiries": sorted({f["pe"] for f in latest["underlyings"][sym]["futures"]}

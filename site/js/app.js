@@ -15,6 +15,12 @@ const API = MCX ? "api/v1/mcx/" : "api/v1/";
 let selectedExpiry = "";
 let calculatorSymbol = "";
 const matchesExpiry = (date) => !selectedExpiry || date === selectedExpiry;
+function setExpiry(date) {
+  selectedExpiry = date;
+  $("#expiryFilter").value = date;
+  try { localStorage.setItem(`span-expiry-${EX}`, date); } catch {}
+  route();
+}
 const XN = MCX ? "MCX" : "NSE";                    // short exchange name for text
 const EXPO = MCX ? "ELM" : "Exposure";             // the margin charged on top of SPAN
 const POS_KEY = MCX ? "span-positions-mcx" : "span-positions";
@@ -644,15 +650,33 @@ async function bodPage() {
 let chart = null, pchart = null;
 async function historyPage(sym) {
   sym = (sym || (MCX ? "GOLD" : "NIFTY")).toUpperCase();
-  const history = (await getJSON(`history/${encodeURIComponent(sym)}.json`)).filter((r) => matchesExpiry(r.futExpiry));
+  const allRows = await getJSON(`history/${encodeURIComponent(sym)}.json`);
+  const dates = [...new Set(allRows.flatMap((r) =>
+    [r.futExpiry, ...Object.keys(r.futuresByExpiry || {})]).filter((date) => /^\d{8}$/.test(date)))].sort();
+  const controls = `<div class="toolbar">
+    <div><label for="hU">Underlying</label><input id="hU" list="uList2" value="${esc(sym)}"></div>
+    <div><label for="hExpiry">Futures expiry</label><select id="hExpiry"><option value="">All expiries</option>
+      ${[...new Set([...dates, ...(selectedExpiry ? [selectedExpiry] : [])])].sort()
+        .map((date) => `<option value="${date}"${date === selectedExpiry ? " selected" : ""}>${pe2date(date)}</option>`).join("")}
+    </select></div>
+    <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist>
+  </div>`;
+  function bindHistoryControls() {
+    $("#hU").onchange = (e) => { location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`; };
+    $("#hExpiry").onchange = (e) => setExpiry(e.target.value);
+  }
+  const history = selectedExpiry ? allRows.flatMap((r) => {
+    if (r.futExpiry === selectedExpiry) return [r];
+    const future = r.futuresByExpiry?.[selectedExpiry];
+    if (!future) return [];
+    return [{ ...r, ...future, futExpiry: selectedExpiry, expPct: future.expPct ?? null, othPct: future.othPct ?? 0 }];
+  }) : allRows;
   if (!history.length) {
     if (chart) { chart.remove(); chart = null; }
     if (pchart) { pchart.remove(); pchart = null; }
     app.innerHTML = `<div class="card"><h1>${esc(sym)} margin history</h1>
-      <p>No saved near-month futures snapshots match this expiry.</p>
-      <label for="hU">Underlying</label> <input id="hU" list="uList2" value="${esc(sym)}">
-      <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>`;
-    $("#hU").onchange = (e) => { location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`; };
+      <p>No saved futures snapshots match this expiry.</p>${controls}</div>`;
+    bindHistoryControls();
     return;
   }
   const adjusted = history.some((r) => r.adjFactor);
@@ -682,12 +706,11 @@ async function historyPage(sym) {
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>${esc(sym)} margin history</h1>
-      <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + ${MCX ? "ELM + tender, additional, special and delivery margins" : "exposure"}),
+      <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the ${selectedExpiry ? `future expiring ${pe2date(selectedExpiry)}` : "near-month future"} (SPAN + ${MCX ? "ELM + tender, additional, special and delivery margins" : "exposure"}),
       SPAN as a share of price, and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
       ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates${MCX ? "" : " and end of day"}.</p>
       ${adjusted ? '<p class="hint">Charts and price changes are adjusted for bonuses, splits and consolidations. The table shows the original SPAN snapshot price and estimates pre-action lots from the current exchange lot and adjustment factor.</p>' : ""}</div>
-      <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
-        <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
+      ${controls}
     </div>
     <div class="stats" style="margin-top:16px">
       <div class="stat"><div class="l">SPAN % of price</div><div class="n">${num(last.scanPct)}%</div></div>
@@ -702,7 +725,7 @@ async function historyPage(sym) {
       <div class="chart-title">${esc(sym)} price</div><div id="pchart"></div></div>
     <div class="card scroll"><table id="hT"></table></div>`;
 
-  $("#hU").onchange = (e) => (location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`);
+  bindHistoryControls();
   $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th>Futures expiry</th><th class="num">Lot size</th><th class="num">Snapshot price</th><th class="num">Adjusted chg vs prev file</th><th class="num">SPAN %</th>
       <th class="num">Fut SPAN / ${per}</th><th class="num">${EXPO} %</th><th class="num">${EXPO} / ${per}</th>
       <th class="num">Total margin / ${per}</th><th class="num">ATM IV %</th></tr>` +
@@ -864,11 +887,7 @@ if (MCX) document.title = "SPAN Margins · MCX commodity margin calculator, hist
   if (!expiryDates.includes(selectedExpiry)) selectedExpiry = "";
   expiryFilter.value = selectedExpiry;
   expiryFilter.disabled = false;
-  expiryFilter.onchange = () => {
-    selectedExpiry = expiryFilter.value;
-    try { localStorage.setItem(`span-expiry-${EX}`, selectedExpiry); } catch {}
-    route();
-  };
+  expiryFilter.onchange = () => setExpiry(expiryFilter.value);
   window.addEventListener("hashchange", route);
   route();
 })();
