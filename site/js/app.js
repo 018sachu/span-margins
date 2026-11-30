@@ -439,6 +439,7 @@ async function renderPositions() {
       <div class="sub">Scan risk (worst of 16 scenarios)</div><div class="v sub">${inr(u.scan)}</div>
       <div class="sub" colspan="2" style="grid-column:span 2;padding-left:24px;font-size:12px">Worst case: ${SCENARIOS[u.worstScenario - 1]}</div>
       ${u.spread ? `<div class="sub">Calendar spread charge</div><div class="v sub">${inr(u.spread)}</div>` : ""}
+      ${u.premiumReceived ? `<div class="sub">Add short option value (SPAN)</div><div class="v sub">+${inr(u.premiumReceived)}</div>` : ""}
       ${u.longOptionValue ? `<div class="sub">Less long option value</div><div class="v sub">−${inr(u.longOptionValue)}</div>` : ""}
       <div class="sub">${EXPO} @ ${num(u.exposureRatePct, 2)}%</div><div class="v sub">${inr(u.exposure)}</div>
       ${otherLines(u, "sub")}
@@ -452,7 +453,7 @@ async function renderPositions() {
       <div>${MCX ? "Extreme loss margin" : "Exposure margin"}</div><div class="v">${inr(r.exposure)}</div>
       ${otherLines(r)}
       <div>Premium payable (buys)</div><div class="v">${inr(r.premiumPaid)}</div>
-      <div class="muted">Premium receivable (sells)</div><div class="v muted">${inr(r.premiumReceived)}</div>
+      <div class="muted">Premium receivable (sells, cash flow)</div><div class="v muted">${inr(r.premiumReceived)}</div>
     </div>
     ${benefit > 1 ? `<div class="benefit">Hedge benefit: <b>${inr(benefit)}</b> less than placing each leg on its own (${inr(solo)}).</div>` : ""}
     ${rows}
@@ -777,8 +778,7 @@ async function dataPage() {
       ⅓, ⅔ and the full price-scan range, volatility up or down, plus two extreme moves.</p>
       <p>For a portfolio, each scenario's losses are added across all positions in the same underlying, and the worst
       scenario is the <b>scan risk</b>. That's why hedges cut the margin: a long put gains in the same scenarios where a
-      short future loses. A <b>calendar spread charge</b> is added for futures across expiries, and the value of long options is
-      credited. ${MCX
+      short future loses. A <b>calendar spread charge</b> is added for futures across expiries, and SPAN adds the short option value and credits the long option value. ${MCX
         ? `MCX options are on futures, so an option's delta counts in its future's month, and calendar spreads are formed
       between long and short positions within the expiry ranges the file names. <b>Extreme loss margin</b> is added on futures
       and short options at ${num(S.meta.config.exposure_stock_pct ?? 1, 2)}% (MCX's minimum), charged on the futures price.

@@ -166,7 +166,7 @@ export function underlyingMargin(sym, under, positions, cfg) {
   const scan = Math.max(0, ...scen);
   const [spread, spreadsUsed] = spreadCharge(under, deltas);
   const som = shortOpts * (under.som || 0);
-  const span = Math.max(0, Math.max(scan + spread, som) - longOptValue);
+  const span = Math.max(0, Math.max(scan + spread, som) + premiumRecv - longOptValue);
   let worst = 0;
   for (let i = 1; i < 16; i++) if (scen[i] > scen[worst]) worst = i;
   const otherMargins = other.additional + other.special + other.tender + other.delivery;

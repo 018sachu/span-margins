@@ -81,6 +81,14 @@ class MarginTests(unittest.TestCase):
                         ("NIFTY", "C", self.pe, self.otm_call, LOT))
         self.assertLess(hedged["span"], short["span"])
 
+    def test_short_option_value_is_in_span(self):
+        result = self.m(("NIFTY", "C", self.pe, self.atm, -LOT))
+        row = result["byUnderlying"][0]
+        risk = max(row["scan"] + row["spread"], row["som"])
+        self.assertGreater(row["premiumReceived"], 0)
+        self.assertAlmostEqual(row["span"], risk + row["premiumReceived"])
+        self.assertAlmostEqual(row["total"], row["span"] + row["exposure"])
+
     def test_long_option_pays_premium_only(self):
         r = self.m(("NIFTY", "C", self.pe, self.atm, LOT))
         self.assertEqual(r["span"], 0)

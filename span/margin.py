@@ -11,7 +11,7 @@ Per underlying (SPAN "combined commodity"):
   calendar spread  = flat charge per spread formed between expiries (from the file's dSpread list).
                      NSE names exact expiries; MCX names an expiry range ("tier"), where long and
                      short deltas inside the range offset each other at the flat rate.
-  SPAN             = max(scan + spread, short-option-minimum) - value of long options, floored at 0
+  SPAN             = max(scan + spread, short-option-minimum) + short option value - long option value, floored at 0
 Exposure margin (not in the SPAN file; set in config.json):
   futures          = |qty| * futures price * rate
   short options    = |qty| * underlying price * rate (options on futures, as on MCX: that future's price)
@@ -193,7 +193,7 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
     scan = max(0.0, max(scen))
     spread, spreads_used = spread_charge(under, deltas)
     som = short_opts * under.get("som", 0.0)
-    span = max(0.0, max(scan + spread, som) - long_opt_value)
+    span = max(0.0, max(scan + spread, som) + premium_recv - long_opt_value)
     worst = max(range(16), key=lambda i: scen[i])
     return {
         "underlying": sym,
