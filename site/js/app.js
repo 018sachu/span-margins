@@ -624,7 +624,16 @@ async function bodPage() {
 let chart = null, pchart = null;
 async function historyPage(sym) {
   sym = (sym || (MCX ? "GOLD" : "NIFTY")).toUpperCase();
-  const rows = await getJSON(`history/${encodeURIComponent(sym)}.json`);
+  const history = await getJSON(`history/${encodeURIComponent(sym)}.json`);
+  const adjusted = history.some((r) => r.adjFactor);
+  const rows = history.map((r) => {
+    if (!r.adjFactor) return r;
+    const row = { ...r };
+    for (const key of ["spot", "fut", "futScanShort"]) {
+      if (row[key] != null) row[key] /= row.adjFactor;
+    }
+    return row;
+  });
   const lot = rows.length && rows.at(-1).futExpiry ? lotFor(sym, rows.at(-1).futExpiry) : null;
   const last = rows.at(-1);
   // last file of each day, oldest first: used for day-on-day price change
@@ -642,7 +651,8 @@ async function historyPage(sym) {
       <div><h1>${esc(sym)} margin history</h1>
       <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + ${MCX ? "ELM + tender, additional, special and delivery margins" : "exposure"}),
       SPAN as a share of price, and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
-      ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates${MCX ? "" : " and end of day"}.</p></div>
+      ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates${MCX ? "" : " and end of day"}.</p>
+      ${adjusted ? '<p class="hint">Prices and per-lot margins are adjusted for bonuses, splits and consolidations to the latest share and lot basis.</p>' : ""}</div>
       <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
         <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
     </div>
@@ -660,10 +670,10 @@ async function historyPage(sym) {
     <div class="card scroll"><table id="hT"></table></div>`;
 
   $("#hU").onchange = (e) => (location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`);
-  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Price</th><th class="num">Chg vs prev file</th><th class="num">SPAN %</th>
+  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Lot size used</th><th class="num">Price</th><th class="num">Chg vs prev file</th><th class="num">SPAN %</th>
       <th class="num">Fut SPAN / ${per}</th><th class="num">${EXPO} %</th><th class="num">${EXPO} / ${per}</th>
       <th class="num">Total margin / ${per}</th><th class="num">ATM IV %</th></tr>` +
-    rows.map((r, i) => [r, rows[i - 1]]).reverse().map(([r, p]) => `<tr><td>${iso2date(r.date)}${r.ca && (!p || p.date !== r.date) ? caTag(r.ca) : ""}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${num(r.spot)}</td>
+    rows.map((r, i) => [r, rows[i - 1]]).reverse().map(([r, p]) => `<tr><td>${iso2date(r.date)}${r.ca && (!p || p.date !== r.date) ? caTag(r.ca) : ""}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${lot ?? "–"}</td><td class="num">${num(r.spot)}</td>
       <td class="num">${priceChg(r.spot, p && p.spot)}</td><td class="num">${num(r.scanPct)}%</td>
       <td class="num">${rupees(spanL(r))}</td><td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}</td>
       <td class="num">${rupees(expL(r))}</td><td class="num"><b>${rupees(totL(r))}</b></td>

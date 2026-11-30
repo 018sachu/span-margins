@@ -513,6 +513,22 @@ def ca_price_factor(purposes: list[str]) -> float:
     return f
 
 
+def history_ca_factors(dates: list[str], actions: list[dict]) -> dict[str, float]:
+    """Put each historical snapshot on the share basis of the latest snapshot."""
+    factors = {}
+    cumulative = 1.0
+    events = sorted({(a["exDate"], a["purpose"]) for a in actions}, reverse=True)
+    events = iter((date, purpose) for date, purpose in events if dates and date <= dates[-1])
+    event = next(events, None)
+    for date in reversed(dates):
+        while event and event[0] > date:
+            cumulative *= ca_price_factor([event[1]])
+            event = next(events, None)
+        if cumulative != 1:
+            factors[date] = cumulative
+    return factors
+
+
 def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
     """
     Latest trading day's begin-of-day file (i1) against the previous trading day's begin-of-day file:
@@ -728,9 +744,14 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             row = {"date": s["date"], "snap": s["snap"], **r}
             ca = "; ".join(sorted({a["purpose"] for a in ca_by_sym.get(sym, []) if a["exDate"] == s["date"]}))
             if ca:
-                row["ca"] = ca  # ex-date: the price (and margin per lot) can jump for this reason
+                row["ca"] = ca
             hist.setdefault(sym, []).append(row)
     for sym, rows in hist.items():
+        dates = list(dict.fromkeys(row["date"] for row in rows))
+        factors = history_ca_factors(dates, ca_by_sym.get(sym, []))
+        for row in rows:
+            if row["date"] in factors:
+                row["adjFactor"] = factors[row["date"]]
         write_json(api / "history" / f"{sym}.json", rows)
 
     # ---- changes: latest vs previous snapshot, vs previous day's last snapshot, vs today's first

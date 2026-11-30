@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from build import bod_vs_bod, build, load_mcx_margins, mcx_lot_table, prune_history, update_corporate_actions, ca_price_factor  # noqa: E402
+from build import bod_vs_bod, build, load_mcx_margins, mcx_lot_table, prune_history, update_corporate_actions, ca_price_factor, history_ca_factors  # noqa: E402
 from span.margin import portfolio_margin  # noqa: E402
 from span.parser import parse_span, snapshot_from_name  # noqa: E402
 
@@ -399,6 +399,14 @@ class CorporateActionAdjustmentTests(unittest.TestCase):
         self.assertEqual(ca_price_factor(["INTDIV - RS 15 PER SH"]), 1)  # ordinary dividend: no adjustment
         self.assertEqual(ca_price_factor(["SPECIAL DIVIDEND - RS 60 PER SH"]), 1)
         self.assertEqual(ca_price_factor(["RIGHTS 1:5 @ PREMIUM RS 100"]), 1)  # not adjusted, only tagged
+
+    def test_history_adjusts_only_snapshots_before_each_ex_date(self):
+        dates = ["2026-11-26", "2026-11-27", "2026-11-30"]
+        split = {"exDate": dates[1], "purpose": "FVSPLT FRM RS 10 TO RS 2"}
+        bonus = {"exDate": dates[2], "purpose": "BONUS 1:1"}
+        future = {"exDate": "2026-12-01", "purpose": "BONUS 1:1"}
+        self.assertEqual(history_ca_factors(dates, [split, bonus, bonus, future]),
+                         {dates[0]: 10, dates[1]: 2})
 
     def test_bod_adjusted_for_bonus(self):
         def snap(date, spot, scan, lot_note=""):
