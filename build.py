@@ -29,6 +29,7 @@ import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 from span.config import load_config, raw_dir as configured_raw_dir
 from span.parser import parse_span, snapshot_from_name
@@ -642,24 +643,32 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     def fkey(p):
         d, s = snapshot_from_name(p.name)
         return (d, SNAP_ORDER.get(s, 0))
-    latest_file = max(files, key=fkey)
-
     new = 0
     latest = None
-    for p in files:
+    skipped = []
+    for p in sorted(files, key=fkey, reverse=True):
         stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}" + ("-expiries-v1" if mcx else "")
-        if manifest.get(p.name) == stamp and p != latest_file:
+        if latest is not None and manifest.get(p.name) == stamp:
             continue
-        snap = parse_span(p)
+        try:
+            snap = parse_span(p)
+            if mcx and not snap["underlyings"]:
+                raise ValueError("no contracts found")
+        except (ParseError, zipfile.BadZipFile, EOFError, IndexError, ValueError) as e:
+            if not mcx:
+                raise
+            skipped.append(p.name)
+            print(f"::warning::Skipping unreadable MCX SPAN file {p.name}: {e}")
+            continue
+        if latest is None:
+            latest = snap
         summ = summarise(snap, include_expiries=mcx)
         write_json(summaries_dir / f"{summ['date']}_{summ['snap']}.json", summ)
         manifest[p.name] = stamp
         new += 1
         print(f"parsed {p.name}: {len(snap['underlyings'])} underlyings")
-        if p == latest_file:
-            latest = snap
     if latest is None:
-        latest = parse_span(latest_file)
+        sys.exit(f"No readable {exchange.upper()} SPAN files in {raw_dir}")
     manifest_p.write_text(json.dumps(manifest, indent=1))
 
     # ---- trim the history window
@@ -678,7 +687,9 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     # ---- load all summaries, sorted oldest -> newest
     summaries = [json.loads(p.read_text()) for p in summaries_dir.glob("*.json")]
     summaries.sort(key=lambda s: snap_key(s["date"], s["snap"]))
-    cur = summaries[-1]
+    latest_key = snap_key(latest["date"], latest["snapshot"])
+    cur = next(s for s in reversed(summaries) if snap_key(s["date"], s["snap"]) == latest_key)
+    summaries = [s for s in summaries if snap_key(s["date"], s["snap"]) <= latest_key]
 
     if api.exists():  # start clean, but keep the other exchange's folder (api/v1/mcx) when building NSE
         for p in api.iterdir():
@@ -824,6 +835,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     index_set = set(cfg.get("index_underlyings", []))
     meta = {
         "exchange": exchange,
+        **({"skippedFiles": skipped} if skipped else {}),
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "latest": {"date": cur["date"], "snap": cur["snap"], "label": SNAP_LABEL.get(cur["snap"], cur["snap"]),
                    "created": cur["created"], "source": cur["source"]},
