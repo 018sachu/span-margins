@@ -255,22 +255,19 @@ def load_exposure(folders: list[Path]) -> tuple[dict, str | None]:
 
 
 # ---------------------------------------------------------------- history window
-PAST_SNAPS = ("i1", "s")  # earlier days keep begin of day and end of day; the latest day keeps every file
-
-
 def prune_history(summaries_dir: Path, days: int) -> int:
     """
-    Keep the last `days` trading days. The latest day keeps every snapshot; earlier days keep only
-    begin of day (i1) and end of day (s). Returns how many summary files were deleted.
+    Keep every snapshot (begin of day, intraday, end of day) of the last `days` trading days.
+    Returns how many summary files were deleted.
     """
     files = {p: p.stem.rsplit("_", 1) for p in summaries_dir.glob("*.json") if "_" in p.stem}
     dates = sorted({d for d, _ in files.values()})
     if not dates or days <= 0:
         return 0
-    keep, latest = set(dates[-days:]), dates[-1]
+    keep = set(dates[-days:])
     n = 0
     for p, (d, s) in files.items():
-        if d not in keep or (d != latest and s not in PAST_SNAPS):
+        if d not in keep:
             p.unlink()
             n += 1
     return n
@@ -379,14 +376,10 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
         d, s = snapshot_from_name(p.name)
         return (d, SNAP_ORDER.get(s, 0))
     latest_file = max(files, key=fkey)
-    latest_day = snapshot_from_name(latest_file.name)[0]
 
     new = 0
     latest = None
     for p in files:
-        d, s = snapshot_from_name(p.name)
-        if d != latest_day and s not in PAST_SNAPS:
-            continue  # earlier days keep only begin and end of day: don't bother parsing their intraday files
         stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}"
         if manifest.get(p.name) == stamp and p != latest_file:
             continue
@@ -405,7 +398,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
     # ---- trim the history window
     dropped = prune_history(summaries_dir, int(cfg.get("history_days", 25)))
     if dropped:
-        print(f"history: dropped {dropped} snapshots (older than the window, or intraday files of earlier days)")
+        print(f"history: dropped {dropped} snapshots older than the window")
     filled = add_exposure_to_history(summaries_dir, [raw_dir, ROOT / "raw", ROOT], cfg)
     if filled:
         print(f"history: added exposure rates to {filled} snapshots")

@@ -5,7 +5,7 @@ Download NSE Clearing SPAN files (and the F&O lot-size list) into raw/.
     python fetch_nse.py --date 2026-11-27  # one day
     python fetch_nse.py --from 2026-11-01 --to 2026-11-27
     python fetch_nse.py --latest           # today, or the last trading day if none are out yet
-    python fetch_nse.py --backfill         # begin/end-of-day files for the earlier days in the history window
+    python fetch_nse.py --backfill         # every SPAN file of the earlier days in the history window
                                            # (history_days in config.json, default 25); skips days already saved
     python fetch_nse.py --lots             # also get lot sizes (contract files + fo_mktlots.csv)
                                            # and exposure rates (ael_DDMMYYYY.csv)
@@ -20,6 +20,7 @@ page in a browser, copy the link of one SPAN zip, and update URL_TEMPLATE below.
 from __future__ import annotations
 
 import argparse
+import json
 import time
 import urllib.error
 import urllib.request
@@ -96,8 +97,10 @@ def fetch_day(d: date, out: Path) -> None:
         time.sleep(1)  # be polite to NSE
 
 
-PAST_SNAPS = ("i1", "s")  # previous days keep only begin-of-day and end-of-day
 SUMMARIES = ROOT / "store" / "summaries"
+# Files NSE answered 404 for on an earlier day (it skipped that update), so backfill doesn't ask again
+# every run. Kept with the raw-file cache; losing it only costs a few extra requests.
+MISSES = ROOT / "store" / "fetch_misses.json"
 
 
 def latest_span_day(out: Path) -> date | None:
@@ -109,29 +112,42 @@ def latest_span_day(out: Path) -> date | None:
 
 def backfill(days: int, out: Path, before: date) -> None:
     """
-    Begin-of-day and end-of-day files for the `days` trading days before `before`.
-    A file is skipped if it's already downloaded or already in the saved history
-    (store/summaries), so a normal run makes no requests; it only fills gaps.
-    Holidays have no files, so they don't count towards `days`.
+    Every SPAN file of the day (begin of day, intraday updates, end of day) for the `days` trading days
+    before `before`. A file is skipped if it's already downloaded, already in the saved history
+    (store/summaries), or NSE said earlier that it doesn't exist, so a normal run makes no requests;
+    it only fills gaps. Holidays have no files, so they don't count towards `days`.
     """
-    d, found, weekdays = before - timedelta(days=1), 0, 0
+    try:
+        misses = set(json.loads(MISSES.read_text()))
+    except (OSError, ValueError):
+        misses = set()
+    d, found, weekdays, got = before - timedelta(days=1), 0, 0, 0
     while found < days and weekdays < days * 2:
         if d.weekday() < 5:
             weekdays += 1
             ymd, iso = d.strftime("%Y%m%d"), d.isoformat()
             have = lambda snap: ((SUMMARIES / f"{iso}_{snap}.json").exists()
                                  or any(out.glob(f"nsccl.{ymd}.{snap}.*")))
-            for snap in PAST_SNAPS:
-                if not have(snap):
-                    status = get_any(SPAN_PATH.format(ymd=ymd, snap=snap), out / f"nsccl.{ymd}.{snap}.zip")
-                    print(f"nsccl.{ymd}.{snap}.zip: {status}")
-                    time.sleep(1)  # be polite to NSE
-                    if status.startswith("ok"):
-                        fetch_exposure_day(d, out)  # that day's exposure rates, for the history
-            if any(have(s) for s in PAST_SNAPS):
+            for snap in SNAPS:
+                name = f"nsccl.{ymd}.{snap}.zip"
+                if have(snap) or name in misses:
+                    continue
+                status = get_any(SPAN_PATH.format(ymd=ymd, snap=snap), out / name)
+                print(f"{name}: {status}")
+                time.sleep(1)  # be polite to NSE
+                if status.startswith("ok"):
+                    got += 1
+                    fetch_exposure_day(d, out)  # that day's exposure rates, for the history
+                elif status == "HTTP 404" and any(have(s) for s in SNAPS):
+                    misses.add(name)  # NSE has other files for this day, so this one was never published
+            if any(have(s) for s in SNAPS):
                 found += 1
         d -= timedelta(days=1)
-    print(f"backfill: {found} earlier trading days available (begin and end of day)")
+    cutoff = (before - timedelta(days=days * 2 + 14)).strftime("%Y%m%d")
+    misses = sorted(m for m in misses if m.split(".")[1] >= cutoff)
+    MISSES.parent.mkdir(parents=True, exist_ok=True)
+    MISSES.write_text(json.dumps(misses, indent=1))
+    print(f"backfill: {found} earlier trading days available, {got} files downloaded")
 
 
 def fetch_exposure_day(d: date, out: Path) -> bool:
@@ -168,7 +184,7 @@ def main():
     ap.add_argument("--lots", action="store_true",
                     help="also download lot sizes (contract files, fo_mktlots.csv) and exposure rates (ael_*.csv)")
     ap.add_argument("--backfill", action="store_true",
-                    help="also fill in begin/end-of-day files for earlier days (history_days in config.json)")
+                    help="also fill in every SPAN file of earlier days (history_days in config.json)")
     a = ap.parse_args()
     out = raw_dir()
     p = lambda s: datetime.strptime(s, "%Y-%m-%d").date()
