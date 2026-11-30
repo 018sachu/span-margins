@@ -603,7 +603,8 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
             "pricePrevRaw": raw_prev if factor != 1 else None,
         })
     return {"date": cur["date"], "prevDate": prev["date"],
-            "created": cur["created"], "prevCreated": prev["created"], "rows": rows}
+            "created": cur["created"], "prevCreated": prev["created"],
+            "marginFile": cur.get("marginFile"), "prevMarginFile": prev.get("marginFile"), "rows": rows}
 
 
 # ---------------------------------------------------------------- main build

@@ -562,7 +562,11 @@ async function changesPage() {
 async function bodPage() {
   let bod;
   try { bod = await getJSON("bod/latest.json"); }
-  catch { app.innerHTML = `<div class="card empty">Needs two trading days with a begin-of-day SPAN file.</div>`; return; }
+  catch {
+    app.innerHTML = `<div class="card empty">BOD vs BOD needs a begin-of-day SPAN file for each of two trading days.
+      ${MCX ? 'Upload File ID 1 for each date. <a href="https://www.mcxccl.com/risk-management/daily-span-risk-parameter-file">MCX Clearing SPAN files</a>.' : ""}</div>`;
+    return;
+  }
   bod = { ...bod, rows: bod.rows.filter((r) => matchesExpiry(r.futExpiry)) };
   const d1 = iso2date(bod.prevDate), d2 = iso2date(bod.date);
   const withT = bod.rows.filter((r) => r.totalChgPct != null);
@@ -596,6 +600,9 @@ async function bodPage() {
       <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">${selectedExpiry ? "Download full CSV" : "Download CSV"}</a>
     </div>
     ${caLine}
+    ${MCX && (!bod.prevMarginFile || !bod.marginFile) ? `<p class="hint">Daily Margin CSV missing for
+      ${[!bod.prevMarginFile && d1, !bod.marginFile && d2].filter(Boolean).join(" and ")}.
+      Those figures use the configured ELM and omit tender, additional, special and delivery margins.</p>` : ""}
     <div class="stats" style="margin-top:16px">
       <div class="stat"><div class="l">Margin up</div><div class="n up">${ups}</div></div>
       <div class="stat"><div class="l">Margin down</div><div class="n down">${downs}</div></div>
