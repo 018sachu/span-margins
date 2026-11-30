@@ -781,6 +781,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             "spot": r["spot"],
             "scanPct": r["scanPct"],
             "futScanPct": r.get("futScanPct"),
+            "futExpiry": r.get("futExpiry"),
             "atmIv": r.get("atmIv"),
             "dPrevSnap": delta(r, prev_snap and prev_snap["rows"].get(sym)),
             "dPrevDay": delta(r, prev_day and prev_day["rows"].get(sym)),
@@ -817,6 +818,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         "latest": {"date": cur["date"], "snap": cur["snap"], "label": SNAP_LABEL.get(cur["snap"], cur["snap"]),
                    "created": cur["created"], "source": cur["source"]},
         "snapshots": [{"date": s["date"], "snap": s["snap"]} for s in summaries],
+        "historyExpiries": sorted({r["futExpiry"] for rows in hist.values() for r in rows if r.get("futExpiry")}),
         "underlyings": sorted(
             [{"sym": sym, "spot": r["spot"], "scanPct": r["scanPct"], "index": sym in index_set,
               "expiries": sorted({f["pe"] for f in latest["underlyings"][sym]["futures"]}

@@ -12,6 +12,9 @@ const EX = (() => {
 })();
 const MCX = EX === "mcx";
 const API = MCX ? "api/v1/mcx/" : "api/v1/";
+let selectedExpiry = "";
+let calculatorSymbol = "";
+const matchesExpiry = (date) => !selectedExpiry || date === selectedExpiry;
 const XN = MCX ? "MCX" : "NSE";                    // short exchange name for text
 const EXPO = MCX ? "ELM" : "Exposure";             // the margin charged on top of SPAN
 const POS_KEY = MCX ? "span-positions-mcx" : "span-positions";
@@ -93,7 +96,9 @@ async function route() {
 
 // ------------------------------------------------------------------ calculator
 async function calculatorPage() {
-  const unders = S.meta.underlyings;
+  const unders = S.meta.underlyings.filter((u) => !selectedExpiry || u.expiries?.includes(selectedExpiry));
+  const defaultSymbol = [calculatorSymbol, MCX ? "GOLD" : "NIFTY"].find((sym) => unders.some((u) => u.sym === sym))
+    || unders[0]?.sym || "";
   app.innerHTML = `
     <h1>${MCX ? "MCX commodity margin calculator" : "F&amp;O margin calculator"}</h1>
     <p class="lede">SPAN and ${MCX ? "extreme loss margin (ELM), plus MCX's tender, additional, special and delivery margins," : "exposure margin"} for any mix of ${XN} futures and options, calculated in your browser from
@@ -103,9 +108,10 @@ async function calculatorPage() {
       <div>
         <div class="card">
           <h2>Add a position</h2>
+          ${selectedExpiry ? '<p class="hint">The expiry filter applies to contract selection. The margin total includes all positions you have added.</p>' : ""}
           <div class="form">
             <div><label>Underlying</label>
-              <input id="fU" list="uList" value="${MCX ? "GOLD" : "NIFTY"}" autocomplete="off">
+              <input id="fU" list="uList" value="${esc(defaultSymbol)}" autocomplete="off">
               <datalist id="uList">${unders.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
             <div><label>Type</label>
               <select id="fKind"><option value="F">Futures</option><option value="C">Call (CE)</option><option value="P">Put (PE)</option></select></div>
@@ -144,10 +150,19 @@ async function calculatorPage() {
 
   async function refreshForm(keepPe) {
     const sym = fU.value.trim().toUpperCase();
-    if (!unders.some((u) => u.sym === sym)) { $("#fInfo").textContent = "Pick an underlying from the list."; return; }
+    $("#fAdd").disabled = true;
+    if (!unders.some((u) => u.sym === sym)) {
+      fPe.replaceChildren();
+      fK.replaceChildren();
+      $("#fInfo").textContent = unders.length ? "Pick an underlying from the list." : "No current contracts for this expiry.";
+      return;
+    }
+    calculatorSymbol = sym;
     const c = await contracts(sym);
     const kind = fKind.value;
-    const exps = kind === "F" ? c.futures.map((f) => f.pe) : [...new Set(c.options.map((o) => o.pe))];
+    const dates = kind === "F" ? c.futures.map((f) => f.pe) : c.options.filter((o) => o.o === kind).map((o) => o.pe);
+    const exps = [...new Set(dates)].filter(matchesExpiry);
+    $("#fAdd").disabled = !exps.length;
     const prevPe = keepPe ? fPe.value : null;
     fPe.innerHTML = exps.map((pe) => `<option value="${pe}">${pe2date(pe)}${isBse(sym, pe) ? " · BSE" : ""}</option>`).join("");
     if (prevPe && exps.includes(prevPe)) fPe.value = prevPe;
@@ -158,7 +173,8 @@ async function calculatorPage() {
       const atm = ks.reduce((b, k) => (Math.abs(k - c.spot) < Math.abs(b - c.spot) ? k : b), ks[0]);
       fK.innerHTML = ks.map((k) => `<option value="${k}" ${k === atm ? "selected" : ""}>${num(k, k % 1 ? 2 : 0)}</option>`).join("");
     }
-    updateInfo();
+    if (exps.length) updateInfo();
+    else $("#fInfo").textContent = "No contracts of this type for the selected expiry.";
   }
   function updateInfo() {
     const sym = fU.value.trim().toUpperCase();
@@ -468,7 +484,7 @@ async function renderPositions() {
 // ------------------------------------------------------------------ changes
 async function changesPage() {
   S.changes ||= await getJSON("changes/latest.json");
-  const ch = S.changes;
+  const ch = { ...S.changes, rows: S.changes.rows.filter((r) => matchesExpiry(r.futExpiry)) };
   const refLabel = (r) => (r ? `${iso2date(r.date)} ${SNAP[r.snap] || r.snap}` : "n/a");
   const key = ch.prevDay ? "dPrevDay" : ch.dayFirst ? "dIntraday" : "dPrevSnap";
   const vs = { dPrevDay: "prev day", dIntraday: "start of day", dPrevSnap: "prev file" }[key];
@@ -541,6 +557,7 @@ async function bodPage() {
   let bod;
   try { bod = await getJSON("bod/latest.json"); }
   catch { app.innerHTML = `<div class="card empty">Needs two trading days with a begin-of-day SPAN file.</div>`; return; }
+  bod = { ...bod, rows: bod.rows.filter((r) => matchesExpiry(r.futExpiry)) };
   const d1 = iso2date(bod.prevDate), d2 = iso2date(bod.date);
   const withT = bod.rows.filter((r) => r.totalChgPct != null);
   const ups = withT.filter((r) => r.totalChgPct > 0.005).length, downs = withT.filter((r) => r.totalChgPct < -0.005).length;
@@ -570,7 +587,7 @@ async function bodPage() {
       <p class="lede" style="margin:0">Each underlying in <b>Today BOD</b> <span class="muted">(${d2})</span> compared with
         <b>Prev day BOD</b> <span class="muted">(${d1})</span>: ${XN}'s first SPAN file of each trading day. Margin is for one lot of the near-month future, short:
         SPAN plus ${MCX ? "ELM, tender, additional, special and delivery margins (futures price × that day's rates from MCX's daily margin file)" : "exposure (futures price × that day's exposure rate)"}.</p></div>
-      <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">Download CSV</a>
+      <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">${selectedExpiry ? "Download full CSV" : "Download CSV"}</a>
     </div>
     ${caLine}
     <div class="stats" style="margin-top:16px">
@@ -627,7 +644,17 @@ async function bodPage() {
 let chart = null, pchart = null;
 async function historyPage(sym) {
   sym = (sym || (MCX ? "GOLD" : "NIFTY")).toUpperCase();
-  const history = await getJSON(`history/${encodeURIComponent(sym)}.json`);
+  const history = (await getJSON(`history/${encodeURIComponent(sym)}.json`)).filter((r) => matchesExpiry(r.futExpiry));
+  if (!history.length) {
+    if (chart) { chart.remove(); chart = null; }
+    if (pchart) { pchart.remove(); pchart = null; }
+    app.innerHTML = `<div class="card"><h1>${esc(sym)} margin history</h1>
+      <p>No saved near-month futures snapshots match this expiry.</p>
+      <label for="hU">Underlying</label> <input id="hU" list="uList2" value="${esc(sym)}">
+      <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>`;
+    $("#hU").onchange = (e) => { location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`; };
+    return;
+  }
   const adjusted = history.some((r) => r.adjFactor);
   const rows = history.map((r) => {
     if (!r.adjFactor) return r;
@@ -763,6 +790,10 @@ async function dataPage() {
     <p class="lede">Everything on this site is plain JSON and CSV, free to use. No key needed, CORS open.
       ${S.meta.snapshots.length} SPAN files loaded, latest ${iso2date(S.meta.latest.date)} ${SNAP[S.meta.latest.snap]}
       (${XN} file created ${esc(S.meta.latest.created || "")}).</p>
+    ${selectedExpiry ? `<div class="card"><h2>Contracts available for ${pe2date(selectedExpiry)}</h2>
+      <p class="muted">Open a symbol's full contract file. Downloads below include all available expiries.</p>
+      <div class="toolbar">${S.meta.underlyings.filter((u) => u.expiries?.includes(selectedExpiry))
+        .map((u) => `<a href="${API}contracts/${encodeURIComponent(u.sym)}.json">${esc(u.sym)}</a>`).join(" · ") || "No current contracts for this expiry."}</div></div>` : ""}
     <div class="card"><h2>Downloads</h2><table>
       ${Object.entries(files).map(([f, d]) => `<tr><td><a href="${API}exports/${f}" download>${f}</a></td><td class="muted">${esc(d)}</td></tr>`).join("")}
     </table></div>
@@ -823,6 +854,21 @@ if (MCX) document.title = "SPAN Margins · MCX commodity margin calculator, hist
   const L = S.meta.latest;
   $("#asof").innerHTML = `SPAN file: <b>${iso2date(L.date)} · ${esc(L.label)}</b> &nbsp;·&nbsp; ${S.meta.underlyings.length} underlyings
     &nbsp;·&nbsp; source <code>${esc(L.source)}</code>${Object.keys(S.lots).length ? "" : ' &nbsp;·&nbsp; <span class="up">lot sizes missing: quantities are in units</span>'}`;
+  const expiryFilter = $("#expiryFilter");
+  const expiryDates = [...new Set([
+    ...S.meta.underlyings.flatMap((u) => u.expiries || []),
+    ...(S.meta.historyExpiries || []),
+  ])].filter((date) => /^\d{8}$/.test(date)).sort();
+  expiryFilter.innerHTML += expiryDates.map((date) => `<option value="${date}">${pe2date(date)}</option>`).join("");
+  try { selectedExpiry = localStorage.getItem(`span-expiry-${EX}`) || ""; } catch {}
+  if (!expiryDates.includes(selectedExpiry)) selectedExpiry = "";
+  expiryFilter.value = selectedExpiry;
+  expiryFilter.disabled = false;
+  expiryFilter.onchange = () => {
+    selectedExpiry = expiryFilter.value;
+    try { localStorage.setItem(`span-expiry-${EX}`, selectedExpiry); } catch {}
+    route();
+  };
   window.addEventListener("hashchange", route);
   route();
 })();
