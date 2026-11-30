@@ -1,11 +1,1259 @@
 {
  "files": [
+  "2026-10-09",
+  "2026-10-12",
+  "2026-10-13",
+  "2026-10-14",
+  "2026-10-15",
+  "2026-10-16",
+  "2026-10-19",
+  "2026-10-21",
+  "2026-10-22",
+  "2026-10-23",
+  "2026-10-26",
+  "2026-10-27",
+  "2026-10-28",
+  "2026-10-29",
+  "2026-10-30",
+  "2026-11-02",
+  "2026-11-03",
+  "2026-11-04",
+  "2026-11-05",
+  "2026-11-06",
+  "2026-11-09",
+  "2026-11-11",
+  "2026-11-12",
+  "2026-11-13",
+  "2026-11-16",
+  "2026-11-17",
+  "2026-11-18",
+  "2026-11-19",
+  "2026-11-20",
+  "2026-11-23",
   "2026-11-25",
   "2026-11-26",
   "2026-11-27",
   "2026-11-30"
  ],
  "actions": [
+  {
+   "sym": "ACCELYA",
+   "exDate": "2026-10-09",
+   "recordDate": "2026-10-09",
+   "purpose": "DIV - RS 35 PER SH"
+  },
+  {
+   "sym": "MOLDTECH",
+   "exDate": "2026-10-09",
+   "recordDate": "2026-10-09",
+   "purpose": "BONUS 1:1"
+  },
+  {
+   "sym": "MOLDTKPAC",
+   "exDate": "2026-10-09",
+   "recordDate": "2026-10-09",
+   "purpose": "BONUS 1:1"
+  },
+  {
+   "sym": "SKYWAYS",
+   "exDate": "2026-10-09",
+   "recordDate": "2026-10-09",
+   "purpose": "INTDIV - RE 0.25 PER SH"
+  },
+  {
+   "sym": "TCI",
+   "exDate": "2026-10-09",
+   "recordDate": "2026-10-09",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "OLAELEC",
+   "exDate": "2026-10-13",
+   "recordDate": "2026-10-13",
+   "purpose": "RIGHTS 2:25 @PRM RS 17/-"
+  },
+  {
+   "sym": "TCS",
+   "exDate": "2026-10-14",
+   "recordDate": "2026-10-14",
+   "purpose": "INTDIV - RS 12 PER SH"
+  },
+  {
+   "sym": "VEDL",
+   "exDate": "2026-10-14",
+   "recordDate": "2026-10-14",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "ANANDRATHI",
+   "exDate": "2026-10-15",
+   "recordDate": "2026-10-15",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "SHIVAMAUTO",
+   "exDate": "2026-10-15",
+   "recordDate": "2026-10-15",
+   "purpose": "RIGHTS 19:25 @PRM RS 10"
+  },
+  {
+   "sym": "SHRADDHA",
+   "exDate": "2026-10-15",
+   "recordDate": "2026-10-15",
+   "purpose": "RGHTS 3:20 @PRM RS 150/-"
+  },
+  {
+   "sym": "BANSALWIRE",
+   "exDate": "2026-10-16",
+   "recordDate": "2026-10-16",
+   "purpose": "FVSPLT FRM RS 5 TO RE 1"
+  },
+  {
+   "sym": "CRAMC",
+   "exDate": "2026-10-16",
+   "recordDate": "2026-10-16",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "HCLTECH",
+   "exDate": "2026-10-16",
+   "recordDate": "2026-10-16",
+   "purpose": "INTDIV - RS 12 PER SH"
+  },
+  {
+   "sym": "HINDCOMPOS",
+   "exDate": "2026-10-16",
+   "recordDate": "2026-10-16",
+   "purpose": "SPLDIV - RS 21 PER SH"
+  },
+  {
+   "sym": "ELECON",
+   "exDate": "2026-10-21",
+   "recordDate": "2026-10-21",
+   "purpose": "INTDIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "ICICIAMC",
+   "exDate": "2026-10-21",
+   "recordDate": "2026-10-21",
+   "purpose": "INTDIV - RS 30 PER SH"
+  },
+  {
+   "sym": "MRPL",
+   "exDate": "2026-10-21",
+   "recordDate": "2026-10-21",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "ANGELONE",
+   "exDate": "2026-10-22",
+   "recordDate": "2026-10-22",
+   "purpose": "INTDIV - RS 1.40 PER SH"
+  },
+  {
+   "sym": "JSWDULUX",
+   "exDate": "2026-10-22",
+   "recordDate": "2026-10-22",
+   "purpose": "FV SPLT FRM RS10 TO RE1"
+  },
+  {
+   "sym": "TIPSMUSIC",
+   "exDate": "2026-10-22",
+   "recordDate": "2026-10-22",
+   "purpose": "INTDIV - RS 6.50 PER SH"
+  },
+  {
+   "sym": "VRLLOG",
+   "exDate": "2026-10-22",
+   "recordDate": "2026-10-22",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "360ONE",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RS 7.50 PER SH"
+  },
+  {
+   "sym": "AEPL",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RE 0.006 PER SH"
+  },
+  {
+   "sym": "AZADIND",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "FVSPLT FRM RS 10 TO RS 2"
+  },
+  {
+   "sym": "BEPL",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-24",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "GARUDA",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RE 0.03 PER SH"
+  },
+  {
+   "sym": "HDBFS",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "ICICIGI",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RS 7 PER SH"
+  },
+  {
+   "sym": "IRFC",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RS 1.15 PER SH"
+  },
+  {
+   "sym": "LTM",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RS 25 PER SH"
+  },
+  {
+   "sym": "MODISONLTD",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "OBEROIRLTY",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "TECHM",
+   "exDate": "2026-10-23",
+   "recordDate": "2026-10-23",
+   "purpose": "INTDIV - RS 15 PER SH"
+  },
+  {
+   "sym": "HEXT",
+   "exDate": "2026-10-26",
+   "recordDate": "2026-10-26",
+   "purpose": "INTDIV - RS 9.50 PER SH"
+  },
+  {
+   "sym": "LTTS",
+   "exDate": "2026-10-27",
+   "recordDate": "2026-10-27",
+   "purpose": "INTDIV - RS 20 PER SH"
+  },
+  {
+   "sym": "ACGL",
+   "exDate": "2026-10-28",
+   "recordDate": "2026-10-28",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "CYIENT",
+   "exDate": "2026-10-28",
+   "recordDate": "2026-10-28",
+   "purpose": "INTDIV - RS 12 PER SH"
+  },
+  {
+   "sym": "NAM-INDIA",
+   "exDate": "2026-10-28",
+   "recordDate": "2026-10-28",
+   "purpose": "INTDIV - RS 9.50 PER SH"
+  },
+  {
+   "sym": "CMPDI",
+   "exDate": "2026-10-29",
+   "recordDate": "2026-10-29",
+   "purpose": "INTDIV - RS 1.05 PER SH"
+  },
+  {
+   "sym": "CRISIL",
+   "exDate": "2026-10-29",
+   "recordDate": "2026-10-29",
+   "purpose": "INTDIV - RS 17 PER SH"
+  },
+  {
+   "sym": "KAJARIACER",
+   "exDate": "2026-10-29",
+   "recordDate": "2026-10-29",
+   "purpose": "INTDIV - RS 12 PER SH"
+  },
+  {
+   "sym": "KSOLVES",
+   "exDate": "2026-10-29",
+   "recordDate": "2026-10-29",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "SHRIRAMFIN",
+   "exDate": "2026-10-29",
+   "recordDate": "2026-10-29",
+   "purpose": "INTDIV - RS 6.50 PER SH"
+  },
+  {
+   "sym": "ADOR",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RS 7.50 PER SH"
+  },
+  {
+   "sym": "CHENNPETRO",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RS 25 PER SH"
+  },
+  {
+   "sym": "DALBHARAT",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "DCMSHRIRAM",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "GENUSPOWER",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "RAILTEL",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "RECLTD",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RS 3.50 PER SH"
+  },
+  {
+   "sym": "SAGILITY",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RE 0.15 PER SH"
+  },
+  {
+   "sym": "SIYSIL",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-31",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "SPLPETRO",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RS 2.50 PER SH"
+  },
+  {
+   "sym": "SSWL",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RS 1.50 PER SH"
+  },
+  {
+   "sym": "SUPREMEIND",
+   "exDate": "2026-10-30",
+   "recordDate": "2026-10-30",
+   "purpose": "INTDIV - RS 12 PER SH"
+  },
+  {
+   "sym": "COLPAL",
+   "exDate": "2026-11-02",
+   "recordDate": "2026-11-02",
+   "purpose": "INTDIV - RS 24 PER SH"
+  },
+  {
+   "sym": "PITTIENG",
+   "exDate": "2026-11-02",
+   "recordDate": "2026-11-02",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "ROUTE",
+   "exDate": "2026-11-02",
+   "recordDate": "2026-11-02",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "TANLA",
+   "exDate": "2026-11-02",
+   "recordDate": "2026-11-02",
+   "purpose": "INTDIV - RS 6 PER SH"
+  },
+  {
+   "sym": "GRAVITA",
+   "exDate": "2026-11-03",
+   "recordDate": "2026-11-03",
+   "purpose": "INTDIV - RS 7.70 PER SH"
+  },
+  {
+   "sym": "INFY",
+   "exDate": "2026-11-03",
+   "recordDate": "2026-11-03",
+   "purpose": "INTDIV - RS 26 PER SH"
+  },
+  {
+   "sym": "MAZDOCK",
+   "exDate": "2026-11-03",
+   "recordDate": "2026-11-03",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "RRKABEL",
+   "exDate": "2026-11-03",
+   "recordDate": "2026-11-03",
+   "purpose": "INTDIV - RS 6.50 PER SH"
+  },
+  {
+   "sym": "SASKEN",
+   "exDate": "2026-11-03",
+   "recordDate": "2026-11-03",
+   "purpose": "INTDIV - RS 12 PER SH"
+  },
+  {
+   "sym": "ASIANPAINT",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "INTDIV - RS 5.75 PER SH"
+  },
+  {
+   "sym": "COALINDIA",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "INTDIV - RS 10.25 PER SH"
+  },
+  {
+   "sym": "CONCORDBIO",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "BONUS 1:1"
+  },
+  {
+   "sym": "GODREJCP",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "PRIVISCL",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "SILVERTUC",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "INTDIV - RE 0.10 PER SH"
+  },
+  {
+   "sym": "SUVIDHAA",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "RIGHTS 3:8@PRM RE 0.50/-"
+  },
+  {
+   "sym": "SYMPHONY",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "VAIBHAVGBL",
+   "exDate": "2026-11-04",
+   "recordDate": "2026-11-04",
+   "purpose": "INTDIV - RS 1.50 PER SH"
+  },
+  {
+   "sym": "BSOFT",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "ENGINERSIN",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RS 1.50 PER SH"
+  },
+  {
+   "sym": "GNRL",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "FVSPLT FRM RS 10 TO RE 1"
+  },
+  {
+   "sym": "INDTONER",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RS 1.20 PER SH"
+  },
+  {
+   "sym": "KRISHNADEF",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RE 0.75 PER SH"
+  },
+  {
+   "sym": "NAVINFLUOR",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RS 8 PER SH"
+  },
+  {
+   "sym": "SANOFI",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RS 75 PER SH"
+  },
+  {
+   "sym": "SHAREINDIA",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RE 0.40 PER SH"
+  },
+  {
+   "sym": "SUNTV",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RS 3.75 PER SH"
+  },
+  {
+   "sym": "VBL",
+   "exDate": "2026-11-05",
+   "recordDate": "2026-11-05",
+   "purpose": "INTDIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "AMRUTANJAN",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-07",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "ARE&M",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 4.30 PER SH"
+  },
+  {
+   "sym": "CARERATING",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 10 PER SH"
+  },
+  {
+   "sym": "CRIZAC",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "FLAIR",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "GABRIEL",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 2.15 PER SH"
+  },
+  {
+   "sym": "GOPAL",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INT DIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "HAPPSTMNDS",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 3.05 PER SH"
+  },
+  {
+   "sym": "KKCL",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "KMEW",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "FV SPLT FRM RS 5 TO RE 1"
+  },
+  {
+   "sym": "KSCL",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "LAURUSLABS",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "MANBA",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RE 0.25 PER SH"
+  },
+  {
+   "sym": "MOIL",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 2.20 PER SH"
+  },
+  {
+   "sym": "NATIONALUM",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 4.50 PER SH"
+  },
+  {
+   "sym": "NAUKRI",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "NTPC",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "PETRONET",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 7 PER SH"
+  },
+  {
+   "sym": "POWERGRID",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "QUESS",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "RKFORGE",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "SUNDRMFAST",
+   "exDate": "2026-11-06",
+   "recordDate": "2026-11-06",
+   "purpose": "INTDIV - RS 4.05 PER SH"
+  },
+  {
+   "sym": "DABUR",
+   "exDate": "2026-11-09",
+   "recordDate": "2026-11-10",
+   "purpose": "INT DIV - RS 3.50 PER SH"
+  },
+  {
+   "sym": "ESABINDIA",
+   "exDate": "2026-11-09",
+   "recordDate": "2026-11-10",
+   "purpose": "INTDIV - RS 20 PER SH"
+  },
+  {
+   "sym": "GANESHCP",
+   "exDate": "2026-11-09",
+   "recordDate": "2026-11-09",
+   "purpose": "INTDIV - RS 3.70 PER SH"
+  },
+  {
+   "sym": "METROPOLIS",
+   "exDate": "2026-11-09",
+   "recordDate": "2026-11-09",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "OSWALAGRO",
+   "exDate": "2026-11-09",
+   "recordDate": "2026-11-10",
+   "purpose": "INT DIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "SAKSOFT",
+   "exDate": "2026-11-09",
+   "recordDate": "2026-11-10",
+   "purpose": "INT DIV - RE 0.5 PER SH"
+  },
+  {
+   "sym": "ADFFOODS",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RE 0.60 PER SH"
+  },
+  {
+   "sym": "AUROPHARMA",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 7 PER SH"
+  },
+  {
+   "sym": "BALKRISIND",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INT DIV - RS 4 PER SH"
+  },
+  {
+   "sym": "BALRAMCHIN",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "CHAMBLFERT",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "CONCOR",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INT DIV - RS 1.90 PER SH"
+  },
+  {
+   "sym": "EVONILE",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "RIGHTS 5:12 @ PRM RS855"
+  },
+  {
+   "sym": "GALAXYSURF",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INT DIV - RS 18 PER SH"
+  },
+  {
+   "sym": "GPTINFRA",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "HUDCO",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 1.35 PER SH"
+  },
+  {
+   "sym": "JMFINANCIL",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 1.65 PER SH"
+  },
+  {
+   "sym": "JYOTHYLAB",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "LALPATHLAB",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "NAVNETEDUL",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "SPLDIV-1.50/INTDIV-1.50"
+  },
+  {
+   "sym": "NBCC",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RE 0.25 PER SH"
+  },
+  {
+   "sym": "NRBBEARING",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 2.50 PER SH"
+  },
+  {
+   "sym": "PDSL",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 2.20 PER SH"
+  },
+  {
+   "sym": "PREMIERENE",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "RITES",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 1.90 PER SH"
+  },
+  {
+   "sym": "SONATSOFTW",
+   "exDate": "2026-11-11",
+   "recordDate": "2026-11-11",
+   "purpose": "INTDIV - RS 1.25 PER SH"
+  },
+  {
+   "sym": "BAYERCROP",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV -RS 90PERSH"
+  },
+  {
+   "sym": "GAJA",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "GODFRYPHLP",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RS 10 PER SH"
+  },
+  {
+   "sym": "GPPL",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "GPTHEALTH",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "HINDUNILVR",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RS 19 PER SH"
+  },
+  {
+   "sym": "IMFA",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "INSECTICID",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "IRB",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RE 0.05 PER SH"
+  },
+  {
+   "sym": "NLCINDIA",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RS 1.50 PER SH"
+  },
+  {
+   "sym": "ONGC",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RS 8 PER SH"
+  },
+  {
+   "sym": "SAFARI",
+   "exDate": "2026-11-12",
+   "recordDate": "2026-11-12",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "APTUS",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "ASTRAL",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 1.50 PER SH"
+  },
+  {
+   "sym": "BMWVENTLTD",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 1.50 PER SH"
+  },
+  {
+   "sym": "CAMS",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 3.25 PER SH"
+  },
+  {
+   "sym": "DYNAMATECH",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "EMAMILTD",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "FDC",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "GESHIP",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 14.40 PER SH"
+  },
+  {
+   "sym": "GOLDIAM",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "IGPL",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 10 PER SH"
+  },
+  {
+   "sym": "MAFATIND",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "OCCLLTD",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "ORIENTTECH",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "PASHUPATI",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "BONUS 3:2"
+  },
+  {
+   "sym": "PGIL",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "PPAP",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 1.50 PER SH"
+  },
+  {
+   "sym": "PRECWIRE",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 0.35 PER SH"
+  },
+  {
+   "sym": "PREMCO",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 10 PER SH"
+  },
+  {
+   "sym": "RAIN",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "REPCOHOME",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "SBCL",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 2 PER SH"
+  },
+  {
+   "sym": "SOMANYCERA",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 6 PER SH"
+  },
+  {
+   "sym": "STARCEMENT",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "NTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "TAALTECH",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 5 PER SH"
+  },
+  {
+   "sym": "TRANSWORLD",
+   "exDate": "2026-11-13",
+   "recordDate": "2026-11-13",
+   "purpose": "INTDIV - RS 11 PER SH"
+  },
+  {
+   "sym": "BNAGROCHEM",
+   "exDate": "2026-11-16",
+   "recordDate": "2026-11-16",
+   "purpose": "FVSPLT FRM RS 10 TO RE 1"
+  },
+  {
+   "sym": "COCHINSHIP",
+   "exDate": "2026-11-16",
+   "recordDate": "2026-11-16",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "SCI",
+   "exDate": "2026-11-16",
+   "recordDate": "2026-11-16",
+   "purpose": "INTDIV - RS 4 PER SH"
+  },
+  {
+   "sym": "EDELALTS",
+   "exDate": "2026-11-17",
+   "recordDate": "2026-11-17",
+   "purpose": "INTDIV - RS 7 PER SH"
+  },
+  {
+   "sym": "MRF",
+   "exDate": "2026-11-17",
+   "recordDate": "2026-11-17",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "NILE",
+   "exDate": "2026-11-17",
+   "recordDate": "2026-11-17",
+   "purpose": "INTDIV - RS 3 PER SH"
+  },
+  {
+   "sym": "PFC",
+   "exDate": "2026-11-17",
+   "recordDate": "2026-11-17",
+   "purpose": "INTDIV - RS 4.10 PER SH"
+  },
+  {
+   "sym": "AKCAPIT",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "INTDIV - RS 18 PER SH"
+  },
+  {
+   "sym": "ARCL",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "DRAGARWQ",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "MERGER"
+  },
+  {
+   "sym": "GLOBAL",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "JMA",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "MANAPPURAM",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "PAGEIND",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "INTDIV - RS 150 PER SH"
+  },
+  {
+   "sym": "PRAXIS",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "RIGHTS 5:9"
+  },
+  {
+   "sym": "TDPOWERSYS",
+   "exDate": "2026-11-18",
+   "recordDate": "2026-11-18",
+   "purpose": "INTDIV - RE 0.65 PER SH"
+  },
+  {
+   "sym": "INGERRAND",
+   "exDate": "2026-11-19",
+   "recordDate": "2026-11-19",
+   "purpose": "INTDIV - RS 20 PER SH"
+  },
+  {
+   "sym": "NATCOPHARM",
+   "exDate": "2026-11-19",
+   "recordDate": "2026-11-19",
+   "purpose": "INTDIV - RS 1.25 PER SH"
+  },
+  {
+   "sym": "VGCL",
+   "exDate": "2026-11-19",
+   "recordDate": "2026-11-19",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "ALUFLUOR",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RS 2.50 PER SH"
+  },
+  {
+   "sym": "ASHOKLEY",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "BFINVEST",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RS 20 PER SH"
+  },
+  {
+   "sym": "JAMNAAUTO",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RE 1 PER SH"
+  },
+  {
+   "sym": "MARSONS",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INT DIV - RE 0.05 PER SH"
+  },
+  {
+   "sym": "MEDIASSIST",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "OIL",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RS 7 PER SH"
+  },
+  {
+   "sym": "POLYPLEX",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RS 12 PER SH"
+  },
+  {
+   "sym": "RAMAPHO",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INT DIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "SKYWAYS",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RE 0.40 PER SH"
+  },
+  {
+   "sym": "SMLMAH",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "RGHTS 2:7 @PRM RS 3496/-"
+  },
+  {
+   "sym": "STEELCAS",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RE 0.45 PER SH"
+  },
+  {
+   "sym": "TALBROAUTO",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RE 0.30 PER SH"
+  },
+  {
+   "sym": "VENUSPIPES",
+   "exDate": "2026-11-20",
+   "recordDate": "2026-11-20",
+   "purpose": "INTDIV - RE 0.50 PER SH"
+  },
+  {
+   "sym": "PASHUPATI",
+   "exDate": "2026-11-23",
+   "recordDate": "2026-11-23",
+   "purpose": "INTDIV - RE 0.02 PER SH"
+  },
   {
    "sym": "BONLON",
    "exDate": "2026-11-25",
