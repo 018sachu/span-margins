@@ -557,7 +557,7 @@ async function bodPage() {
     try {
       const ca = (await getJSON("corporate_actions.json")).actions.filter((a) => a.exDate > bod.prevDate);
       if (ca.length) caLine = `<p class="hint" style="margin:8px 0 0"><b>Corporate actions</b> (ex-date; <span class="ca">CA</span>
-        marks rows where the price and margin per lot jump for this reason, not a change in risk):
+        marks them; for a bonus, split or consolidation the comparison uses adjusted previous-day prices and the current published lot size):
         ${ca.map((a) => `${esc(a.sym)} ${iso2date(a.exDate)} · ${esc(a.purpose)}`).join(" &nbsp;|&nbsp; ")}</p>`;
     } catch { /* list not built yet */ }
   }
@@ -598,7 +598,7 @@ async function bodPage() {
     rows.sort((a, b) => (sortKey === "sym" ? dir * a.sym.localeCompare(b.sym) : dir * ((a[sortKey] ?? -1e15) - (b[sortKey] ?? -1e15))));
     $("#bodT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>` +
       rows.map((r) => `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
-        <td><b>${esc(r.sym)}</b>${r.lot ? ` <span class="muted" style="font-size:12px">×${r.lot}</span>` : ""}${caTag(r.ca)}</td>
+        <td><b>${esc(r.sym)}</b>${r.lot ? ` <span class="muted" style="font-size:12px">×${r.lot}</span>` : ""}${caTag(r.ca)}${r.adjFactor ? ` <span class="muted" style="font-size:12px" title="Prev day BOD adjusted as NSE adjusts the contracts: prices ÷ ${r.adjFactor}, today's lot. Unadjusted prev BOD price: ${num(r.pricePrevRaw)}">prev BOD ÷${num(r.adjFactor, r.adjFactor % 1 ? 2 : 0)}</span>` : ""}</td>
         <td class="num">${num(r.price)}</td><td class="num">${pchg(r.priceChgPct)}</td>
         <td class="num">${num(r.spanPct)}%</td><td class="num">${signed(r.spanPctChg, 2, " pp")}</td>
         <td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}${r.expPctPrev != null && r.expPct !== r.expPctPrev

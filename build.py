@@ -433,7 +433,7 @@ BOD_COLS = [  # (key, CSV header)
     ("totalPrev", "Total margin/lot prev BOD"), ("total", "Total margin/lot BOD"),
     ("totalChg", "Total margin chg (Rs)"), ("totalChgPct", "Total margin chg %"),
     ("ivPrev", "ATM IV % prev BOD"), ("iv", "ATM IV % BOD"), ("ivChg", "ATM IV chg (pp)"),
-    ("ca", "Corporate action"),
+    ("ca", "Corporate action"), ("adjFactor", "Prev BOD adjustment factor"), ("pricePrevRaw", "Price prev BOD (before adjustment)"),
 ]
 
 # ---------------------------------------------------------------- corporate actions
@@ -491,11 +491,36 @@ def lot_for(lots: dict, sym: str, pe: str | None) -> int | None:
     return next((v for k, v in m.items() if k.isdigit() and k[:6] == pe[:6]), None)
 
 
-def bod_vs_bod(summaries: list[dict], lots: dict) -> dict | None:
+def ca_price_factor(purposes: list[str]) -> float:
+    """
+    NSE's adjustment factor for F&O contracts on a corporate action (nseindia.com, "Adjustments in case of
+    Corporate Actions"): prices and strikes are divided by it, the market lot multiplied.
+      Bonus A:B              -> (A+B)/B          e.g. BONUS 1:1 -> 2
+      Split/consolidation    -> old FV / new FV  e.g. FVSPLT FRM RS 10 TO RS 2 -> 5
+    Other corporate actions are tagged using the exchange's purpose text.
+    """
+    f = 1.0
+    for purpose in purposes:
+        p = purpose.upper()
+        if (m := re.search(r"BONUS\D*?(\d+)\s*:\s*(\d+)", p)):
+            a, b = int(m.group(1)), int(m.group(2))
+            if b:
+                f *= (a + b) / b
+        elif (m := re.search(r"(?:SPLT|SPLIT|CONSOL\w*)\D*?(?:RS|RE)\.?\s*([\d.]+)\D+?(?:RS|RE)\.?\s*([\d.]+)", p)):
+            old, new = float(m.group(1)), float(m.group(2))
+            if old > 0 and new > 0:
+                f *= old / new
+    return f
+
+
+def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
     """
     Latest trading day's begin-of-day file (i1) against the previous trading day's begin-of-day file:
     price, SPAN %, near-month futures margin per lot (SPAN on a short future + exposure) and ATM IV.
     None until there are two days with a begin-of-day file.
+    ca_for(sym, after, upto) -> purposes of corporate actions with an ex-date in (after, upto]. For a bonus,
+    split or consolidation, divide the previous BOD's per-unit figures by the factor. Use the
+    current contract's published market lot, which already reflects the exchange adjustment.
     """
     bods = [s for s in summaries if s["snap"] == "i1"]
     if len(bods) < 2:
@@ -522,12 +547,21 @@ def bod_vs_bod(summaries: list[dict], lots: dict) -> dict | None:
             continue  # new underlying: nothing to compare with
         lot = lot_for(lots, sym, b.get("futExpiry"))
         lot_a = lot_for(lots, sym, a.get("futExpiry")) or lot
+        purposes = ca_for(sym, prev["date"], cur["date"]) if ca_for else []
+        factor = ca_price_factor(purposes)
+        raw_prev = a.get("spot")
+        if factor != 1:
+            # per-unit values divided by the factor, at today's (already adjusted) lot; ratios like SPAN %,
+            # exposure % and IV are unchanged
+            a = {**a, **{k: a[k] / factor for k in ("spot", "fut", "futScanShort", "futScanLong", "priceScan")
+                         if a.get(k) is not None}}
+            lot_a = lot
         sa, ea, ta = margin(a, lot_a)
         sb, eb, tb = margin(b, lot)
         r2 = lambda x: rnd(x, 2) if x is not None else None
         rows.append({
             "sym": sym, "lot": lot,
-            "pricePrev": a["spot"], "price": b["spot"], "priceChgPct": pct(a["spot"], b["spot"]),
+            "pricePrev": rnd(a["spot"]), "price": b["spot"], "priceChgPct": pct(a["spot"], b["spot"]),
             "spanPctPrev": a.get("scanPct"), "spanPct": b.get("scanPct"),
             "spanPctChg": diff(a.get("scanPct"), b.get("scanPct"), 3),
             "spanLotPrev": r2(sa), "spanLot": r2(sb),
@@ -535,6 +569,9 @@ def bod_vs_bod(summaries: list[dict], lots: dict) -> dict | None:
             "expLotPrev": r2(ea), "expLot": r2(eb),
             "totalPrev": r2(ta), "total": r2(tb), "totalChg": diff(ta, tb), "totalChgPct": pct(ta, tb),
             "ivPrev": a.get("atmIv"), "iv": b.get("atmIv"), "ivChg": diff(a.get("atmIv"), b.get("atmIv")),
+            "ca": "; ".join(purposes) or None,
+            "adjFactor": rnd(factor, 4) if factor != 1 else None,
+            "pricePrevRaw": raw_prev if factor != 1 else None,
         })
     return {"date": cur["date"], "prevDate": prev["date"],
             "created": cur["created"], "prevCreated": prev["created"], "rows": rows}
@@ -736,10 +773,10 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     write_json(api / "changes" / "latest.json", changes)
 
     # ---- begin of day vs previous begin of day (page + CSV)
-    bod = bod_vs_bod(summaries, lots)
+    bod = bod_vs_bod(summaries, lots,
+                     lambda sym, after, upto: sorted({a["purpose"] for a in ca_by_sym.get(sym, [])
+                                                      if after < a["exDate"] <= upto}))
     if bod:
-        for r in bod["rows"]:
-            r["ca"] = ca_between(r["sym"], bod["prevDate"], bod["date"])
         write_json(api / "bod" / "latest.json", bod)
 
     # ---- corporate actions list: from the start of the history window, including upcoming ex-dates

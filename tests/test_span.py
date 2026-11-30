@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from build import bod_vs_bod, build, load_mcx_margins, mcx_lot_table, prune_history, update_corporate_actions  # noqa: E402
+from build import bod_vs_bod, build, load_mcx_margins, mcx_lot_table, prune_history, update_corporate_actions, ca_price_factor  # noqa: E402
 from span.margin import portfolio_margin  # noqa: E402
 from span.parser import parse_span, snapshot_from_name  # noqa: E402
 
@@ -387,6 +387,30 @@ class CorporateActionTests(unittest.TestCase):
             self.assertEqual(len(again["actions"]), 2)
         finally:
             shutil.rmtree(tmp)
+
+
+class CorporateActionAdjustmentTests(unittest.TestCase):
+    """NSE: bonus A:B -> (A+B)/B, split -> old FV / new FV."""
+
+    def test_factors(self):
+        self.assertEqual(ca_price_factor(["BONUS 1:1"]), 2)
+        self.assertEqual(ca_price_factor(["BONUS 2:1"]), 3)
+        self.assertEqual(ca_price_factor(["FVSPLT FRM RS 10 TO RS 2"]), 5)
+        self.assertEqual(ca_price_factor(["INTDIV - RS 15 PER SH"]), 1)  # ordinary dividend: no adjustment
+        self.assertEqual(ca_price_factor(["SPECIAL DIVIDEND - RS 60 PER SH"]), 1)
+        self.assertEqual(ca_price_factor(["RIGHTS 1:5 @ PREMIUM RS 100"]), 1)  # not adjusted, only tagged
+
+    def test_bod_adjusted_for_bonus(self):
+        def snap(date, spot, scan, lot_note=""):
+            return {"date": date, "snap": "i1", "created": "", "rows": {"TECHM": {
+                "spot": spot, "scanPct": 15.2, "fut": spot, "futExpiry": "20261229",
+                "futScanShort": scan, "expPct": 3.5, "atmIv": 34.0}}}
+        summaries = [snap("2026-11-27", 1854.7, 282.79), snap("2026-11-30", 906.96, 138.4)]
+        ca = lambda sym, after, upto: ["BONUS 1:1"] if after < "2026-11-30" <= upto else []
+        r = bod_vs_bod(summaries, {"TECHM": {"20261229": 1200}}, ca)["rows"][0]  # lot already doubled to 1200
+        self.assertEqual((r["ca"], r["adjFactor"], r["pricePrevRaw"], r["pricePrev"]), ("BONUS 1:1", 2, 1854.7, 927.35))
+        self.assertAlmostEqual(r["totalPrev"], 282.79 / 2 * 1200 + 1854.7 / 2 * 0.035 * 1200, places=1)
+        self.assertGreater(r["totalChgPct"], -5)  # a real change, not the -51% the bonus would show unadjusted
 
 
 class BuildTests(unittest.TestCase):
