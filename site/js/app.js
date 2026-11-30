@@ -1,7 +1,20 @@
 import { expandUnderlying, portfolioMargin, SCENARIOS } from "./margin.js";
 import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
 
-const API = "api/v1/";
+// Exchange: ?ex=mcx in the address, else the last one picked (NSE by default). MCX data is in api/v1/mcx/.
+const EX = (() => {
+  let e = new URLSearchParams(location.search).get("ex");
+  try {
+    if (e) localStorage.setItem("span-exchange", e);
+    else e = localStorage.getItem("span-exchange");
+  } catch {}
+  return e === "mcx" ? "mcx" : "nse";
+})();
+const MCX = EX === "mcx";
+const API = MCX ? "api/v1/mcx/" : "api/v1/";
+const XN = MCX ? "MCX" : "NSE";                    // short exchange name for text
+const EXPO = MCX ? "ELM" : "Exposure";             // the margin charged on top of SPAN
+const POS_KEY = MCX ? "span-positions-mcx" : "span-positions";
 const $ = (s, el = document) => el.querySelector(s);
 const app = $("#app");
 const S = { meta: null, lots: {}, contracts: {}, changes: null, positions: loadPositions() };
@@ -12,7 +25,7 @@ const inr = (x, d = 0) => "₹" + Number(x || 0).toLocaleString("en-IN", { maxim
 const num = (x, d = 2) => (x == null ? "–" : Number(x).toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d }));
 const pe2date = (pe) => `${+pe.slice(6, 8)} ${MONTHS[+pe.slice(4, 6) - 1][0]}${MONTHS[+pe.slice(4, 6) - 1].slice(1).toLowerCase()} ${pe.slice(0, 4)}`;
 const iso2date = (d) => pe2date(d.replaceAll("-", ""));
-const SNAP = { i1: "Begin day", i2: "Intraday 1", i3: "Intraday 2", i4: "Intraday 3", i5: "Intraday 4", s: "End of day" };
+const SNAP = { i1: "Begin day", i2: "Intraday 1", i3: "Intraday 2", i4: "Intraday 3", i5: "Intraday 4", i6: "Intraday 5", s: "End of day" };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const signed = (x, d = 2, unit = "") => {
   if (x == null) return '<span class="muted">–</span>';
@@ -55,10 +68,10 @@ function isBse(sym, pe) {
   return !nseDates.includes(pe);
 }
 function loadPositions() {
-  try { return JSON.parse(localStorage.getItem("span-positions") || "[]"); } catch { return []; }
+  try { return JSON.parse(localStorage.getItem(POS_KEY) || "[]"); } catch { return []; }
 }
 function savePositions() {
-  try { localStorage.setItem("span-positions", JSON.stringify(S.positions)); } catch {}
+  try { localStorage.setItem(POS_KEY, JSON.stringify(S.positions)); } catch {}
 }
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
@@ -79,17 +92,17 @@ async function route() {
 async function calculatorPage() {
   const unders = S.meta.underlyings;
   app.innerHTML = `
-    <h1>F&amp;O margin calculator</h1>
-    <p class="lede">SPAN and exposure margin for any mix of NSE futures and options, calculated in your browser from
-      NSE Clearing's ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file of ${iso2date(S.meta.latest.date)}.
-      Hedged positions get the same offset NSE gives.</p>
+    <h1>${MCX ? "MCX commodity margin calculator" : "F&amp;O margin calculator"}</h1>
+    <p class="lede">SPAN and ${MCX ? "extreme loss margin (ELM), plus MCX's tender, additional, special and delivery margins," : "exposure margin"} for any mix of ${XN} futures and options, calculated in your browser from
+      ${XN} Clearing's ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file of ${iso2date(S.meta.latest.date)}.
+      Hedged positions get the same offset ${XN} gives.</p>
     <div class="grid2">
       <div>
         <div class="card">
           <h2>Add a position</h2>
           <div class="form">
             <div><label>Underlying</label>
-              <input id="fU" list="uList" value="NIFTY" autocomplete="off">
+              <input id="fU" list="uList" value="${MCX ? "GOLD" : "NIFTY"}" autocomplete="off">
               <datalist id="uList">${unders.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
             <div><label>Type</label>
               <select id="fKind"><option value="F">Futures</option><option value="C">Call (CE)</option><option value="P">Put (PE)</option></select></div>
@@ -392,7 +405,7 @@ async function renderPositions() {
   const t = $("#posTable");
   if (!t) return;
   if (!S.positions.length) {
-    t.innerHTML = `<tr><td class="empty">No positions yet. Add one above. Try a short NIFTY straddle, then add a long put and watch the margin drop.</td></tr>`;
+    t.innerHTML = `<tr><td class="empty">No positions yet. Add one above. ${MCX ? "Try a short GOLD future, then add a long GOLD call and watch the margin drop." : "Try a short NIFTY straddle, then add a long put and watch the margin drop."}</td></tr>`;
     $("#result").innerHTML = `<div class="muted">Margin appears here.</div>`;
     return;
   }
@@ -415,26 +428,37 @@ async function renderPositions() {
   const r = portfolioMargin(S.contracts, S.positions, cfg);
   const solo = S.positions.reduce((s, p) => s + portfolioMargin(S.contracts, [p], cfg).total, 0);
   const benefit = solo - r.total;
+  // MCX: margins MCX adds on top of SPAN and ELM (from its daily margin file), shown only when non-zero
+  const OTHER = [["tender", "Tender margin"], ["additional", "Additional margin"], ["special", "Special margin"], ["delivery", "Delivery margin"]];
+  const otherLines = (x, cls = "") => OTHER.filter(([k]) => x[k] > 0.005)
+    .map(([k, label]) => `<div class="${cls}">${label}</div><div class="v ${cls}">${inr(x[k])}</div>`).join("");
   const rows = r.byUnderlying.map((u) => `
-    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b></div><div class="v"><b>${inr(u.span + u.exposure + u.premiumPaid)}</b></div>
+    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b></div><div class="v"><b>${inr(u.total)}</b></div>
       <div class="sub">Scan risk (worst of 16 scenarios)</div><div class="v sub">${inr(u.scan)}</div>
       <div class="sub" colspan="2" style="grid-column:span 2;padding-left:24px;font-size:12px">Worst case: ${SCENARIOS[u.worstScenario - 1]}</div>
       ${u.spread ? `<div class="sub">Calendar spread charge</div><div class="v sub">${inr(u.spread)}</div>` : ""}
       ${u.longOptionValue ? `<div class="sub">Less long option value</div><div class="v sub">−${inr(u.longOptionValue)}</div>` : ""}
-      <div class="sub">Exposure @ ${num(u.exposureRatePct, 1)}%</div><div class="v sub">${inr(u.exposure)}</div>
+      <div class="sub">${EXPO} @ ${num(u.exposureRatePct, 2)}%</div><div class="v sub">${inr(u.exposure)}</div>
+      ${otherLines(u, "sub")}
+      ${u.premiumPaid ? `<div class="sub">Premium payable</div><div class="v sub">${inr(u.premiumPaid)}</div>` : ""}
     </div>`).join("");
   $("#result").innerHTML = `
     <div class="muted" style="font-size:13px">Total margin required</div>
     <div class="total">${inr(r.total)}</div>
     <div class="kv">
       <div>SPAN margin</div><div class="v">${inr(r.span)}</div>
-      <div>Exposure margin</div><div class="v">${inr(r.exposure)}</div>
+      <div>${MCX ? "Extreme loss margin" : "Exposure margin"}</div><div class="v">${inr(r.exposure)}</div>
+      ${otherLines(r)}
       <div>Premium payable (buys)</div><div class="v">${inr(r.premiumPaid)}</div>
       <div class="muted">Premium receivable (sells)</div><div class="v muted">${inr(r.premiumReceived)}</div>
     </div>
     ${benefit > 1 ? `<div class="benefit">Hedge benefit: <b>${inr(benefit)}</b> less than placing each leg on its own (${inr(solo)}).</div>` : ""}
     ${rows}
-    <p class="hint" style="margin-top:18px">Estimate from NSE's SPAN file. Brokers may add extra margin (expiry-day ELM, peak-margin buffers, their own risk add-ons).</p>`;
+    <p class="hint" style="margin-top:18px">${MCX
+      ? (S.meta.marginFile
+        ? `Estimate from MCX's SPAN file, with ELM, tender, additional, special${S.meta.includeDelivery ? " and delivery" : ""} margins from MCX's daily margin file (<code>${esc(S.meta.marginFile)}</code>). Not included: credits between related commodities (e.g. GOLD vs GOLDM). Brokers may add their own buffers.`
+        : "Estimate from MCX's SPAN file. MCX's daily margin file wasn't loaded, so ELM is a flat rate and tender, additional, special and delivery margins are missing. Brokers may add their own buffers.")
+      : "Estimate from NSE's SPAN file. Brokers may add extra margin (expiry-day ELM, peak-margin buffers, their own risk add-ons)."}</p>`;
 }
 
 // ------------------------------------------------------------------ changes
@@ -453,7 +477,7 @@ async function changesPage() {
 
   app.innerHTML = `
     <h1>Margin changes</h1>
-    <p class="lede">How much SPAN margin moved for every F&amp;O underlying, as a share of its price. Margin % here is NSE's
+    <p class="lede">How much SPAN margin moved for every ${MCX ? "MCX commodity" : "F&amp;O underlying"}, as a share of its price. Margin % here is ${XN}'s
       price scan range divided by the underlying price: roughly the SPAN on an unhedged future.
       Latest: <b>${iso2date(ch.date)} ${SNAP[ch.snap] || ch.snap}</b>${[
         ch.prevDay && `the previous day (${refLabel(ch.prevDay)})`,
@@ -469,7 +493,7 @@ async function changesPage() {
     <div class="card">
       <div class="toolbar">
         <input id="q" placeholder="Search symbol…">
-        <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">Stocks</button></div>
+        <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">${MCX ? "Commodities" : "Stocks"}</button></div>
         <span class="muted" style="font-size:12px">pp = percentage points. Click a row for its history.</span>
       </div>
       <div class="scroll"><table id="chT"></table></div>
@@ -530,8 +554,8 @@ async function bodPage() {
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>Begin of day vs begin of day</h1>
       <p class="lede" style="margin:0">Each underlying in <b>Today BOD</b> <span class="muted">(${d2})</span> compared with
-        <b>Prev day BOD</b> <span class="muted">(${d1})</span>: NSE's first SPAN file of each trading day. Margin is for one lot of the near-month future, short:
-        SPAN plus exposure (futures price × that day's exposure rate).</p></div>
+        <b>Prev day BOD</b> <span class="muted">(${d1})</span>: ${XN}'s first SPAN file of each trading day. Margin is for one lot of the near-month future, short:
+        SPAN plus ${MCX ? "ELM, tender, additional, special and delivery margins (futures price × that day's rates from MCX's daily margin file)" : "exposure (futures price × that day's exposure rate)"}.</p></div>
       <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">Download CSV</a>
     </div>
     <div class="stats" style="margin-top:16px">
@@ -543,7 +567,7 @@ async function bodPage() {
     <div class="card">
       <div class="toolbar">
         <input id="q" placeholder="Search symbol…">
-        <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">Stocks</button></div>
+        <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">${MCX ? "Commodities" : "Stocks"}</button></div>
         <span class="muted" style="font-size:12px">pp = percentage points. Margin rising is red. Click a row for its history.</span>
       </div>
       <div class="scroll"><table id="bodT"></table></div>
@@ -553,7 +577,7 @@ async function bodPage() {
   const cols = [
     ["sym", "Symbol"], ["price", "Price"], ["priceChgPct", "Price chg"],
     ["spanPct", "SPAN %"], ["spanPctChg", "SPAN chg"],
-    ["expPct", "Exposure %"], ["totalPrev", "Margin/lot Prev day BOD"], ["total", "Margin/lot Today BOD"],
+    ["expPct", `${EXPO} %`], ["totalPrev", "Margin/lot Prev day BOD"], ["total", "Margin/lot Today BOD"],
     ["totalChg", "Margin chg"], ["totalChgPct", "Margin chg %"], ["iv", "ATM IV %"], ["ivChg", "IV chg"],
   ];
   function draw() {
@@ -586,7 +610,7 @@ async function bodPage() {
 // ------------------------------------------------------------------ history
 let chart = null, pchart = null;
 async function historyPage(sym) {
-  sym = (sym || "NIFTY").toUpperCase();
+  sym = (sym || (MCX ? "GOLD" : "NIFTY")).toUpperCase();
   const rows = await getJSON(`history/${encodeURIComponent(sym)}.json`);
   const lot = rows.length && rows.at(-1).futExpiry ? lotFor(sym, rows.at(-1).futExpiry) : null;
   const last = rows.at(-1);
@@ -597,21 +621,22 @@ async function historyPage(sym) {
   const L = lot || 1, per = lot ? "lot" : "unit";
   const spanL = (r) => (r.futScanShort != null ? r.futScanShort * L : null);
   const expL = (r) => (r.fut != null && r.expPct != null ? (r.fut * r.expPct) / 100 * L : null);
-  const totL = (r) => (spanL(r) != null && expL(r) != null ? spanL(r) + expL(r) : null);
+  const othL = (r) => (r.fut != null && r.othPct ? (r.fut * r.othPct) / 100 * L : 0); // MCX: tender + additional + special + delivery
+  const totL = (r) => (spanL(r) != null && expL(r) != null ? spanL(r) + expL(r) + othL(r) : null);
   const rupees = (x) => (x == null ? "–" : inr(x));
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>${esc(sym)} margin history</h1>
-      <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + exposure),
+      <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + ${MCX ? "ELM + tender, additional, special and delivery margins" : "exposure"}),
       SPAN as a share of price, and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
-      ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates and end of day.</p></div>
+      ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates${MCX ? "" : " and end of day"}.</p></div>
       <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
         <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
     </div>
     <div class="stats" style="margin-top:16px">
       <div class="stat"><div class="l">SPAN % of price</div><div class="n">${num(last.scanPct)}%</div></div>
       <div class="stat"><div class="l">Short future margin / ${per}</div><div class="n">${rupees(totL(last) ?? spanL(last))}</div>
-        <div class="s muted">SPAN ${rupees(spanL(last))} + exposure ${rupees(expL(last))}${last.expPct != null ? ` (${num(last.expPct, 2)}%)` : ""}</div></div>
+        <div class="s muted">SPAN ${rupees(spanL(last))} + ${MCX ? "ELM" : "exposure"} ${rupees(expL(last))}${last.expPct != null ? ` (${num(last.expPct, 2)}%)` : ""}${othL(last) ? ` + tender/add'l/special/delivery ${rupees(othL(last))} (${num(last.othPct, 2)}%)` : ""}</div></div>
       <div class="stat"><div class="l">ATM IV (${last.ivExpiry ? pe2date(last.ivExpiry) : "–"})</div><div class="n">${num(last.atmIv, 1)}%</div></div>
       <div class="stat"><div class="l">Price</div><div class="n">${num(last.spot)}</div>
         <div class="s">${prevDay ? `${priceChg(last.spot, prevDay.spot)} <span class="muted">vs ${iso2date(prevDay.date)}</span>` : '<span class="muted">no earlier day yet</span>'}</div></div>
@@ -623,7 +648,7 @@ async function historyPage(sym) {
 
   $("#hU").onchange = (e) => (location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`);
   $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Price</th><th class="num">Chg vs prev file</th><th class="num">SPAN %</th>
-      <th class="num">Fut SPAN / ${per}</th><th class="num">Exposure %</th><th class="num">Exposure / ${per}</th>
+      <th class="num">Fut SPAN / ${per}</th><th class="num">${EXPO} %</th><th class="num">${EXPO} / ${per}</th>
       <th class="num">Total margin / ${per}</th><th class="num">ATM IV %</th></tr>` +
     rows.map((r, i) => [r, rows[i - 1]]).reverse().map(([r, p]) => `<tr><td>${iso2date(r.date)}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${num(r.spot)}</td>
       <td class="num">${priceChg(r.spot, p && p.spot)}</td><td class="num">${num(r.scanPct)}%</td>
@@ -638,7 +663,7 @@ async function historyPage(sym) {
     if (!window.LightweightCharts) { el.innerHTML = `<div class="empty">Chart library didn't load (offline?).</div>`; return; }
     const pts = mode === "d" ? daily : rows;
     // Lightweight Charts needs strictly increasing times; for "every file" mode space snapshots by hour.
-    const ORD = { i1: 9, i2: 11, i3: 12, i4: 13, i5: 14, s: 16 };
+    const ORD = { i1: 9, i2: 11, i3: 12, i4: 13, i5: 14, i6: 15, s: 16 };
     const tm = (r) => (mode === "d" ? r.date : Date.UTC(+r.date.slice(0, 4), +r.date.slice(5, 7) - 1, +r.date.slice(8, 10), ORD[r.snap] || 0) / 1000);
     chart = LightweightCharts.createChart(el, {
       autoSize: true,
@@ -659,7 +684,7 @@ async function historyPage(sym) {
     };
     series(cssVar("--ink"), 2, 0, `Total / ${per}`, totL);
     series(cssVar("--dim"), 1, 2, `SPAN / ${per}`, spanL);
-    series(cssVar("--exp"), 2, 1, `Exposure / ${per}`, expL);
+    series(cssVar("--exp"), 2, 1, `${EXPO} / ${per}`, expL);
     chart.timeScale().fitContent();
 
     // price chart underneath, on the same dates, scrolling and zooming together with the margin chart
@@ -699,7 +724,7 @@ async function dataPage() {
     <h1>Data &amp; API</h1>
     <p class="lede">Everything on this site is plain JSON and CSV, free to use. No key needed, CORS open.
       ${S.meta.snapshots.length} SPAN files loaded, latest ${iso2date(S.meta.latest.date)} ${SNAP[S.meta.latest.snap]}
-      (NSE file created ${esc(S.meta.latest.created || "")}).</p>
+      (${XN} file created ${esc(S.meta.latest.created || "")}).</p>
     <div class="card"><h2>Downloads</h2><table>
       ${Object.entries(files).map(([f, d]) => `<tr><td><a href="${API}exports/${f}" download>${f}</a></td><td class="muted">${esc(d)}</td></tr>`).join("")}
     </table></div>
@@ -709,20 +734,25 @@ async function dataPage() {
       <tr><td>bod/latest.json</td><td class="muted">Latest begin of day vs previous begin of day: price, SPAN %, futures SPAN + exposure margin per lot, ATM IV</td></tr>
       <tr><td>history/{SYMBOL}.json</td><td class="muted">Every loaded file for one underlying: price, price scan, SPAN %, near-month futures SPAN per unit, ATM IV</td></tr>
       <tr><td>contracts/{SYMBOL}.json</td><td class="muted">Latest file, every contract with price, delta, IV and its 16-scenario risk array (compact arrays)</td></tr>
-      <tr><td>lots.json</td><td class="muted">Lot sizes by contract month, from NSE's fo_mktlots.csv</td></tr>
+      <tr><td>lots.json</td><td class="muted">${MCX ? "Lot sizes per expiry, in units of the quoted price (from config.json)" : "Lot sizes per expiry and contract month, from NSE's contract files"}</td></tr>
     </table>
-    <p class="hint">Example: <code>curl ${esc(base)}history/NIFTY.json</code></p></div>
+    <p class="hint">Example: <code>curl ${esc(base)}history/${MCX ? "GOLD" : "NIFTY"}.json</code></p></div>
     <div class="card"><h2>How the margin is calculated</h2>
-      <p>NSE Clearing publishes SPAN files six times a day (begin day, four intraday updates, end of day). Each lists, for every
+      <p>${MCX ? "MCX Clearing publishes SPAN files six times a day (begin day and five intraday updates)" : "NSE Clearing publishes SPAN files six times a day (begin day, four intraday updates, end of day)"}. Each lists, for every
       futures and options contract, how much one unit gains or loses in 16 market scenarios: price up or down by
       ⅓, ⅔ and the full price-scan range, volatility up or down, plus two extreme moves.</p>
       <p>For a portfolio, each scenario's losses are added across all positions in the same underlying, and the worst
       scenario is the <b>scan risk</b>. That's why hedges cut the margin: a long put gains in the same scenarios where a
       short future loses. A <b>calendar spread charge</b> is added for futures across expiries, and the value of long options is
-      credited. <b>Exposure margin</b> is added on futures and short options: ${num(S.meta.config.exposure_index_pct ?? 2, 1)}% for
+      credited. ${MCX
+        ? `MCX options are on futures, so an option's delta counts in its future's month, and calendar spreads are formed
+      between long and short positions within the expiry ranges the file names. <b>Extreme loss margin</b> is added on futures
+      and short options at ${num(S.meta.config.exposure_stock_pct ?? 1, 2)}% (MCX's minimum), charged on the futures price.
+      Rates per commodity and lot sizes can be set in <code>config.json</code>.`
+        : `<b>Exposure margin</b> is added on futures and short options: ${num(S.meta.config.exposure_index_pct ?? 2, 1)}% for
       index, and for stocks ${S.meta.exposureFile
         ? `the rate in NSE's exposure file (<code>${esc(S.meta.exposureFile)}</code>, including any additional ELM)`
-        : `${num(S.meta.config.exposure_stock_pct ?? 3.5, 1)}%`}. Any rate can be overridden in <code>config.json</code>.</p></div>`;
+        : `${num(S.meta.config.exposure_stock_pct ?? 3.5, 1)}%`}. Any rate can be overridden in <code>config.json</code>.`}</p></div>`;
 }
 
 // ------------------------------------------------------------------ boot
@@ -735,12 +765,22 @@ $("#themeBtn").onclick = () => {
   try { localStorage.setItem("span-theme", t); } catch {}
   route();
 };
+// exchange switch: reloads the page with ?ex=..., keeping the page you're on (not an NSE-only symbol)
+document.querySelectorAll("#exSw button").forEach((b) => {
+  b.classList.toggle("on", b.dataset.ex === EX);
+  b.onclick = () => {
+    if (b.dataset.ex === EX) return;
+    const page = location.hash.replace(/^#\/?/, "").split("/")[0] || "calculator";
+    location.href = `${location.pathname}?ex=${b.dataset.ex}#/${page}`;
+  };
+});
+if (MCX) document.title = "SPAN Margins · MCX commodity margin calculator, history and changes";
 (async () => {
   try {
     [S.meta, S.lots] = await Promise.all([getJSON("meta.json"), getJSON("lots.json").catch(() => ({}))]);
   } catch (e) {
     $("#asof").textContent = "";
-    app.innerHTML = `<div class="card empty">No data yet. Put SPAN files in <code>raw/</code> and run <code>python build.py</code>.<br>${esc(e.message)}</div>`;
+    app.innerHTML = `<div class="card empty">No ${XN} data yet. Put ${XN} SPAN files in <code>raw/</code> and run <code>python build.py</code>.<br>${esc(e.message)}</div>`;
     return;
   }
   const L = S.meta.latest;

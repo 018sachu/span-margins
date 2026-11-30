@@ -8,12 +8,19 @@ Position: {"u": "NIFTY", "kind": "F" | "C" | "P", "pe": "20261229", "k": 26000 (
 Per underlying (SPAN "combined commodity"):
   scenario loss[s] = sum(qty * riskArray[s])          (16 scenarios)
   scan risk        = max(0, max(scenario loss))
-  calendar spread  = flat charge per spread formed between expiries (from the file's dSpread list)
+  calendar spread  = flat charge per spread formed between expiries (from the file's dSpread list).
+                     NSE names exact expiries; MCX names an expiry range ("tier"), where long and
+                     short deltas inside the range offset each other at the flat rate.
   SPAN             = max(scan + spread, short-option-minimum) - value of long options, floored at 0
 Exposure margin (not in the SPAN file; set in config.json):
   futures          = |qty| * futures price * rate
-  short options    = |qty| * underlying price * rate
+  short options    = |qty| * underlying price * rate (options on futures, as on MCX: that future's price)
 Premium            = long options pay it, short options receive it (shown separately)
+MCX extras         = when the contract data carries "extra" (from MCX's DailyMargin file), the ELM rate
+                     comes from there, and tender, additional, special and delivery margins are added:
+                     each a % of contract value, long-side or short-side rates by the position's side.
+                     Futures get all of them; short options get ELM, additional and special at their
+                     future's short-side rates, on that future's price.
 
 This follows how NSE describes SPAN; broker numbers can differ a little (rounding, extra
 margins on expiry day, their own add-ons). Always verify against your broker.
@@ -40,12 +47,46 @@ def find_contract(under: dict, pos: dict) -> dict | None:
     return None
 
 
+def underlying_price(under: dict, opt: dict) -> float:
+    """Price an option's exposure is charged on: its future's price for options on futures, else spot."""
+    if opt.get("upe"):
+        for f in under["futures"]:
+            if f["pe"] == opt["upe"]:
+                return f["p"]
+    return under["spot"]
+
+
 def exposure_rate(sym: str, cfg: dict) -> float:
     if sym in cfg.get("exposure_overrides_pct", {}):
         return cfg["exposure_overrides_pct"][sym] / 100.0
     if sym in cfg["index_underlyings"]:
         return cfg["exposure_index_pct"] / 100.0
     return cfg["exposure_stock_pct"] / 100.0
+
+
+def _range_spread(rem: dict[str, float], sp: dict) -> tuple[float, list] | None:
+    """
+    MCX-style spread: both legs name the same expiry range. Long deltas in the range offset short
+    deltas in the range; consumed in expiry order. Returns (spreads formed, legs) or None if no spread.
+    """
+    a = next(l for l in sp["legs"] if l["rs"] == "A")
+    b = next(l for l in sp["legs"] if l["rs"] == "B")
+    pes = sorted(pe for pe in rem if a["sPe"] <= pe <= a["ePe"])
+    longs = sum(rem[pe] for pe in pes if rem[pe] > 0)
+    shorts = sum(-rem[pe] for pe in pes if rem[pe] < 0)
+    n = min(longs / a["i"], shorts / b["i"])
+    if n <= 1e-9:
+        return None
+    for sign, need in ((1, n * a["i"]), (-1, n * b["i"])):
+        for pe in pes:
+            if need <= 1e-12:
+                break
+            x = rem[pe]
+            if x * sign > 0:
+                take = min(abs(x), need)
+                rem[pe] = x - sign * take
+                need -= take
+    return n, [f"{a['sPe']}-{a['ePe']}"]
 
 
 def spread_charge(under: dict, deltas: dict[str, float]) -> tuple[float, list]:
@@ -56,6 +97,17 @@ def spread_charge(under: dict, deltas: dict[str, float]) -> tuple[float, list]:
     for sp in under["spreads"]:
         legs = sp["legs"]
         if len(legs) < 2:
+            continue
+        if any("sPe" in l for l in legs):
+            # MCX: only two legs on one shared range are used (all of MCX's spreads have that shape)
+            if (len(legs) != 2 or not all("sPe" in l for l in legs) or {l["rs"] for l in legs} != {"A", "B"}
+                    or len({(l["sPe"], l["ePe"]) for l in legs}) != 1):
+                continue
+            r = _range_spread(rem, sp)
+            if r:
+                n, names = r
+                total += n * sp["rate"]
+                used.append({"legs": names, "spreads": n, "rate": sp["rate"], "charge": n * sp["rate"]})
             continue
         # side A legs must share a sign, side B legs the opposite sign
         a = [l for l in legs if l["rs"] == "A"]
@@ -81,6 +133,10 @@ def spread_charge(under: dict, deltas: dict[str, float]) -> tuple[float, list]:
     return total, used
 
 
+def _extra_rates(under: dict, pe: str) -> dict | None:
+    return (under.get("extra") or {}).get(pe)
+
+
 def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -> dict:
     scen = [0.0] * 16
     deltas: dict[str, float] = {}
@@ -91,6 +147,8 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
     short_opts = 0.0
     rate = exposure_rate(sym, cfg)
     missing = []
+    other = {"additional": 0.0, "special": 0.0, "tender": 0.0, "delivery": 0.0}
+    notional = 0.0  # value ELM/exposure is charged on, for the effective rate shown
 
     for pos in positions:
         c = find_contract(under, pos)
@@ -100,9 +158,21 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
         q = float(pos["qty"])
         for i in range(16):
             scen[i] += q * c["ra"][i]
-        deltas[c["pe"]] = deltas.get(c["pe"], 0.0) + q * c["d"]
+        period = c.get("upe") or c["pe"]  # options on futures count in their future's month
+        deltas[period] = deltas.get(period, 0.0) + q * c["d"]
         if pos["kind"] == "F":
-            exposure += abs(q) * c["p"] * rate
+            value = abs(q) * c["p"]
+            x = _extra_rates(under, c["pe"])
+            notional += value
+            if x:
+                lng = q > 0
+                exposure += value * (x["elmL"] if lng else x["elmS"]) / 100
+                other["additional"] += value * (x["addL"] if lng else x["addS"]) / 100
+                other["special"] += value * (x["splL"] if lng else x["splS"]) / 100
+                other["tender"] += value * x["tender"] / 100
+                other["delivery"] += value * x["delivery"] / 100
+            else:
+                exposure += value * rate
         else:
             if q > 0:
                 long_opt_value += q * c["p"]
@@ -110,7 +180,15 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
             else:
                 premium_recv += -q * c["p"]
                 short_opts += -q
-                exposure += -q * under["spot"] * rate
+                value = -q * underlying_price(under, c)
+                x = _extra_rates(under, c.get("upe") or c["pe"])
+                notional += value
+                if x:
+                    exposure += value * x["elmS"] / 100
+                    other["additional"] += value * x["addS"] / 100
+                    other["special"] += value * x["splS"] / 100
+                else:
+                    exposure += value * rate
 
     scan = max(0.0, max(scen))
     spread, spreads_used = spread_charge(under, deltas)
@@ -128,10 +206,12 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
         "longOptionValue": long_opt_value,
         "span": span,
         "exposure": exposure,
-        "exposureRatePct": rate * 100,
+        "exposureRatePct": exposure / notional * 100 if notional else rate * 100,
+        **other,
+        "otherMargins": sum(other.values()),
         "premiumPaid": premium_paid,
         "premiumReceived": premium_recv,
-        "total": span + exposure + premium_paid,
+        "total": span + exposure + sum(other.values()) + premium_paid,
         "missing": missing,
     }
 
@@ -142,5 +222,6 @@ def portfolio_margin(snapshot: dict, positions: list[dict], cfg: dict | None = N
     for p in positions:
         by_u.setdefault(p["u"], []).append(p)
     rows = [underlying_margin(u, snapshot["underlyings"][u], ps, cfg) for u, ps in by_u.items()]
-    tot = {k: sum(r[k] for r in rows) for k in ("span", "exposure", "premiumPaid", "premiumReceived", "total")}
+    tot = {k: sum(r[k] for r in rows) for k in ("span", "exposure", "additional", "special", "tender", "delivery",
+                                               "otherMargins", "premiumPaid", "premiumReceived", "total")}
     return {"byUnderlying": rows, **tot}

@@ -3,18 +3,20 @@ Tests on a small slice of a real NSE Clearing SPAN file (tests/fixtures: NIFTY +
 
     python -m unittest discover tests -v
 """
+import csv
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from build import bod_vs_bod, build, prune_history  # noqa: E402
+from build import bod_vs_bod, build, load_mcx_margins, mcx_lot_table, prune_history  # noqa: E402
 from span.margin import portfolio_margin  # noqa: E402
 from span.parser import parse_span, snapshot_from_name  # noqa: E402
 
@@ -84,6 +86,172 @@ class MarginTests(unittest.TestCase):
         self.assertEqual(r["span"], 0)
         self.assertEqual(r["exposure"], 0)
         self.assertGreater(r["premiumPaid"], 0)
+
+
+MCX_FIXTURE = ROOT / "tests" / "fixtures" / "MCXRPF-20261130-0300-01-I.spn"  # GOLD + CRUDEOIL, a few strikes
+MCX_MARGINS = ROOT / "tests" / "fixtures" / "DailyMargin_20261130140456.csv"  # MCX's daily margin file, FileIDs 1-3
+
+
+class McxTests(unittest.TestCase):
+    """MCX Clearing's SPAN file: options on futures and calendar spreads over expiry ranges."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.snap = parse_span(MCX_FIXTURE)
+        cls.gold = cls.snap["underlyings"]["GOLD"]
+        cls.cfg = {"index_underlyings": [], "exposure_index_pct": 1.0, "exposure_stock_pct": 1.0,
+                   "exposure_overrides_pct": {}}
+
+    def test_file_names(self):
+        self.assertEqual(snapshot_from_name("MCXRPF-20261130-0300-01-I.spn"), ("20261130", "i1"))
+        self.assertEqual(snapshot_from_name("mcxrpf-20261130-1430-04-i.zip"), ("20261130", "i4"))
+
+    def test_parse(self):
+        self.assertEqual(self.snap["date"], "2026-11-30")
+        self.assertEqual(self.snap["snapshot"], "i1")
+        self.assertEqual(set(self.snap["underlyings"]), {"GOLD", "CRUDEOIL"})
+        futs = {f["pe"] for f in self.gold["futures"]}
+        self.assertTrue(self.gold["options"])
+        for o in self.gold["options"]:
+            self.assertIn(o["upe"], futs)  # every option sits on a listed GOLD future
+            self.assertEqual(len(o["ra"]), 16)
+        sp = self.gold["spreads"][0]
+        self.assertEqual({l["rs"] for l in sp["legs"]}, {"A", "B"})
+        self.assertEqual(sp["legs"][0]["sPe"], sp["legs"][1]["sPe"])
+
+    def test_calendar_spread_over_a_range(self):
+        f = self.gold["futures"]
+        sp = self.gold["spreads"][0]
+        in_range = [x["pe"] for x in f if sp["legs"][0]["sPe"] <= x["pe"] <= sp["legs"][0]["ePe"]]
+        self.assertGreaterEqual(len(in_range), 2)
+        pos = [{"u": "GOLD", "kind": "F", "pe": in_range[0], "qty": 100},
+               {"u": "GOLD", "kind": "F", "pe": in_range[1], "qty": -100}]
+        r = portfolio_margin(self.snap, pos, self.cfg)["byUnderlying"][0]
+        self.assertAlmostEqual(r["spread"], 100 * sp["rate"])
+        one = portfolio_margin(self.snap, pos[:1], self.cfg)["byUnderlying"][0]
+        self.assertEqual(one["spread"], 0)
+        self.assertLess(r["scan"], one["scan"])  # the two legs offset in the scenarios
+        same_side = [dict(pos[0]), dict(pos[1], qty=100)]
+        self.assertEqual(portfolio_margin(self.snap, same_side, self.cfg)["byUnderlying"][0]["spread"], 0)
+
+    def test_short_option_exposure_on_its_future(self):
+        o = next(o for o in self.gold["options"] if o["upe"] != self.gold["futures"][0]["pe"])
+        fut = next(f for f in self.gold["futures"] if f["pe"] == o["upe"])
+        pos = [{"u": "GOLD", "kind": o["o"], "pe": o["pe"], "k": o["k"], "qty": -100}]
+        r = portfolio_margin(self.snap, pos, self.cfg)["byUnderlying"][0]
+        self.assertAlmostEqual(r["exposure"], 100 * fut["p"] * 0.01)
+
+    def test_daily_margin_file(self):
+        m1 = load_mcx_margins(MCX_MARGINS, 1)
+        self.assertEqual(m1["GOLD"]["20261204"]["initial"], 10.13)  # the same 10.13% our SPAN gives
+        self.assertEqual(m1["GOLD"]["20261204"]["elmS"], 1.25)
+        al = m1["ALUMINI"]["20261130"]
+        self.assertEqual((al["tender"], al["delivery"]), (25.02, 25.0))
+        self.assertEqual(m1["COTTONOIL"]["20261130"]["addS"], 2.0)
+        self.assertEqual(m1["MCXBULLDEX"]["20261230"]["elmL"], 1.0)
+        self.assertEqual(load_mcx_margins(MCX_MARGINS, 5)["GOLD"]["20261204"]["initial"], 9.82)  # latest issued: FileID 3
+        self.assertEqual(load_mcx_margins(MCX_MARGINS, 1, include_delivery=False)["ALUMINI"]["20261130"]["delivery"], 0)
+        # SPAN's own price scan % for GOLD Dec matches the file's initial margin
+        f = self.gold["futures"][0]
+        self.assertAlmostEqual(max(f["ra"]) / f["p"] * 100, 10.13, places=2)
+
+    def test_lot_table(self):
+        cfg = json.loads((ROOT / "config.json").read_text())
+        t = mcx_lot_table(cfg)
+        self.assertEqual((t["GOLD"], t["GOLDM"], t["SILVER"], t["SILVER100"]), (100, 10, 30, 10))
+        self.assertEqual((t["CRUDEOIL"], t["NATURALGAS"], t["COPPER"], t["NICKEL"]), (100, 1250, 2500, 250))
+        self.assertEqual(mcx_lot_table({**cfg, "mcx_lots": {"GOLD": 7}})["GOLD"], 7)  # config wins
+
+    def test_extra_margins(self):
+        under = dict(self.gold)
+        f = under["futures"][0]
+        x = {"elmL": 1.25, "elmS": 1.5, "addL": 2.0, "addS": 3.0, "splL": 4.0, "splS": 5.0, "tender": 25.0, "delivery": 10.0}
+        under["extra"] = {f["pe"]: x}
+        snap = {"underlyings": {"GOLD": under}}
+        v = 100 * f["p"]
+        r = portfolio_margin(snap, [{"u": "GOLD", "kind": "F", "pe": f["pe"], "qty": 100}], self.cfg)
+        self.assertAlmostEqual(r["exposure"], v * 0.0125)
+        self.assertAlmostEqual(r["additional"], v * 0.02)
+        self.assertAlmostEqual(r["special"], v * 0.04)
+        self.assertAlmostEqual(r["tender"], v * 0.25)
+        self.assertAlmostEqual(r["delivery"], v * 0.10)
+        self.assertAlmostEqual(r["total"], r["span"] + v * (0.0125 + 0.02 + 0.04 + 0.25 + 0.10))
+        s = portfolio_margin(snap, [{"u": "GOLD", "kind": "F", "pe": f["pe"], "qty": -100}], self.cfg)
+        self.assertAlmostEqual(s["exposure"] + s["otherMargins"], v * (0.015 + 0.03 + 0.05 + 0.25 + 0.10))
+
+    def test_build_and_browser_engine(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            raw = tmp / "raw"
+            raw.mkdir()
+            shutil.copy(MCX_FIXTURE, raw / MCX_FIXTURE.name)
+            shutil.copy(FIXTURE, raw / FIXTURE.name)
+            # MCX's margin file, with tender/additional/special/delivery put on GOLD's near month to exercise them
+            near = self.gold["futures"][0]["pe"]
+            exp = datetime.strptime(near, "%Y%m%d").strftime("%d%b%Y").upper()
+            rows = list(csv.reader(MCX_MARGINS.open(newline="")))
+            hdr = rows[0]
+            for r in rows[1:]:
+                if r[1] == "1" and r[3] == "GOLD" and r[4] == exp:
+                    for col, val in (("Tender Margin(%)", "5"), ("Additional Short Margin(%)", "2"),
+                                     ("Special Long Margin(%)", "3"), ("Delivery Margin(%)", "4")):
+                        r[hdr.index(col)] = val
+            with open(raw / MCX_MARGINS.name, "w", newline="") as fh:
+                csv.writer(fh, quoting=csv.QUOTE_ALL).writerows(rows)
+            api = tmp / "api"
+            build(raw, api=api, store=tmp / "store")
+            build(raw, api=api / "mcx", store=tmp / "store" / "mcx", exchange="mcx")
+            meta = json.loads((api / "mcx" / "meta.json").read_text())
+            self.assertEqual(meta["exchange"], "mcx")
+            self.assertEqual({u["sym"] for u in meta["underlyings"]}, {"GOLD", "CRUDEOIL"})
+            self.assertEqual(meta["config"]["exposure_stock_pct"], 1.0)
+            self.assertEqual(json.loads((api / "mcx" / "lots.json").read_text())["GOLD"][self.gold["futures"][0]["pe"]], 100)
+            self.assertEqual(meta["marginFile"], MCX_MARGINS.name)
+            gold_c = json.loads((api / "mcx" / "contracts" / "GOLD.json").read_text())
+            self.assertEqual(gold_c["extra"][near], [1.25, 1.25, 0.0, 2.0, 3.0, 0.0, 5.0, 4.0])
+            hist = json.loads((api / "mcx" / "history" / "GOLD.json").read_text())[-1]
+            self.assertEqual((hist["expPct"], hist["othPct"]), (1.25, 5 + 2 + 0 + 4))
+            self.assertTrue((api / "meta.json").exists())  # NSE output untouched by the MCX build
+            self.assertEqual({u["sym"] for u in json.loads((api / "meta.json").read_text())["underlyings"]},
+                             {"NIFTY", "RELIANCE"})
+            build(raw, api=api, store=tmp / "store")  # rebuilding NSE keeps api/mcx
+            self.assertTrue((api / "mcx" / "meta.json").exists())
+            if not shutil.which("node"):
+                self.skipTest("Node.js not installed: skipping browser-engine check")
+            f = self.gold["futures"]
+            o = next(o for o in self.gold["options"] if o["upe"] != f[0]["pe"])
+            o_near = next((o for o in self.gold["options"] if o["upe"] == f[0]["pe"]), o)
+            cases = [
+                [{"u": "GOLD", "kind": "F", "pe": f[0]["pe"], "qty": 100}],
+                [{"u": "GOLD", "kind": "F", "pe": f[0]["pe"], "qty": -100},
+                 {"u": "GOLD", "kind": o_near["o"], "pe": o_near["pe"], "k": o_near["k"], "qty": -100}],
+                [{"u": "GOLD", "kind": "F", "pe": f[0]["pe"], "qty": 100},
+                 {"u": "GOLD", "kind": "F", "pe": f[1]["pe"], "qty": -100}],
+                [{"u": "GOLD", "kind": o["o"], "pe": o["pe"], "k": o["k"], "qty": -100},
+                 {"u": "GOLD", "kind": "F", "pe": o["upe"], "qty": 100},
+                 {"u": "CRUDEOIL", "kind": "F", "pe": self.snap["underlyings"]["CRUDEOIL"]["futures"][0]["pe"], "qty": -100}],
+            ]
+            js = f"""
+              import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+              import fs from "fs";
+              const u = {{}};
+              for (const s of ["GOLD", "CRUDEOIL"])
+                u[s] = expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(api / "mcx" / "contracts"))} + "/" + s + ".json")));
+              console.log(JSON.stringify({json.dumps(cases)}.map((c) => portfolioMargin(u, c, {json.dumps(meta["config"])}))));
+            """
+            out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
+            snap = parse_span(MCX_FIXTURE)  # the Python engine with the same margin rates the build attached
+            mm = load_mcx_margins(raw / MCX_MARGINS.name, 1)
+            for sym, u in snap["underlyings"].items():
+                u["extra"] = {x["pe"]: mm[sym][x["pe"]] for x in u["futures"] if x["pe"] in mm.get(sym, {})}
+            results = json.loads(out.stdout)
+            self.assertGreater(results[0]["tender"], 0)
+            for case, j in zip(cases, results):
+                p = portfolio_margin(snap, case, meta["config"])
+                for key in ("span", "exposure", "additional", "special", "tender", "delivery", "premiumPaid", "total"):
+                    self.assertAlmostEqual(p[key], j[key], places=2, msg=f"{key} for {case}")
+        finally:
+            shutil.rmtree(tmp)
 
 
 class HistoryWindowTests(unittest.TestCase):

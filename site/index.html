@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SPAN Margins · NSE F&amp;O margin calculator, history and changes</title>
+  <title>SPAN Margins · NSE F&amp;O and MCX margin calculator, history and changes</title>
   <meta name="description" content="Free NSE F&O SPAN margin calculator built from NSE Clearing's official SPAN risk files, with margin history and daily margin-change alerts.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -22,12 +22,13 @@
       <a href="#/history" data-route="history">History</a>
       <a href="#/data" data-route="data">Data &amp; API</a>
     </nav>
+    <div class="chips" id="exSw" title="Exchange"><button data-ex="nse">NSE</button><button data-ex="mcx">MCX</button></div>
     <button id="themeBtn" title="Toggle dark mode">Dark mode</button>
   </header>
   <div class="asof" id="asof">Loading…</div>
   <main id="app"></main>
   <footer>
-    Built from NSE Clearing's public SPAN® risk-parameter files. Margins are estimates; your broker may add its own requirements.
+    Built from NSE Clearing's and MCX Clearing's public SPAN® risk-parameter files. Margins are estimates; your broker may add its own requirements.
     Not investment advice. SPAN® is a registered trademark of CME Group.
   </footer>
   <script src="vendor/lightweight-charts-4.2.0.js"></script>

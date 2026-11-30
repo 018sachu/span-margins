@@ -1,5 +1,5 @@
 """
-Build the site's data from a folder of NSE SPAN files.
+Build the site's data from a folder of SPAN files: NSE Clearing's (nsccl.*) and MCX Clearing's (MCXRPF-*).
 
     python build.py                      # reads raw/ (or "raw_dir" in config.json)
     python build.py --raw "D:/path/to/span/files"
@@ -9,9 +9,11 @@ Steps
   1. Parse every new .spn/.zip in the raw folder into a small per-underlying summary
      (cached in store/summaries/, so each file is parsed only once).
   2. For the newest snapshot, write full contract data for the margin calculator.
-  3. Rebuild history, margin-change lists, CSV exports and the static API under site/api/v1/.
+  3. Rebuild history, margin-change lists, CSV exports and the static API under site/api/v1/
+     (MCX: site/api/v1/mcx/, history in store/mcx/summaries/).
 
 Snapshots per day: i1 = begin day, i2..i5 = intraday, s = end of day.
+MCX numbers its files 01..06 through the day: i1 = begin day, i2..i6 = intraday 1..5.
 """
 from __future__ import annotations
 
@@ -36,9 +38,146 @@ STORE = ROOT / "store"
 SUMMARIES = STORE / "summaries"
 SITE = ROOT / "site"
 API = SITE / "api" / "v1"
-SNAP_ORDER = {"i1": 1, "i2": 2, "i3": 3, "i4": 4, "i5": 5, "s": 9}
+SNAP_ORDER = {"i1": 1, "i2": 2, "i3": 3, "i4": 4, "i5": 5, "i6": 6, "s": 9}
 SNAP_LABEL = {"i1": "Begin day", "i2": "Intraday 1", "i3": "Intraday 2", "i4": "Intraday 3",
-              "i5": "Intraday 4", "s": "End of day"}
+              "i5": "Intraday 4", "i6": "Intraday 5", "s": "End of day"}
+EXCHANGES = ("nse", "mcx")
+
+
+def exchange_of(name: str) -> str:
+    """Which clearing house a SPAN file is from, by its name."""
+    return "mcx" if name.lower().startswith("mcxrpf") else "nse"
+
+
+def mcx_config(cfg: dict) -> dict:
+    """
+    MCX settings in the engine's terms. MCX's extreme loss margin (ELM, at least 1% per its contract
+    specs) plays the part of NSE's exposure margin: on futures and short options.
+    """
+    elm = float(cfg.get("mcx_elm_pct", 1.0))
+    return {**cfg, "index_underlyings": cfg.get("mcx_index_underlyings", []),
+            "exposure_index_pct": elm, "exposure_stock_pct": elm,
+            "exposure_overrides_pct": dict(cfg.get("mcx_elm_overrides_pct", {}))}
+
+
+# Physical units, in a common base per kind (grams for weights); others only convert to themselves.
+_UNIT_BASE = {"GRMS": ("g", 1), "GRM": ("g", 1), "G": ("g", 1), "KGS": ("g", 1000), "KG": ("g", 1000),
+              "MT": ("g", 1_000_000), "BBL": ("bbl", 1), "MMBTU": ("mmbtu", 1), "BALES": ("bale", 1),
+              "BALE": ("bale", 1), "MWH": ("mwh", 1)}
+MCX_LOT_FILE = ROOT / "data" / "mcx_lot_sizes.csv"
+
+
+def _qty(text: str) -> tuple[str, float] | None:
+    """'100 GRMS' -> ('g', 100.0); '1250 mmBtu' -> ('mmbtu', 1250.0)."""
+    m = re.match(r"^\s*([\d.]+)\s*([A-Za-z]+)\s*$", text or "")
+    if not m or m.group(2).upper() not in _UNIT_BASE:
+        return None
+    kind, mult = _UNIT_BASE[m.group(2).upper()]
+    return kind, float(m.group(1)) * mult
+
+
+def mcx_lot_table(cfg: dict, lot_file: Path = MCX_LOT_FILE) -> dict[str, float]:
+    """
+    Units of the quoted price in one lot, per commodity: the physical lot size from data/mcx_lot_sizes.csv
+    (Dhan's "Commodities Lot Size - Futures" export: Commodity, Lot Size) divided by the price quotation
+    unit in config.json (mcx_quote_units). GOLD: 1 KGS lot / price per 10 GRMS = 100.
+    config.json mcx_lots (units per lot) overrides both.
+    """
+    table: dict[str, float] = {}
+    quote = {k.upper(): v for k, v in cfg.get("mcx_quote_units", {}).items()}
+    if lot_file.exists():
+        with open(lot_file, newline="", encoding="utf-8-sig") as fh:
+            for r in csv.DictReader(fh):
+                sym = (r.get("Commodity") or "").strip().upper()
+                lot, unit = _qty(r.get("Lot Size", "")), _qty(quote.get(sym, ""))
+                if sym and lot and unit and lot[0] == unit[0] and unit[1]:
+                    table[sym] = round(lot[1] / unit[1], 6)
+                elif sym:
+                    print(f"mcx lot sizes: can't convert {sym} ({r.get('Lot Size')} lot, quoted per "
+                          f"{quote.get(sym, '?')}); set mcx_quote_units or mcx_lots in config.json")
+    table.update({k.upper(): float(v) for k, v in cfg.get("mcx_lots", {}).items()})
+    return {k: (int(v) if float(v).is_integer() else v) for k, v in table.items()}
+
+
+def mcx_lots(cfg: dict, expiries: dict[str, set]) -> dict:
+    """Lot sizes (units of the quoted price per lot) for every known expiry of each commodity."""
+    table = mcx_lot_table(cfg)
+    return {sym: {pe: table[sym] for pe in sorted(pes)} for sym, pes in expiries.items() if sym in table}
+
+
+# ---------------------------------------------------------------- MCX daily margin file
+# DailyMargin_YYYYMMDDHHMMSS.csv from mcxccl.com/risk-management/daily-margin: per futures contract the
+# margin percentages MCX charges on top of SPAN, re-issued with each SPAN file (FileID 1, 2, ...).
+MCX_MARGIN_RE = re.compile(r"^DailyMargin_(\d{8})(\d*)\.csv$", re.IGNORECASE)
+MCX_MARGIN_COLS = {  # our key -> column in MCX's file
+    "elmL": "ELM Long (%)", "elmS": "ELM Short (%)",
+    "addL": "Additional Long Margin(%)", "addS": "Additional Short Margin(%)",
+    "splL": "Special Long Margin(%)", "splS": "Special Short Margin(%)",
+    "tender": "Tender Margin(%)", "delivery": "Delivery Margin(%)", "initial": "Initial Margin(%)",
+}
+
+
+def find_mcx_margin_file(folders: list[Path], ymd: str) -> Path | None:
+    """Newest DailyMargin file for that day (YYYYMMDD)."""
+    found = [p for d in folders if d.exists() for p in d.iterdir()
+             if (m := MCX_MARGIN_RE.match(p.name)) and m.group(1) == ymd]
+    return max(found, key=lambda p: p.name) if found else None
+
+
+def load_mcx_margins(path: Path, file_no: int, include_delivery: bool = True) -> dict:
+    """
+    {SYMBOL: {"20261204": {"elmL": 1.25, ...}}} for the rows issued with SPAN file number `file_no`
+    (or the latest issued before it; failing that, the latest in the file).
+    """
+    by_id: dict[int, dict] = {}
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        for r in csv.DictReader(fh):
+            try:
+                fid = int(r["FileID"])
+                sym = r["Symbol"].strip().upper()
+                pe = datetime.strptime(r["Expiry Date"].strip(), "%d%b%Y").strftime("%Y%m%d")
+                vals = {k: float(r[col] or 0) for k, col in MCX_MARGIN_COLS.items()}
+            except (KeyError, ValueError):
+                continue
+            if not include_delivery:
+                vals["delivery"] = 0.0
+            by_id.setdefault(fid, {}).setdefault(sym, {})[pe] = vals
+    if not by_id:
+        return {}
+    ids = sorted(by_id)
+    pick = file_no if file_no in by_id else max([i for i in ids if i <= file_no], default=ids[-1])
+    return by_id[pick]
+
+
+def mcx_extra_pct(m: dict) -> float:
+    """Margin % on a short near-month future on top of SPAN and ELM: tender + additional + special + delivery."""
+    return m["tender"] + m["addS"] + m["splS"] + m["delivery"]
+
+
+def add_mcx_margins_to_history(summaries_dir: Path, folders: list[Path], cfg: dict) -> int:
+    """
+    Store each MCX snapshot's ELM % ("expPct") and other margins % ("othPct": tender + additional +
+    special + delivery, short side) for its near-month future, from that day's DailyMargin file.
+    Redone when a newer file for that day turns up. Returns how many summaries were updated.
+    """
+    incl = bool(cfg.get("mcx_include_delivery_margin", True))
+    n = 0
+    for sp in summaries_dir.glob("*.json"):
+        s = json.loads(sp.read_text())
+        f = find_mcx_margin_file(folders, s["date"].replace("-", ""))
+        if f is None or s.get("marginFile") == f.name:
+            continue
+        m = load_mcx_margins(f, int(s["snap"][1:]) if s["snap"][1:].isdigit() else 99, incl)
+        for sym, row in s["rows"].items():
+            r = m.get(sym, {}).get(row.get("futExpiry"))
+            if r:
+                row["expPct"] = r["elmS"]
+                row["othPct"] = rnd(mcx_extra_pct(r), 4)
+        s["marginFile"] = f.name
+        s["expFile"] = s.get("expFile")  # keep add_exposure_to_history from overwriting the file's ELM
+        sp.write_text(json.dumps(s, separators=(",", ":")), encoding="utf-8")
+        n += 1
+    return n
 
 
 def rnd(x, n=2):
@@ -90,12 +229,21 @@ def summarise(snapshot: dict) -> dict:
             "source": snapshot["source"], "rows": rows}
 
 
+EXTRA_KEYS = ("elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "delivery")  # site/js/margin.js has the same order
+
+
 def compact_contracts(u: dict) -> dict:
     """Calculator format: small arrays instead of dicts (about 3x smaller JSON)."""
     opts: dict[str, list] = {}
+    under: dict[str, str] = {}  # options on futures (MCX): option expiry -> its future's expiry
     for o in u["options"]:
         opts.setdefault(o["pe"], []).append([o["o"], o["k"], o["p"], o["d"], o["v"], o["ra"]])
+        if o.get("upe"):
+            under[o["pe"]] = o["upe"]
+    extra = {pe: [m[k] for k in EXTRA_KEYS] for pe, m in u.get("extra", {}).items()}
     return {
+        **({"optionUnder": under} if under else {}),
+        **({"extra": extra} if extra else {}),
         "spot": u["spot"], "priceScan": u["priceScan"], "volScan": u["volScan"], "som": u["som"],
         "spreads": u["spreads"],
         "futures": [[f["pe"], f["p"], f["d"], f["ra"]] for f in u["futures"]],
@@ -315,7 +463,9 @@ def bod_vs_bod(summaries: list[dict], lots: dict) -> dict | None:
     def margin(r, lot):
         span = r.get("futScanShort") * lot if r.get("futScanShort") is not None and lot else None
         exp = r["fut"] * r["expPct"] / 100 * lot if r.get("fut") and r.get("expPct") is not None and lot else None
-        return span, exp, (span + exp if span is not None and exp is not None else None)
+        # MCX: tender + additional + special + delivery on the short future (0 for NSE)
+        oth = r["fut"] * r.get("othPct", 0) / 100 * lot if r.get("fut") and lot else 0.0
+        return span, exp, (span + exp + oth if span is not None and exp is not None else None)
 
     def diff(a, b, n=2):
         return rnd(b - a, n) if a is not None and b is not None else None
@@ -354,21 +504,31 @@ def write_json(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
 
 
-def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = STORE) -> None:
+def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: Path | None = None,
+          exchange: str = "nse") -> None:
     t0 = time.time()
+    mcx = exchange == "mcx"
+    api = api or (API / "mcx" if mcx else API)
+    store = store or (STORE / "mcx" if mcx else STORE)
     summaries_dir = store / "summaries"
     cfg = load_config()
+    if mcx:
+        cfg = mcx_config(cfg)
     summaries_dir.mkdir(parents=True, exist_ok=True)
     manifest_p = store / "manifest.json"
     manifest = {} if rebuild or not manifest_p.exists() else json.loads(manifest_p.read_text())
 
     files = sorted([p for p in raw_dir.iterdir()
-                    if p.suffix.lower() in (".spn", ".zip") and snapshot_from_name(p.name)[1]])
+                    if p.suffix.lower() in (".spn", ".zip") and snapshot_from_name(p.name)[1]
+                    and exchange_of(p.name) == exchange])
     by_snap = {}
     for p in sorted(files, key=lambda p: p.suffix.lower() != ".spn"):
         by_snap.setdefault(snapshot_from_name(p.name), p)
     files = sorted(by_snap.values())
     if not files:
+        if mcx:
+            print(f"mcx: no MCX SPAN files (MCXRPF-YYYYMMDD-HHMM-NN-I.zip) in {raw_dir}; skipped")
+            return
         sys.exit(f"No SPAN files (.spn/.zip named like nsccl.YYYYMMDD.i1.zip) in {raw_dir}")
 
     # newest snapshot by (date, i1<i2<..<s)
@@ -399,29 +559,65 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
     dropped = prune_history(summaries_dir, int(cfg.get("history_days", 25)))
     if dropped:
         print(f"history: dropped {dropped} snapshots older than the window")
-    filled = add_exposure_to_history(summaries_dir, [raw_dir, ROOT / "raw", ROOT], cfg)
+    filled = add_exposure_to_history(summaries_dir, [] if mcx else [raw_dir, ROOT / "raw", ROOT], cfg)
     if filled:
         print(f"history: added exposure rates to {filled} snapshots")
+    margin_folders = [raw_dir, ROOT / "raw"]
+    if mcx:
+        filled = add_mcx_margins_to_history(summaries_dir, margin_folders, cfg)
+        if filled:
+            print(f"history: added MCX daily margins (ELM, tender, additional, special, delivery) to {filled} snapshots")
 
     # ---- load all summaries, sorted oldest -> newest
     summaries = [json.loads(p.read_text()) for p in summaries_dir.glob("*.json")]
     summaries.sort(key=lambda s: snap_key(s["date"], s["snap"]))
     cur = summaries[-1]
 
-    if api.exists():
-        shutil.rmtree(api)
-    api.mkdir(parents=True)
+    if api.exists():  # start clean, but keep the other exchange's folder (api/v1/mcx) when building NSE
+        for p in api.iterdir():
+            if not (p.name in EXCHANGES and p.is_dir()):
+                shutil.rmtree(p) if p.is_dir() else p.unlink()
+    api.mkdir(parents=True, exist_ok=True)
+
+    # ---- MCX: margins on top of SPAN for each future, from the day's DailyMargin file
+    margin_file = None
+    if mcx:
+        margin_file = find_mcx_margin_file(margin_folders, cur["date"].replace("-", ""))
+        if margin_file:
+            snap_no = int(cur["snap"][1:]) if cur["snap"][1:].isdigit() else 99
+            mm = load_mcx_margins(margin_file, snap_no, bool(cfg.get("mcx_include_delivery_margin", True)))
+            for sym, u in latest["underlyings"].items():
+                ex = {f["pe"]: mm[sym][f["pe"]] for f in u["futures"] if f["pe"] in mm.get(sym, {})}
+                if ex:
+                    u["extra"] = ex
+            print(f"mcx margins: {sum(len(v) for v in mm.values())} futures from {margin_file.name}")
+        else:
+            print("mcx margins: no DailyMargin_YYYYMMDD*.csv for this day; ELM from config.json, no tender/"
+                  "additional/special/delivery margins")
 
     # ---- calculator contracts (latest snapshot only)
     for sym, u in latest["underlyings"].items():
         write_json(api / "contracts" / f"{sym}.json", compact_contracts(u))
 
     # ---- lot sizes
-    lots = load_lots([raw_dir, ROOT / "raw", ROOT])
+    if mcx:
+        expiries: dict[str, set] = {}
+        for sym, u in latest["underlyings"].items():
+            expiries.setdefault(sym, set()).update(c["pe"] for c in u["futures"] + u["options"])
+        for s in summaries:
+            for sym, r in s["rows"].items():
+                if r.get("futExpiry"):
+                    expiries.setdefault(sym, set()).add(r["futExpiry"])
+        lots = mcx_lots(cfg, expiries)
+        missing = sorted(set(latest["underlyings"]) - set(lots))
+        if missing:
+            print(f"mcx lot sizes: not in config.json mcx_lots, so in units: {', '.join(missing)}")
+    else:
+        lots = load_lots([raw_dir, ROOT / "raw", ROOT])
     write_json(api / "lots.json", lots)
 
-    # ---- exposure: NSE's per-stock file, then config.json overrides on top (yours win)
-    file_rates, exposure_file = load_exposure([raw_dir, ROOT / "raw", ROOT])
+    # ---- exposure: NSE's per-stock file, then config.json overrides on top (yours win). MCX: ELM from config.
+    file_rates, exposure_file = ({}, None) if mcx else load_exposure([raw_dir, ROOT / "raw", ROOT])
     cfg["exposure_overrides_pct"] = {**file_rates, **cfg.get("exposure_overrides_pct", {})}
 
     # ---- history per underlying
@@ -478,6 +674,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
     # ---- meta / index
     index_set = set(cfg.get("index_underlyings", []))
     meta = {
+        "exchange": exchange,
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "latest": {"date": cur["date"], "snap": cur["snap"], "label": SNAP_LABEL.get(cur["snap"], cur["snap"]),
                    "created": cur["created"], "source": cur["source"]},
@@ -489,12 +686,14 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path = API, store: Path = S
              for sym, r in cur["rows"].items() if sym in latest["underlyings"]],
             key=lambda x: (not x["index"], x["sym"])),
         # underlyings with no NSE contract-file entry are BSE-only (SENSEX, BANKEX, ...)
-        "bse": sorted(sym for sym in latest["underlyings"]
-                      if any(any(k.isdigit() for k in m) for m in lots.values())
-                      and not any(k.isdigit() for k in lots.get(sym, {}))),
+        "bse": [] if mcx else sorted(sym for sym in latest["underlyings"]
+                                     if any(any(k.isdigit() for k in m) for m in lots.values())
+                                     and not any(k.isdigit() for k in lots.get(sym, {}))),
         "config": {k: cfg[k] for k in ("index_underlyings", "exposure_index_pct", "exposure_stock_pct",
                                          "exposure_overrides_pct") if k in cfg},
         "exposureFile": exposure_file,
+        **({"marginFile": margin_file.name if margin_file else None,
+            "includeDelivery": bool(cfg.get("mcx_include_delivery_margin", True))} if mcx else {}),
     }
     write_json(api / "meta.json", meta)
 
@@ -546,4 +745,5 @@ if __name__ == "__main__":
     ap.add_argument("--rebuild", action="store_true", help="re-parse every file")
     a = ap.parse_args()
     raw = Path(a.raw).resolve() if a.raw else configured_raw_dir()
-    build(raw, a.rebuild)
+    build(raw, a.rebuild)                     # NSE first: it rebuilds api/v1 (keeping api/v1/mcx)
+    build(raw, a.rebuild, exchange="mcx")     # then MCX into api/v1/mcx, if there are MCX files

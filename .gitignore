@@ -5,6 +5,9 @@ site/api/
 # parse cache stays local; the per-snapshot summaries (the margin history) are kept in git
 store/*
 !store/summaries/
+!store/mcx/
+store/mcx/*
+!store/mcx/summaries/
 
 # your machine's settings (copy config.local.example.json)
 config.local.json
