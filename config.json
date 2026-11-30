@@ -21,7 +21,7 @@
     "MCXMETLDEX",
     "MCXENRGDEX"
   ],
-  "mcx_lots": {},
+  "mcx_lots": {"MCXBULLDEX": 15, "MCXMETLDEX": 40},
   "mcx_quote_units": {
     "ALUMINI": "1 KGS",
     "ALUMINIUM": "1 KGS",
