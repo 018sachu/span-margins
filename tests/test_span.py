@@ -86,6 +86,106 @@ class MarginTests(unittest.TestCase):
         self.assertGreater(r["premiumPaid"], 0)
 
 
+MCX_FIXTURE = ROOT / "tests" / "fixtures" / "MCXRPF-20261130-0300-01-I.spn"  # GOLD + CRUDEOIL, a few strikes
+
+
+class McxTests(unittest.TestCase):
+    """MCX Clearing's SPAN file: options on futures and calendar spreads over expiry ranges."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.snap = parse_span(MCX_FIXTURE)
+        cls.gold = cls.snap["underlyings"]["GOLD"]
+        cls.cfg = {"index_underlyings": [], "exposure_index_pct": 1.0, "exposure_stock_pct": 1.0,
+                   "exposure_overrides_pct": {}}
+
+    def test_file_names(self):
+        self.assertEqual(snapshot_from_name("MCXRPF-20261130-0300-01-I.spn"), ("20261130", "i1"))
+        self.assertEqual(snapshot_from_name("mcxrpf-20261130-1430-04-i.zip"), ("20261130", "i4"))
+
+    def test_parse(self):
+        self.assertEqual(self.snap["date"], "2026-11-30")
+        self.assertEqual(self.snap["snapshot"], "i1")
+        self.assertEqual(set(self.snap["underlyings"]), {"GOLD", "CRUDEOIL"})
+        futs = {f["pe"] for f in self.gold["futures"]}
+        self.assertTrue(self.gold["options"])
+        for o in self.gold["options"]:
+            self.assertIn(o["upe"], futs)  # every option sits on a listed GOLD future
+            self.assertEqual(len(o["ra"]), 16)
+        sp = self.gold["spreads"][0]
+        self.assertEqual({l["rs"] for l in sp["legs"]}, {"A", "B"})
+        self.assertEqual(sp["legs"][0]["sPe"], sp["legs"][1]["sPe"])
+
+    def test_calendar_spread_over_a_range(self):
+        f = self.gold["futures"]
+        sp = self.gold["spreads"][0]
+        in_range = [x["pe"] for x in f if sp["legs"][0]["sPe"] <= x["pe"] <= sp["legs"][0]["ePe"]]
+        self.assertGreaterEqual(len(in_range), 2)
+        pos = [{"u": "GOLD", "kind": "F", "pe": in_range[0], "qty": 100},
+               {"u": "GOLD", "kind": "F", "pe": in_range[1], "qty": -100}]
+        r = portfolio_margin(self.snap, pos, self.cfg)["byUnderlying"][0]
+        self.assertAlmostEqual(r["spread"], 100 * sp["rate"])
+        one = portfolio_margin(self.snap, pos[:1], self.cfg)["byUnderlying"][0]
+        self.assertEqual(one["spread"], 0)
+        self.assertLess(r["scan"], one["scan"])  # the two legs offset in the scenarios
+        same_side = [dict(pos[0]), dict(pos[1], qty=100)]
+        self.assertEqual(portfolio_margin(self.snap, same_side, self.cfg)["byUnderlying"][0]["spread"], 0)
+
+    def test_short_option_exposure_on_its_future(self):
+        o = next(o for o in self.gold["options"] if o["upe"] != self.gold["futures"][0]["pe"])
+        fut = next(f for f in self.gold["futures"] if f["pe"] == o["upe"])
+        pos = [{"u": "GOLD", "kind": o["o"], "pe": o["pe"], "k": o["k"], "qty": -100}]
+        r = portfolio_margin(self.snap, pos, self.cfg)["byUnderlying"][0]
+        self.assertAlmostEqual(r["exposure"], 100 * fut["p"] * 0.01)
+
+    def test_build_and_browser_engine(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            raw = tmp / "raw"
+            raw.mkdir()
+            shutil.copy(MCX_FIXTURE, raw / MCX_FIXTURE.name)
+            shutil.copy(FIXTURE, raw / FIXTURE.name)
+            api = tmp / "api"
+            build(raw, api=api, store=tmp / "store")
+            build(raw, api=api / "mcx", store=tmp / "store" / "mcx", exchange="mcx")
+            meta = json.loads((api / "mcx" / "meta.json").read_text())
+            self.assertEqual(meta["exchange"], "mcx")
+            self.assertEqual({u["sym"] for u in meta["underlyings"]}, {"GOLD", "CRUDEOIL"})
+            self.assertEqual(meta["config"]["exposure_stock_pct"], 1.0)
+            self.assertEqual(json.loads((api / "mcx" / "lots.json").read_text())["GOLD"][self.gold["futures"][0]["pe"]], 100)
+            self.assertTrue((api / "meta.json").exists())  # NSE output untouched by the MCX build
+            self.assertEqual({u["sym"] for u in json.loads((api / "meta.json").read_text())["underlyings"]},
+                             {"NIFTY", "RELIANCE"})
+            build(raw, api=api, store=tmp / "store")  # rebuilding NSE keeps api/mcx
+            self.assertTrue((api / "mcx" / "meta.json").exists())
+            if not shutil.which("node"):
+                self.skipTest("Node.js not installed: skipping browser-engine check")
+            f = self.gold["futures"]
+            o = next(o for o in self.gold["options"] if o["upe"] != f[0]["pe"])
+            cases = [
+                [{"u": "GOLD", "kind": "F", "pe": f[0]["pe"], "qty": 100},
+                 {"u": "GOLD", "kind": "F", "pe": f[1]["pe"], "qty": -100}],
+                [{"u": "GOLD", "kind": o["o"], "pe": o["pe"], "k": o["k"], "qty": -100},
+                 {"u": "GOLD", "kind": "F", "pe": o["upe"], "qty": 100},
+                 {"u": "CRUDEOIL", "kind": "F", "pe": self.snap["underlyings"]["CRUDEOIL"]["futures"][0]["pe"], "qty": -100}],
+            ]
+            js = f"""
+              import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+              import fs from "fs";
+              const u = {{}};
+              for (const s of ["GOLD", "CRUDEOIL"])
+                u[s] = expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(api / "mcx" / "contracts"))} + "/" + s + ".json")));
+              console.log(JSON.stringify({json.dumps(cases)}.map((c) => portfolioMargin(u, c, {json.dumps(meta["config"])}))));
+            """
+            out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
+            for case, j in zip(cases, json.loads(out.stdout)):
+                p = portfolio_margin(self.snap, case, meta["config"])
+                for key in ("span", "exposure", "premiumPaid", "total"):
+                    self.assertAlmostEqual(p[key], j[key], places=2, msg=f"{key} for {case}")
+        finally:
+            shutil.rmtree(tmp)
+
+
 class HistoryWindowTests(unittest.TestCase):
     def test_prune_keeps_every_file_of_the_window(self):
         tmp = Path(tempfile.mkdtemp())

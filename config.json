@@ -1,8 +1,46 @@
 {
   "raw_dir": "raw",
-  "index_underlyings": ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX", "BANKEX", "SENSEX50"],
+  "index_underlyings": [
+    "NIFTY",
+    "BANKNIFTY",
+    "FINNIFTY",
+    "MIDCPNIFTY",
+    "NIFTYNXT50",
+    "SENSEX",
+    "BANKEX",
+    "SENSEX50"
+  ],
   "exposure_index_pct": 2.0,
   "exposure_stock_pct": 3.5,
   "exposure_overrides_pct": {},
-  "history_days": 25
+  "history_days": 25,
+  "mcx_elm_pct": 1.0,
+  "mcx_elm_overrides_pct": {},
+  "mcx_index_underlyings": [
+    "MCXBULLDEX",
+    "MCXMETLDEX",
+    "MCXENRGDEX"
+  ],
+  "mcx_lots": {
+    "GOLD": 100,
+    "GOLDM": 10,
+    "GOLDTEN": 1,
+    "GOLDGUINEA": 1,
+    "GOLDPETAL": 1,
+    "SILVER": 30,
+    "SILVERM": 5,
+    "SILVERMIC": 1,
+    "SILVER100": 10,
+    "CRUDEOIL": 100,
+    "CRUDEOILM": 10,
+    "NATURALGAS": 1250,
+    "NATGASMINI": 250,
+    "COPPER": 2500,
+    "ZINC": 5000,
+    "ZINCMINI": 1000,
+    "LEAD": 5000,
+    "LEADMINI": 1000,
+    "ALUMINIUM": 5000,
+    "ALUMINI": 1000
+  }
 }

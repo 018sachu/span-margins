@@ -1,7 +1,8 @@
 """
-Parse an NSE Clearing (NSCCL) SPAN risk-parameter file (.spn XML, format 4.00).
+Parse a SPAN risk-parameter file (.spn XML, format 4.00) from NSE Clearing (NSCCL) or MCX Clearing (MCXCCL).
 
-Works on a plain .spn file or on the .zip NSE publishes (nsccl.YYYYMMDD.i1.zip ...).
+Works on a plain .spn file or on the .zip the clearing house publishes
+(nsccl.YYYYMMDD.i1.zip ..., mcxrpf-YYYYMMDD-HHMM-NN-i.zip).
 Uses streaming parsing, so the 50 MB files never sit in memory as one big tree.
 
 Output (a plain dict, JSON-ready):
@@ -17,9 +18,11 @@ Output (a plain dict, JSON-ready):
       "priceScan": 198.26,       # price scan range (rupees per unit)
       "volScan": 0.10,
       "spreads": [ {"rate": 32.0, "legs": [{"pe": "20261229", "rs": "A", "i": 1.0}, ...]} ],
+                                 # MCX names expiry ranges ("tiers") instead: {"sPe": "20261204", "ePe": "20270205", "rs", "i"}
       "som": 0.0,                # short option minimum per unit
       "futures": [ {"pe": "20261229", "p": 1401.2, "d": 1.0, "ps": 198.26, "ra": [16 floats]} ],
       "options": [ {"pe": "20261229", "o": "C", "k": 1400.0, "p": 31.5, "d": 0.52, "v": 0.24, "ps": 198.26, "ra": [16 floats]} ]
+                                 # options on futures (MCX) also carry "upe": the underlying future's expiry
     }
   }
 }
@@ -36,10 +39,18 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SNAP_RE = re.compile(r"(\d{8})[._-]?(i0?[1-9]|s)\b", re.IGNORECASE)
+# MCX: MCXRPF-20261130-0300-01-I.spn = 1st file of the day (begin of day), made at 03:00
+MCX_RE = re.compile(r"mcxrpf[._-](\d{8})[._-]\d{4}[._-](\d{1,2})[._-]?([a-z]?)", re.IGNORECASE)
 
 
 def snapshot_from_name(name: str) -> tuple[str | None, str | None]:
-    """'nsccl.20261127.i1.zip' -> ('20261127', 'i1'); 'nsccl_20261127_i01.spn' -> ('20261127', 'i1')."""
+    """
+    'nsccl.20261127.i1.zip' -> ('20261127', 'i1'); 'nsccl_20261127_i01.spn' -> ('20261127', 'i1');
+    'MCXRPF-20261130-0300-01-I.spn' -> ('20261130', 'i1') (MCX numbers its files 01, 02, ... through the day).
+    """
+    m = MCX_RE.search(Path(name).name)
+    if m:
+        return m.group(1), "i" + str(int(m.group(2)))
     m = SNAP_RE.search(Path(name).name)
     if not m:
         return None, None
@@ -88,6 +99,7 @@ def parse_span(path: str | Path) -> dict:
     phy: dict[str, dict] = {}       # pfId -> {...}
     fut: dict[str, dict] = {}
     oop: dict[str, dict] = {}
+    oof: dict[str, dict] = {}       # options on futures (MCX)
     cc_defs: list[dict] = []
     created = None
     pit_date = None
@@ -123,6 +135,7 @@ def parse_span(path: str | Path) -> dict:
                     ra, d = _ra(c)
                     sr = c.find("scanRate")
                     rows.append({
+                        "cId": _s(c, "cId"),
                         "pe": _s(c, "pe"),
                         "p": _f(c, "p"),
                         "d": d,
@@ -132,10 +145,14 @@ def parse_span(path: str | Path) -> dict:
                 fut[_s(el, "pfId")] = {"code": _s(el, "pfCode"), "rows": rows}
                 el.clear()
 
-            elif tag == "oopPf":
+            elif tag in ("oopPf", "oofPf"):
                 rows = []
+                und = el.find("undPf")
+                und_pf = _s(und, "pfId") if und is not None else ""
                 for series in el.findall("series"):
                     pe = _s(series, "pe")
+                    uc = series.find("undC")
+                    und_c = (und_pf, _s(uc, "cId")) if uc is not None else None
                     sr = series.find("scanRate")
                     ps = _f(sr, "priceScan") if sr is not None else 0.0
                     for o in series.findall("opt"):
@@ -149,17 +166,29 @@ def parse_span(path: str | Path) -> dict:
                             "v": _f(o, "v"),
                             "ps": ps,
                             "ra": ra,
+                            **({"_und": und_c} if tag == "oofPf" and und_c else {}),
                         })
-                oop[_s(el, "pfId")] = {"code": _s(el, "pfCode"), "rows": rows}
+                (oop if tag == "oopPf" else oof)[_s(el, "pfId")] = {"code": _s(el, "pfCode"), "rows": rows}
                 el.clear()
 
             elif tag == "ccDef":
                 links = [(_s(l, "pfType"), _s(l, "pfId")) for l in el.findall("pfLink")]
+                tiers = {}
+                it = el.find("intraTiers")
+                for tr in (it.findall("tier") if it is not None else []):
+                    if _s(tr, "sPe") and _s(tr, "ePe"):
+                        tiers[_s(tr, "tn")] = (_s(tr, "sPe"), _s(tr, "ePe"))
                 spreads = []
                 for ds in el.findall("dSpread"):
                     rate_el = ds.find("rate")
                     legs = [{"pe": _s(l, "pe"), "rs": _s(l, "rs"), "i": _f(l, "i", 1.0)}
                             for l in ds.findall("pLeg")]
+                    for l in ds.findall("tLeg"):  # MCX: a leg is an expiry range ("tier")
+                        if _s(l, "cc", cc := _s(el, "cc")) != cc or _s(l, "tn") not in tiers:
+                            legs = []  # another commodity's tier, or an unknown one: not supported, skip
+                            break
+                        s_pe, e_pe = tiers[_s(l, "tn")]
+                        legs.append({"sPe": s_pe, "ePe": e_pe, "rs": _s(l, "rs"), "i": _f(l, "i", 1.0)})
                     if legs:
                         spreads.append({"rate": _f(rate_el, "val") if rate_el is not None else 0.0,
                                         "legs": legs})
@@ -172,6 +201,15 @@ def parse_span(path: str | Path) -> dict:
                 cc_defs.append({"cc": _s(el, "cc"), "links": links, "spreads": spreads, "som": som})
                 el.clear()
 
+    # options on futures: record which future each option series is on ("upe")
+    fut_pe = {(pf_id, r["cId"]): r["pe"] for pf_id, f in fut.items() for r in f["rows"]}
+    for f in oof.values():
+        for r in f["rows"]:
+            r["upe"] = fut_pe.get(r.pop("_und", None), r["pe"])
+    for f in fut.values():
+        for r in f["rows"]:
+            r.pop("cId", None)
+
     unders = {}
     for cd in cc_defs:
         u = {"spot": 0.0, "priceScan": 0.0, "volScan": 0.0,
@@ -183,6 +221,8 @@ def parse_span(path: str | Path) -> dict:
                 u["futures"].extend(fut[pf_id]["rows"])
             elif pf_type == "OOP" and pf_id in oop:
                 u["options"].extend(oop[pf_id]["rows"])
+            elif pf_type == "OOF" and pf_id in oof:
+                u["options"].extend(oof[pf_id]["rows"])
         if not u["futures"] and not u["options"]:
             continue
         # NSE ships dummy "...NSETEST" portfolios; skip them

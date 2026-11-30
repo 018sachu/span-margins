@@ -1,6 +1,6 @@
 # SPAN Margins
 
-**A free NSE F&O margin calculator, margin history and margin-change tracker, built from NSE Clearing's official SPAN® risk files.**
+**A free NSE F&O and MCX commodity margin calculator, margin history and margin-change tracker, built from NSE Clearing's and MCX Clearing's official SPAN® risk files.**
 
 **Live: https://span-margins.pages.dev**
 
@@ -21,7 +21,9 @@
 | **History** | Charts of each underlying's SPAN %, futures margin per lot and price over the last 25 trading days, from every SPAN file of each day (begin of day, intraday updates, end of day). |
 | **Data & API** | CSV / JSON downloads and static JSON endpoints, CORS open. |
 
-Covers all 229 underlyings in the SPAN file (NSE and BSE contracts), with exact lot sizes per expiry.
+Covers all 229 underlyings in NSE's SPAN file (NSE and BSE contracts), with exact lot sizes per expiry, and the
+commodities in MCX's SPAN file (31 with futures, including GOLD, SILVER, CRUDEOIL and NATURALGAS). An **NSE | MCX**
+switch at the top of every page picks the exchange.
 
 ![Margin changes](docs/margin-changes.png)
 
@@ -71,6 +73,24 @@ end-of-day (`s`). Each one gives, for every contract, the profit or loss of one 
 
 The same engine is written in Python (`span/margin.py`) and JavaScript (`site/js/margin.js`). The tests
 check that both give the same answer to the paisa.
+
+## MCX
+
+MCX Clearing's SPAN files (`MCXRPF-YYYYMMDD-HHMM-NN-I.zip`, six a day: begin of day `01` and five intraday updates) use
+the same SPAN XML format and go into the same `raw/` folder; `build.py` builds them into `site/api/v1/mcx/`, with
+history in `store/mcx/summaries/`. Differences from NSE that the engine handles:
+
+- **Options on futures.** MCX options sit on a futures contract, so an option's delta counts in its future's month, and
+  ELM on a short option is charged on that future's price.
+- **Calendar spreads over expiry ranges.** MCX names expiry ranges ("tiers"); long and short deltas within a range
+  offset each other at the file's flat rate.
+- **Extreme loss margin (ELM)** instead of exposure margin: `mcx_elm_pct` in `config.json` (default 1%, MCX's minimum),
+  per commodity in `mcx_elm_overrides_pct`.
+- **Lot sizes aren't in the file.** `mcx_lots` in `config.json` gives units of the quoted price per lot (GOLD is quoted
+  per 10 g and a lot is 1 kg, so 100). Commodities not listed there work in units.
+
+Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM), MCX's additional/special margins and
+delivery-period margins. Automatic MCX download is still to come: until then, drop the zips into `raw/` yourself.
 
 ## Project layout
 

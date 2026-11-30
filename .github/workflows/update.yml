@@ -19,7 +19,7 @@ on:
     paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "span/**", "config.json"]
 
 permissions:
-  contents: write # only to commit the history files in store/summaries
+  contents: write # only to commit the history files in store/summaries and store/mcx/summaries
 
 concurrency:
   group: update
@@ -67,6 +67,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add store/summaries
+          [ -d store/mcx/summaries ] && git add store/mcx/summaries
           if git diff --cached --quiet; then echo "no new history"; exit 0; fi
           git commit -m "data: $(date +'%Y-%m-%d %H:%M') IST"
           git pull --rebase
@@ -95,4 +96,7 @@ jobs:
         run: |
           latest=$(ls raw/nsccl.* 2>/dev/null | sed -E 's/.*nsccl\.([0-9]{8}).*/\1/' | sort | tail -1)
           [ -n "$latest" ] && find raw -name 'nsccl.*' ! -name "nsccl.$latest.*" -delete
+          # same for MCX files (MCXRPF-YYYYMMDD-HHMM-NN-I.zip)
+          latest=$(ls raw/ | grep -i '^mcxrpf' | sed -E 's/^[Mm][Cc][Xx][Rr][Pp][Ff][-_.]([0-9]{8}).*/\1/' | sort | tail -1)
+          [ -n "$latest" ] && find raw -iname 'mcxrpf*' ! -iname "mcxrpf?$latest*" -delete
           find raw -type f -mtime +5 ! -name .keep -delete || true
