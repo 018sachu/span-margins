@@ -449,9 +449,9 @@ async function renderPositions() {
     <div class="muted" style="font-size:13px">Total margin required</div>
     <div class="total">${inr(r.total)}</div>
     <div class="kv">
-      <div>SPAN margin</div><div class="v">${inr(r.span)}</div>
+      <div>${MCX ? "Initial margin (SPAN)" : "SPAN margin"}</div><div class="v">${inr(r.span)}</div>
       <div>${MCX ? "Extreme loss margin" : "Exposure margin"}</div><div class="v">${inr(r.exposure)}</div>
-      ${otherLines(r)}
+      ${MCX ? OTHER.map(([key, label]) => `<div>${label}</div><div class="v">${inr(r[key])}</div>`).join("") : otherLines(r)}
       <div>Premium payable (buys)</div><div class="v">${inr(r.premiumPaid)}</div>
       <div class="muted">Premium receivable (sells, cash flow)</div><div class="v muted">${inr(r.premiumReceived)}</div>
     </div>

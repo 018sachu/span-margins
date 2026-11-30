@@ -95,7 +95,7 @@ history in `store/mcx/summaries/`. Differences from NSE that the engine handles:
   per lot. Replace the CSV when MCX changes a lot size; `mcx_lots` in `config.json` overrides single commodities.
 
 Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM). Automatic MCX download is still to
-come: until then, drop the SPAN zips and the daily margin CSV into `raw/` yourself.
+come. For cloud builds, update the supplied SPAN ZIPs and Daily Margin CSVs in `inputs/mcx/`. GitHub copies them into `raw/` before building. For local builds, place the exchange files in `raw/`.
 
 ## Project layout
 

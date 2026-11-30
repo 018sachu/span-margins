@@ -14,7 +14,7 @@ on:
   workflow_dispatch: # "Run workflow" button for a manual run
   push: # also run when the site's code changes, so it goes live with fresh data (not a PC's old copy)
     branches: [main]
-    paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "span/**", "config.json"]
+    paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "inputs/mcx/**", "span/**", "config.json"]
 
 permissions:
   contents: write # only to commit the history files in store/summaries and store/mcx/summaries
@@ -56,6 +56,11 @@ jobs:
       # missing from the 25-day history. Days already saved in store/summaries are skipped without a request.
       - name: Fetch from NSE
         run: python fetch_nse.py --latest --lots --backfill
+
+      - name: Load MCX Clearing files
+        run: |
+          mkdir -p raw
+          cp inputs/mcx/*.zip inputs/mcx/*.csv raw/
 
       - name: Build
         id: build
