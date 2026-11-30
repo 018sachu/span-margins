@@ -87,7 +87,7 @@ class MarginTests(unittest.TestCase):
 
 
 class HistoryWindowTests(unittest.TestCase):
-    def test_prune_keeps_window_and_today_intraday(self):
+    def test_prune_keeps_every_file_of_the_window(self):
         tmp = Path(tempfile.mkdtemp())
         try:
             days = ["2026-11-20", "2026-11-23", "2026-11-25", "2026-11-26", "2026-11-27"]
@@ -96,12 +96,8 @@ class HistoryWindowTests(unittest.TestCase):
                     (tmp / f"{d}_{s}.json").write_text("{}")
             dropped = prune_history(tmp, 3)
             left = sorted(p.stem for p in tmp.glob("*.json"))
-            self.assertEqual(left, [
-                "2026-11-25_i1", "2026-11-25_s",            # earlier days: begin and end of day only
-                "2026-11-26_i1", "2026-11-26_s",
-                "2026-11-27_i1", "2026-11-27_i2", "2026-11-27_i3",  # latest day: every file
-                "2026-11-27_i4", "2026-11-27_i5", "2026-11-27_s",
-            ])
+            self.assertEqual(left, sorted(f"{d}_{s}" for d in days[-3:]  # every file of the last 3 days
+                                          for s in ("i1", "i2", "i3", "i4", "i5", "s")))
             self.assertEqual(dropped, 30 - len(left))
             self.assertEqual(prune_history(tmp, 3), 0)  # idempotent
         finally:

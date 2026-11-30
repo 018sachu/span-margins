@@ -604,7 +604,7 @@ async function historyPage(sym) {
       <div><h1>${esc(sym)} margin history</h1>
       <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + exposure),
       SPAN as a share of price, and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
-      ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Earlier days show begin and end of day; the latest day shows every file.</p></div>
+      ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates and end of day.</p></div>
       <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
         <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
     </div>

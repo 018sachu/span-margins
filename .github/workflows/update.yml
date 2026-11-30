@@ -31,7 +31,7 @@ env:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40 # the first run after a gap backfills up to ~100 intraday files
     steps:
       - uses: actions/checkout@v4
 
@@ -50,11 +50,12 @@ jobs:
           path: |
             raw
             store/manifest.json
+            store/fetch_misses.json
           key: nse-${{ github.run_id }}
           restore-keys: nse-
 
-      # Today's files (all of them), plus begin/end-of-day files for any earlier day missing from
-      # the 25-day history. Days already saved in store/summaries are skipped without a request.
+      # Today's files, plus every SPAN file (begin of day, intraday, end of day) of any earlier day
+      # missing from the 25-day history. Days already saved in store/summaries are skipped without a request.
       - name: Fetch from NSE
         run: python fetch_nse.py --latest --lots --backfill
 
