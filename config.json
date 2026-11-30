@@ -53,5 +53,6 @@
     "ZINC": "1 KGS",
     "ZINCMINI": "1 KGS"
   },
-  "mcx_include_delivery_margin": true
+  "mcx_include_delivery_margin": true,
+  "bse_lot_sizes": {"SENSEX": 20, "BANKEX": 30, "SENSEX50": 60}
 }

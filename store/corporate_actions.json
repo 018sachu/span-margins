@@ -1,0 +1,58 @@
+{
+ "files": [
+  "2026-11-25",
+  "2026-11-26",
+  "2026-11-27",
+  "2026-11-30"
+ ],
+ "actions": [
+  {
+   "sym": "BONLON",
+   "exDate": "2026-11-25",
+   "recordDate": "2026-11-25",
+   "purpose": "RIGHTS 1:1 @ PRM RS 20/-"
+  },
+  {
+   "sym": "VRAJ",
+   "exDate": "2026-11-25",
+   "recordDate": "2026-11-25",
+   "purpose": "INT DIV - RE 0.60 PER SH"
+  },
+  {
+   "sym": "ZEEL",
+   "exDate": "2026-11-25",
+   "recordDate": "2026-11-25",
+   "purpose": "BUY BACK"
+  },
+  {
+   "sym": "FUSIONCX",
+   "exDate": "2026-11-27",
+   "recordDate": "2026-11-27",
+   "purpose": "DIV - RE 0.75 PER SH"
+  },
+  {
+   "sym": "VGL",
+   "exDate": "2026-11-27",
+   "recordDate": "2026-11-27",
+   "purpose": "FV SPLT FRM RS 5 TO RS 2"
+  },
+  {
+   "sym": "INTERARCH",
+   "exDate": "2026-11-30",
+   "recordDate": "2026-11-30",
+   "purpose": "FVSPLT FRM RS 10 TO RS 2"
+  },
+  {
+   "sym": "TECHM",
+   "exDate": "2026-11-30",
+   "recordDate": "2026-11-30",
+   "purpose": "BONUS 1:1"
+  },
+  {
+   "sym": "SPAL",
+   "exDate": "2026-12-10",
+   "recordDate": "2026-12-10",
+   "purpose": "FVSPLT FRM RS 10 TO RS 2"
+  }
+ ]
+}

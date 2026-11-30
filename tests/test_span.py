@@ -5,18 +5,18 @@ Tests on a small slice of a real NSE Clearing SPAN file (tests/fixtures: NIFTY +
 """
 import csv
 import json
+from datetime import datetime, timedelta, timezone
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from build import bod_vs_bod, build, load_mcx_margins, mcx_lot_table, prune_history  # noqa: E402
+from build import bod_vs_bod, build, load_mcx_margins, mcx_lot_table, prune_history, update_corporate_actions  # noqa: E402
 from span.margin import portfolio_margin  # noqa: E402
 from span.parser import parse_span, snapshot_from_name  # noqa: E402
 
@@ -365,6 +365,28 @@ class ImporterTests(unittest.TestCase):
             I.resolveExpiry({ month: 3, year: null, day: null }, e, "20261130"),   // no March expiry
           ]));""")
         self.assertEqual(got, ["20261229", "20261208", "20261229", "20271228", None])
+
+
+class CorporateActionTests(unittest.TestCase):
+    def test_merge_bc_files(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            raw = tmp / "raw"; raw.mkdir()
+            hdr = "SERIES,SYMBOL,SECURITY,RECORD_DT,BC_STRT_DT,BC_END_DT,EX_DT,ND_STRT_DT,ND_END_DT,PURPOSE\n"
+            today = datetime.now(timezone.utc).date()
+            ex = (today + timedelta(days=1)).isoformat()
+            (raw / "bc27112026.csv").write_text(hdr + f"EQ,TECHM,Tech Mahindra Limited,{ex},,,{ex},,,BONUS 1:1\n"
+                                                      f"N1,1003SCL32,Sammaan,{ex},,,{ex},,,INTEREST PAYMENT\n")
+            (raw / "bc30112026.csv").write_text(hdr + f"EQ,TECHM,Tech Mahindra Limited,{ex},,,{ex},,,BONUS  1:1\n"
+                                                      f"EQ,SPAL,S. P. Apparels Limited,{ex},,,{ex},,,FVSPLT FRM RS 10 TO RS 2\n")
+            data = update_corporate_actions(tmp / "ca.json", [raw])
+            self.assertEqual(sorted((a["sym"], a["purpose"]) for a in data["actions"]),
+                             [("SPAL", "FVSPLT FRM RS 10 TO RS 2"), ("TECHM", "BONUS 1:1")])  # EQ only, deduplicated
+            self.assertEqual(data["files"], ["2026-11-27", "2026-11-30"])
+            again = update_corporate_actions(tmp / "ca.json", [])  # kept in the store without the raw files
+            self.assertEqual(len(again["actions"]), 2)
+        finally:
+            shutil.rmtree(tmp)
 
 
 class BuildTests(unittest.TestCase):

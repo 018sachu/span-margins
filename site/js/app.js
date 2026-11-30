@@ -32,6 +32,8 @@ const signed = (x, d = 2, unit = "") => {
   x = Math.round(x * 10 ** d) / 10 ** d || 0; // a change that rounds to 0.00 shows as plain 0.00, not "+0.00" in colour
   return `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : ""}${num(x, d)}${unit}</span>`;
 };
+// corporate action (bonus, split...) between two files: the price and margin per lot jump without a real change in risk
+const caTag = (ca) => (ca ? ` <span class="ca" title="Corporate action (ex-date in this period): ${esc(ca)}">CA · ${esc(ca)}</span>` : "");
 // percentage change of a price: green when it rises
 const priceChg = (cur, prev) => {
   if (cur == null || !prev) return '<span class="muted">–</span>';
@@ -487,8 +489,8 @@ async function changesPage() {
     <div class="stats">
       <div class="stat"><div class="l">Margin up vs ${vs}</div><div class="n up">${ups}</div></div>
       <div class="stat"><div class="l">Margin down vs ${vs}</div><div class="n down">${downs}</div></div>
-      <div class="stat"><div class="l">Biggest rise</div><div class="n">${rise ? esc(rise.sym) : "–"}</div><div class="l">${rise ? signed(rise[key], 2, " pp") : "none"}</div></div>
-      <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall[key], 2, " pp") : "none"}</div></div>
+      <div class="stat"><div class="l">Biggest rise</div><div class="n">${rise ? esc(rise.sym) : "–"}</div><div class="l">${rise ? signed(rise[key], 2, " pp") + caTag(rise.ca) : "none"}</div></div>
+      <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall[key], 2, " pp") + caTag(fall.ca) : "none"}</div></div>
     </div>
     <div class="card">
       <div class="toolbar">
@@ -514,7 +516,7 @@ async function changesPage() {
     const maxPct = Math.max(...ch.rows.map((r) => r.scanPct || 0));
     $("#chT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}<th></th></tr>` +
       rows.map((r) => `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
-        <td><b>${esc(r.sym)}</b></td><td class="num">${num(r.spot)}</td><td class="num">${num(r.scanPct)}%</td>
+        <td><b>${esc(r.sym)}</b>${caTag(r.ca)}</td><td class="num">${num(r.spot)}</td><td class="num">${num(r.scanPct)}%</td>
         <td class="num">${signed(r.dPrevSnap)}</td><td class="num">${signed(r.dIntraday)}</td><td class="num">${signed(r.dPrevDay)}</td>
         <td class="num">${num(r.atmIv, 1)}</td><td class="num">${signed(r.dIvPrevDay, 1)}</td>
         <td style="width:90px"><div class="bar" style="width:${((r.scanPct || 0) / maxPct) * 80}px"></div></td></tr>`).join("") ||
@@ -549,6 +551,16 @@ async function bodPage() {
   const moneyChg = (x) => (x == null ? '<span class="muted">–</span>'
     : `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : x < 0 ? "−" : ""}${inr(Math.abs(x))}</span>`);
   let filter = "all", q = "", sortKey = "totalChgPct", dir = -1;
+  // corporate actions of F&O stocks with an ex-date from the previous BOD onwards (NSE's daily bc file)
+  let caLine = "";
+  if (!MCX) {
+    try {
+      const ca = (await getJSON("corporate_actions.json")).actions.filter((a) => a.exDate > bod.prevDate);
+      if (ca.length) caLine = `<p class="hint" style="margin:8px 0 0"><b>Corporate actions</b> (ex-date; <span class="ca">CA</span>
+        marks rows where the price and margin per lot jump for this reason, not a change in risk):
+        ${ca.map((a) => `${esc(a.sym)} ${iso2date(a.exDate)} · ${esc(a.purpose)}`).join(" &nbsp;|&nbsp; ")}</p>`;
+    } catch { /* list not built yet */ }
+  }
 
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
@@ -558,11 +570,12 @@ async function bodPage() {
         SPAN plus ${MCX ? "ELM, tender, additional, special and delivery margins (futures price × that day's rates from MCX's daily margin file)" : "exposure (futures price × that day's exposure rate)"}.</p></div>
       <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">Download CSV</a>
     </div>
+    ${caLine}
     <div class="stats" style="margin-top:16px">
       <div class="stat"><div class="l">Margin up</div><div class="n up">${ups}</div></div>
       <div class="stat"><div class="l">Margin down</div><div class="n down">${downs}</div></div>
-      <div class="stat"><div class="l">Biggest rise</div><div class="n">${rise ? esc(rise.sym) : "–"}</div><div class="l">${rise ? signed(rise.totalChgPct, 2, "%") : "none"}</div></div>
-      <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall.totalChgPct, 2, "%") : "none"}</div></div>
+      <div class="stat"><div class="l">Biggest rise</div><div class="n">${rise ? esc(rise.sym) : "–"}</div><div class="l">${rise ? signed(rise.totalChgPct, 2, "%") + caTag(rise.ca) : "none"}</div></div>
+      <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall.totalChgPct, 2, "%") + caTag(fall.ca) : "none"}</div></div>
     </div>
     <div class="card">
       <div class="toolbar">
@@ -585,7 +598,7 @@ async function bodPage() {
     rows.sort((a, b) => (sortKey === "sym" ? dir * a.sym.localeCompare(b.sym) : dir * ((a[sortKey] ?? -1e15) - (b[sortKey] ?? -1e15))));
     $("#bodT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>` +
       rows.map((r) => `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
-        <td><b>${esc(r.sym)}</b>${r.lot ? ` <span class="muted" style="font-size:12px">×${r.lot}</span>` : ""}</td>
+        <td><b>${esc(r.sym)}</b>${r.lot ? ` <span class="muted" style="font-size:12px">×${r.lot}</span>` : ""}${caTag(r.ca)}</td>
         <td class="num">${num(r.price)}</td><td class="num">${pchg(r.priceChgPct)}</td>
         <td class="num">${num(r.spanPct)}%</td><td class="num">${signed(r.spanPctChg, 2, " pp")}</td>
         <td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}${r.expPctPrev != null && r.expPct !== r.expPctPrev
@@ -650,7 +663,7 @@ async function historyPage(sym) {
   $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Price</th><th class="num">Chg vs prev file</th><th class="num">SPAN %</th>
       <th class="num">Fut SPAN / ${per}</th><th class="num">${EXPO} %</th><th class="num">${EXPO} / ${per}</th>
       <th class="num">Total margin / ${per}</th><th class="num">ATM IV %</th></tr>` +
-    rows.map((r, i) => [r, rows[i - 1]]).reverse().map(([r, p]) => `<tr><td>${iso2date(r.date)}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${num(r.spot)}</td>
+    rows.map((r, i) => [r, rows[i - 1]]).reverse().map(([r, p]) => `<tr><td>${iso2date(r.date)}${r.ca && (!p || p.date !== r.date) ? caTag(r.ca) : ""}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${num(r.spot)}</td>
       <td class="num">${priceChg(r.spot, p && p.spot)}</td><td class="num">${num(r.scanPct)}%</td>
       <td class="num">${rupees(spanL(r))}</td><td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}</td>
       <td class="num">${rupees(expL(r))}</td><td class="num"><b>${rupees(totL(r))}</b></td>
@@ -676,6 +689,8 @@ async function historyPage(sym) {
     const a = chart.addLineSeries({ color: cssVar("--accent"), lineWidth: 2, title: "SPAN %", priceScaleId: "right",
       priceFormat: { type: "custom", formatter: (v) => v.toFixed(2) + "%" } });
     a.setData(pts.filter((r) => r.scanPct != null).map((r) => ({ time: tm(r), value: r.scanPct })));
+    const caPts = pts.filter((r, i) => r.ca && r.scanPct != null && (mode === "d" || !i || pts[i - 1].date !== r.date));
+    if (caPts.length) a.setMarkers(caPts.map((r) => ({ time: tm(r), position: "aboveBar", color: cssVar("--exp"), shape: "arrowDown", text: "CA: " + r.ca })));
     // rupee series per lot, on the left scale: total (solid), SPAN (dashed), exposure (dotted)
     const money = { type: "custom", formatter: (v) => "₹" + Math.round(v).toLocaleString("en-IN") };
     const series = (color, width, style, title, f) => {

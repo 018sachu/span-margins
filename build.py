@@ -433,7 +433,49 @@ BOD_COLS = [  # (key, CSV header)
     ("totalPrev", "Total margin/lot prev BOD"), ("total", "Total margin/lot BOD"),
     ("totalChg", "Total margin chg (Rs)"), ("totalChgPct", "Total margin chg %"),
     ("ivPrev", "ATM IV % prev BOD"), ("iv", "ATM IV % BOD"), ("ivChg", "ATM IV chg (pp)"),
+    ("ca", "Corporate action"),
 ]
+
+# ---------------------------------------------------------------- corporate actions
+BC_RE = re.compile(r"^bc(\d{2})(\d{2})(\d{4})\.csv$", re.IGNORECASE)
+
+
+def update_corporate_actions(path: Path, folders: list[Path], keep_days: int = 180) -> dict:
+    """
+    Merge NSE's daily corporate-action files (bcDDMMYYYY.csv: SERIES, SYMBOL, ..., EX_DT, PURPOSE) into
+    store/corporate_actions.json, which is kept in git so the GitHub job doesn't need old files.
+    Only equity (EQ) rows, since F&O stocks are equities. Ex-dates older than `keep_days` are dropped.
+    """
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {"files": [], "actions": []}
+    seen = {(a["sym"], a["exDate"], a["purpose"]) for a in data["actions"]}
+    files = set(data["files"])
+    for d in folders:
+        if not d.exists():
+            continue
+        for p in d.iterdir():
+            m = BC_RE.match(p.name)
+            if not m:
+                continue
+            files.add(f"{m.group(3)}-{m.group(2)}-{m.group(1)}")
+            with open(p, newline="", encoding="utf-8-sig", errors="ignore") as fh:
+                for r in csv.DictReader(fh):
+                    sym, ex, purpose = (r.get("SYMBOL") or "").strip().upper(), (r.get("EX_DT") or "").strip(), \
+                        " ".join((r.get("PURPOSE") or "").split())
+                    if (r.get("SERIES") or "").strip() != "EQ" or not sym or not purpose or not re.match(r"\d{4}-\d{2}-\d{2}$", ex):
+                        continue
+                    if (sym, ex, purpose) not in seen:
+                        seen.add((sym, ex, purpose))
+                        data["actions"].append({"sym": sym, "exDate": ex, "recordDate": (r.get("RECORD_DT") or "").strip(),
+                                                "purpose": purpose})
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=keep_days)).date().isoformat()
+    data["actions"] = sorted((a for a in data["actions"] if a["exDate"] >= cutoff), key=lambda a: (a["exDate"], a["sym"]))
+    data["files"] = sorted(f for f in files if f >= cutoff)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    return data
 
 
 def lot_for(lots: dict, sym: str, pe: str | None) -> int | None:
@@ -614,7 +656,29 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             print(f"mcx lot sizes: not in config.json mcx_lots, so in units: {', '.join(missing)}")
     else:
         lots = load_lots([raw_dir, ROOT / "raw", ROOT])
+        # BSE index contracts from config.json (NSE's files don't list them)
+        for sym, lot in cfg.get("bse_lot_sizes", {}).items():
+            u = latest["underlyings"].get(sym)
+            if u:  # month keys only (DEC-26), so the site still recognises these as BSE contracts
+                for pe in {f["pe"] for f in u["futures"]} | {o["pe"] for o in u["options"]}:
+                    lots.setdefault(sym, {}).setdefault(f"{MONTHS[int(pe[4:6]) - 1]}-{pe[2:4]}", int(lot))
     write_json(api / "lots.json", lots)
+
+    # ---- corporate actions (bonus, split...) of F&O stocks, from NSE's daily bcDDMMYYYY.csv (NSE only)
+    corp = ({"files": [], "actions": []} if mcx
+            else update_corporate_actions(store / "corporate_actions.json", [raw_dir, ROOT / "raw", ROOT]))
+    fo_syms = set(latest["underlyings"])
+    ca_by_sym: dict[str, list] = {}
+    for a in corp["actions"]:
+        if a["sym"] in fo_syms:
+            ca_by_sym.setdefault(a["sym"], []).append(a)
+
+    def ca_between(sym, after, upto):
+        """Purposes of corporate actions with an ex-date in (after, upto]: they explain jumps between two files."""
+        if not after or not upto:
+            return None
+        hits = sorted({a["purpose"] for a in ca_by_sym.get(sym, []) if after < a["exDate"] <= upto})
+        return "; ".join(hits) or None
 
     # ---- exposure: NSE's per-stock file, then config.json overrides on top (yours win). MCX: ELM from config.
     file_rates, exposure_file = ({}, None) if mcx else load_exposure([raw_dir, ROOT / "raw", ROOT])
@@ -624,7 +688,11 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     hist: dict[str, list] = {}
     for s in summaries:
         for sym, r in s["rows"].items():
-            hist.setdefault(sym, []).append({"date": s["date"], "snap": s["snap"], **r})
+            row = {"date": s["date"], "snap": s["snap"], **r}
+            ca = "; ".join(sorted({a["purpose"] for a in ca_by_sym.get(sym, []) if a["exDate"] == s["date"]}))
+            if ca:
+                row["ca"] = ca  # ex-date: the price (and margin per lot) can jump for this reason
+            hist.setdefault(sym, []).append(row)
     for sym, rows in hist.items():
         write_json(api / "history" / f"{sym}.json", rows)
 
@@ -658,6 +726,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             "dPrevDay": delta(r, prev_day and prev_day["rows"].get(sym)),
             "dIntraday": delta(r, day_first and day_first["rows"].get(sym)),
             "dIvPrevDay": delta(r, prev_day and prev_day["rows"].get(sym), "atmIv"),
+            "ca": ca_between(sym, prev_day and prev_day["date"], cur["date"]),
         })
     change_rows.sort(key=lambda x: -abs(x["dPrevDay"] or x["dPrevSnap"] or 0))
     ref = lambda s: s and {"date": s["date"], "snap": s["snap"]}
@@ -669,7 +738,16 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     # ---- begin of day vs previous begin of day (page + CSV)
     bod = bod_vs_bod(summaries, lots)
     if bod:
+        for r in bod["rows"]:
+            r["ca"] = ca_between(r["sym"], bod["prevDate"], bod["date"])
         write_json(api / "bod" / "latest.json", bod)
+
+    # ---- corporate actions list: from the start of the history window, including upcoming ex-dates
+    since = summaries[0]["date"]
+    write_json(api / "corporate_actions.json", {
+        "updated": corp["files"][-1] if corp["files"] else None,
+        "actions": sorted(([a for acts in ca_by_sym.values() for a in acts if a["exDate"] >= since]),
+                          key=lambda a: (a["exDate"], a["sym"]))})
 
     # ---- meta / index
     index_set = set(cfg.get("index_underlyings", []))

@@ -7,8 +7,9 @@ Download NSE Clearing SPAN files (and the F&O lot-size list) into raw/.
     python fetch_nse.py --latest           # today, or the last trading day if none are out yet
     python fetch_nse.py --backfill         # every SPAN file of the earlier days in the history window
                                            # (history_days in config.json, default 25); skips days already saved
-    python fetch_nse.py --lots             # also get lot sizes (contract files + fo_mktlots.csv)
-                                           # and exposure rates (ael_DDMMYYYY.csv)
+    python fetch_nse.py --lots             # also get lot sizes (contract files + fo_mktlots.csv),
+                                           # exposure rates (ael_DDMMYYYY.csv) and corporate actions
+                                           # (bcDDMMYYYY.csv from NSE's daily PR zip)
 
 Files that already exist are skipped, so it is safe to run every 30 minutes
 (Windows Task Scheduler or cron), followed by `python build.py`.
@@ -150,6 +151,43 @@ def backfill(days: int, out: Path, before: date) -> None:
     print(f"backfill: {found} earlier trading days available, {got} files downloaded")
 
 
+# NSE's daily "PR" zip (Daily Report, published in the evening). We keep only bcDDMMYYYY.csv from it:
+# corporate actions (bonus, split, dividend...) with their ex-dates, current and upcoming.
+PR_PATH = "/archives/equities/bhavcopy/pr/PR{dmy6}.zip"
+CORP_ACTIONS = ROOT / "store" / "corporate_actions.json"
+
+
+def fetch_corp_actions(out: Path, weekdays: int, today: date | None = None) -> None:
+    """bcDDMMYYYY.csv for the last `weekdays` weekdays, skipping days already downloaded or already
+    merged into store/corporate_actions.json (so normally it's one small request a day, in the evening)."""
+    import zipfile
+    try:
+        done = set(json.loads(CORP_ACTIONS.read_text())["files"])
+    except Exception:
+        done = set()
+    d, n = today or date.today(), 0
+    while n < weekdays:
+        if d.weekday() < 5:
+            n += 1
+            name = f"bc{d.strftime('%d%m%Y')}.csv"
+            if not (out / name).exists() and d.isoformat() not in done:
+                tmp = out / f"PR{d.strftime('%d%m%y')}.zip"
+                st = get_any(PR_PATH.format(dmy6=d.strftime("%d%m%y")), tmp)
+                if st.startswith("ok"):
+                    try:
+                        with zipfile.ZipFile(tmp) as z:
+                            member = next((m for m in z.namelist() if m.lower() == name.lower()), None)
+                            if member:
+                                (out / name).write_bytes(z.read(member))
+                        st = "ok" if member else "no bc file inside"
+                    except zipfile.BadZipFile:
+                        st = "bad zip"
+                    tmp.unlink(missing_ok=True)
+                print(f"{name} (from PR zip): {st}")
+                time.sleep(1)
+        d -= timedelta(days=1)
+
+
 def fetch_exposure_day(d: date, out: Path) -> bool:
     """The exposure file for exactly day d, if NSE has it. True if it's available."""
     dest = out / f"ael_{d.strftime('%d%m%Y')}.csv"
@@ -209,6 +247,12 @@ def main():
         # History keeps `history_days` trading days including the latest one, so fetch one fewer before
         # the latest day that has SPAN files (today once its first file is out; otherwise the last trading day).
         backfill(int(load_config().get("history_days", 25)) - 1, out, latest_span_day(out) or date.today())
+
+    if a.backfill:
+        # corporate actions for the whole history window (later runs skip days already saved)
+        fetch_corp_actions(out, int(load_config().get("history_days", 25) * 1.5))
+    elif a.lots:
+        fetch_corp_actions(out, 5)
 
     if a.lots:
         fetch_exposure(p(a.date) if a.date else date.today(), out)

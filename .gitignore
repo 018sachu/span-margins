@@ -8,6 +8,7 @@ store/*
 !store/mcx/
 store/mcx/*
 !store/mcx/summaries/
+!store/corporate_actions.json
 
 # your machine's settings (copy config.local.example.json)
 config.local.json
