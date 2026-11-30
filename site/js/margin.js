@@ -13,6 +13,9 @@ export const DEFAULT_CONFIG = {
   exposure_overrides_pct: {},
 };
 
+// order of the per-future margin rates in contracts/*.json "extra" (build.py EXTRA_KEYS)
+const EXTRA_KEYS = ["elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "delivery"];
+
 export function expandUnderlying(c) {
   const futures = c.futures.map(([pe, p, d, ra]) => ({ pe, p, d, ra }));
   const options = [];
@@ -20,7 +23,12 @@ export function expandUnderlying(c) {
     const upe = (c.optionUnder || {})[pe]; // options on futures (MCX): the future each expiry is on
     for (const [o, k, p, d, v, ra] of rows) options.push(upe ? { pe, o, k, p, d, v, ra, upe } : { pe, o, k, p, d, v, ra });
   }
-  return { spot: c.spot, priceScan: c.priceScan, som: c.som || 0, spreads: c.spreads, futures, options };
+  let extra = null; // MCX: per-future margin % from the DailyMargin file
+  if (c.extra) {
+    extra = {};
+    for (const [pe, vals] of Object.entries(c.extra)) extra[pe] = Object.fromEntries(EXTRA_KEYS.map((k, i) => [k, vals[i]]));
+  }
+  return { spot: c.spot, priceScan: c.priceScan, som: c.som || 0, spreads: c.spreads, futures, options, ...(extra ? { extra } : {}) };
 }
 
 export function findContract(under, pos) {
@@ -111,6 +119,9 @@ export function underlyingMargin(sym, under, positions, cfg) {
   let longOptValue = 0, premiumPaid = 0, premiumRecv = 0, exposure = 0, shortOpts = 0;
   const rate = exposureRate(sym, cfg);
   const missing = [];
+  const other = { additional: 0, special: 0, tender: 0, delivery: 0 };
+  let notional = 0;
+  const extraRates = (pe) => (under.extra && under.extra[pe]) || null;
 
   for (const pos of positions) {
     const c = findContract(under, pos);
@@ -120,14 +131,35 @@ export function underlyingMargin(sym, under, positions, cfg) {
     const period = c.upe || c.pe; // options on futures count in their future's month
     deltas[period] = (deltas[period] || 0) + q * c.d;
     if (pos.kind === "F") {
-      exposure += Math.abs(q) * c.p * rate;
+      const value = Math.abs(q) * c.p;
+      const x = extraRates(c.pe);
+      notional += value;
+      if (x) {
+        const lng = q > 0;
+        exposure += (value * (lng ? x.elmL : x.elmS)) / 100;
+        other.additional += (value * (lng ? x.addL : x.addS)) / 100;
+        other.special += (value * (lng ? x.splL : x.splS)) / 100;
+        other.tender += (value * x.tender) / 100;
+        other.delivery += (value * x.delivery) / 100;
+      } else {
+        exposure += value * rate;
+      }
     } else if (q > 0) {
       longOptValue += q * c.p;
       premiumPaid += q * c.p;
     } else {
       premiumRecv += -q * c.p;
       shortOpts += -q;
-      exposure += -q * underlyingPrice(under, c) * rate;
+      const value = -q * underlyingPrice(under, c);
+      const x = extraRates(c.upe || c.pe);
+      notional += value;
+      if (x) {
+        exposure += (value * x.elmS) / 100;
+        other.additional += (value * x.addS) / 100;
+        other.special += (value * x.splS) / 100;
+      } else {
+        exposure += value * rate;
+      }
     }
   }
 
@@ -137,10 +169,12 @@ export function underlyingMargin(sym, under, positions, cfg) {
   const span = Math.max(0, Math.max(scan + spread, som) - longOptValue);
   let worst = 0;
   for (let i = 1; i < 16; i++) if (scen[i] > scen[worst]) worst = i;
+  const otherMargins = other.additional + other.special + other.tender + other.delivery;
   return {
     underlying: sym, scan, worstScenario: worst + 1, scenarios: scen, spread, spreadsUsed, som,
-    longOptionValue: longOptValue, span, exposure, exposureRatePct: rate * 100,
-    premiumPaid, premiumReceived: premiumRecv, total: span + exposure + premiumPaid, missing,
+    longOptionValue: longOptValue, span, exposure, exposureRatePct: notional ? (exposure / notional) * 100 : rate * 100,
+    ...other, otherMargins,
+    premiumPaid, premiumReceived: premiumRecv, total: span + exposure + otherMargins + premiumPaid, missing,
   };
 }
 
@@ -154,6 +188,8 @@ export function portfolioMargin(unders, positions, cfg) {
   return {
     byUnderlying: rows,
     span: sum("span"), exposure: sum("exposure"), premiumPaid: sum("premiumPaid"),
+    additional: sum("additional"), special: sum("special"), tender: sum("tender"), delivery: sum("delivery"),
+    otherMargins: sum("otherMargins"),
     premiumReceived: sum("premiumReceived"), total: sum("total"),
   };
 }

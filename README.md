@@ -84,13 +84,18 @@ history in `store/mcx/summaries/`. Differences from NSE that the engine handles:
   ELM on a short option is charged on that future's price.
 - **Calendar spreads over expiry ranges.** MCX names expiry ranges ("tiers"); long and short deltas within a range
   offset each other at the file's flat rate.
-- **Extreme loss margin (ELM)** instead of exposure margin: `mcx_elm_pct` in `config.json` (default 1%, MCX's minimum),
-  per commodity in `mcx_elm_overrides_pct`.
-- **Lot sizes aren't in the file.** `mcx_lots` in `config.json` gives units of the quoted price per lot (GOLD is quoted
-  per 10 g and a lot is 1 kg, so 100). Commodities not listed there work in units.
+- **MCX's daily margin file** (`DailyMargin_YYYYMMDDHHMMSS.csv` from mcxccl.com → Risk Management → Daily Margin,
+  put in `raw/`): per futures contract, ELM (long/short), tender, additional (long/short), special (long/short) and
+  delivery margin %. Each is charged on contract value by the position's side and added to the total; short options get
+  their future's ELM, additional and special short rates. Rows are matched to the SPAN file by `FileID`. Without the file,
+  ELM falls back to `mcx_elm_pct` in `config.json` and the others are left out. `mcx_include_delivery_margin: false`
+  leaves delivery margin out.
+- **Lot sizes aren't in the SPAN file.** `data/mcx_lot_sizes.csv` (Dhan's "Commodities Lot Size - Futures" export) gives
+  the physical lot, and `mcx_quote_units` in `config.json` the price quotation unit, so GOLD = 1 KGS ÷ 10 GRMS = 100 units
+  per lot. Replace the CSV when MCX changes a lot size; `mcx_lots` in `config.json` overrides single commodities.
 
-Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM), MCX's additional/special margins and
-delivery-period margins. Automatic MCX download is still to come: until then, drop the zips into `raw/` yourself.
+Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM). Automatic MCX download is still to
+come: until then, drop the SPAN zips and the daily margin CSV into `raw/` yourself.
 
 ## Project layout
 

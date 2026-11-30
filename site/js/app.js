@@ -93,7 +93,7 @@ async function calculatorPage() {
   const unders = S.meta.underlyings;
   app.innerHTML = `
     <h1>${MCX ? "MCX commodity margin calculator" : "F&amp;O margin calculator"}</h1>
-    <p class="lede">SPAN and ${MCX ? "extreme loss margin (ELM)" : "exposure margin"} for any mix of ${XN} futures and options, calculated in your browser from
+    <p class="lede">SPAN and ${MCX ? "extreme loss margin (ELM), plus MCX's tender, additional, special and delivery margins," : "exposure margin"} for any mix of ${XN} futures and options, calculated in your browser from
       ${XN} Clearing's ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file of ${iso2date(S.meta.latest.date)}.
       Hedged positions get the same offset ${XN} gives.</p>
     <div class="grid2">
@@ -428,13 +428,19 @@ async function renderPositions() {
   const r = portfolioMargin(S.contracts, S.positions, cfg);
   const solo = S.positions.reduce((s, p) => s + portfolioMargin(S.contracts, [p], cfg).total, 0);
   const benefit = solo - r.total;
+  // MCX: margins MCX adds on top of SPAN and ELM (from its daily margin file), shown only when non-zero
+  const OTHER = [["tender", "Tender margin"], ["additional", "Additional margin"], ["special", "Special margin"], ["delivery", "Delivery margin"]];
+  const otherLines = (x, cls = "") => OTHER.filter(([k]) => x[k] > 0.005)
+    .map(([k, label]) => `<div class="${cls}">${label}</div><div class="v ${cls}">${inr(x[k])}</div>`).join("");
   const rows = r.byUnderlying.map((u) => `
-    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b></div><div class="v"><b>${inr(u.span + u.exposure + u.premiumPaid)}</b></div>
+    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b></div><div class="v"><b>${inr(u.total)}</b></div>
       <div class="sub">Scan risk (worst of 16 scenarios)</div><div class="v sub">${inr(u.scan)}</div>
       <div class="sub" colspan="2" style="grid-column:span 2;padding-left:24px;font-size:12px">Worst case: ${SCENARIOS[u.worstScenario - 1]}</div>
       ${u.spread ? `<div class="sub">Calendar spread charge</div><div class="v sub">${inr(u.spread)}</div>` : ""}
       ${u.longOptionValue ? `<div class="sub">Less long option value</div><div class="v sub">−${inr(u.longOptionValue)}</div>` : ""}
-      <div class="sub">${EXPO} @ ${num(u.exposureRatePct, 1)}%</div><div class="v sub">${inr(u.exposure)}</div>
+      <div class="sub">${EXPO} @ ${num(u.exposureRatePct, 2)}%</div><div class="v sub">${inr(u.exposure)}</div>
+      ${otherLines(u, "sub")}
+      ${u.premiumPaid ? `<div class="sub">Premium payable</div><div class="v sub">${inr(u.premiumPaid)}</div>` : ""}
     </div>`).join("");
   $("#result").innerHTML = `
     <div class="muted" style="font-size:13px">Total margin required</div>
@@ -442,13 +448,16 @@ async function renderPositions() {
     <div class="kv">
       <div>SPAN margin</div><div class="v">${inr(r.span)}</div>
       <div>${MCX ? "Extreme loss margin" : "Exposure margin"}</div><div class="v">${inr(r.exposure)}</div>
+      ${otherLines(r)}
       <div>Premium payable (buys)</div><div class="v">${inr(r.premiumPaid)}</div>
       <div class="muted">Premium receivable (sells)</div><div class="v muted">${inr(r.premiumReceived)}</div>
     </div>
     ${benefit > 1 ? `<div class="benefit">Hedge benefit: <b>${inr(benefit)}</b> less than placing each leg on its own (${inr(solo)}).</div>` : ""}
     ${rows}
     <p class="hint" style="margin-top:18px">${MCX
-      ? "Estimate from MCX's SPAN file. Not included: MCX's additional or special margins, delivery-period margins, and credits between related commodities (e.g. GOLD vs GOLDM). Brokers may add their own buffers."
+      ? (S.meta.marginFile
+        ? `Estimate from MCX's SPAN file, with ELM, tender, additional, special${S.meta.includeDelivery ? " and delivery" : ""} margins from MCX's daily margin file (<code>${esc(S.meta.marginFile)}</code>). Not included: credits between related commodities (e.g. GOLD vs GOLDM). Brokers may add their own buffers.`
+        : "Estimate from MCX's SPAN file. MCX's daily margin file wasn't loaded, so ELM is a flat rate and tender, additional, special and delivery margins are missing. Brokers may add their own buffers.")
       : "Estimate from NSE's SPAN file. Brokers may add extra margin (expiry-day ELM, peak-margin buffers, their own risk add-ons)."}</p>`;
 }
 
@@ -546,7 +555,7 @@ async function bodPage() {
       <div><h1>Begin of day vs begin of day</h1>
       <p class="lede" style="margin:0">Each underlying in <b>Today BOD</b> <span class="muted">(${d2})</span> compared with
         <b>Prev day BOD</b> <span class="muted">(${d1})</span>: ${XN}'s first SPAN file of each trading day. Margin is for one lot of the near-month future, short:
-        SPAN plus ${MCX ? "ELM" : "exposure"} (futures price × that day's ${MCX ? "ELM" : "exposure"} rate).</p></div>
+        SPAN plus ${MCX ? "ELM, tender, additional, special and delivery margins (futures price × that day's rates from MCX's daily margin file)" : "exposure (futures price × that day's exposure rate)"}.</p></div>
       <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">Download CSV</a>
     </div>
     <div class="stats" style="margin-top:16px">
@@ -612,12 +621,13 @@ async function historyPage(sym) {
   const L = lot || 1, per = lot ? "lot" : "unit";
   const spanL = (r) => (r.futScanShort != null ? r.futScanShort * L : null);
   const expL = (r) => (r.fut != null && r.expPct != null ? (r.fut * r.expPct) / 100 * L : null);
-  const totL = (r) => (spanL(r) != null && expL(r) != null ? spanL(r) + expL(r) : null);
+  const othL = (r) => (r.fut != null && r.othPct ? (r.fut * r.othPct) / 100 * L : 0); // MCX: tender + additional + special + delivery
+  const totL = (r) => (spanL(r) != null && expL(r) != null ? spanL(r) + expL(r) + othL(r) : null);
   const rupees = (x) => (x == null ? "–" : inr(x));
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>${esc(sym)} margin history</h1>
-      <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + ${MCX ? "ELM" : "exposure"}),
+      <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + ${MCX ? "ELM + tender, additional, special and delivery margins" : "exposure"}),
       SPAN as a share of price, and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
       ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates${MCX ? "" : " and end of day"}.</p></div>
       <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
@@ -626,7 +636,7 @@ async function historyPage(sym) {
     <div class="stats" style="margin-top:16px">
       <div class="stat"><div class="l">SPAN % of price</div><div class="n">${num(last.scanPct)}%</div></div>
       <div class="stat"><div class="l">Short future margin / ${per}</div><div class="n">${rupees(totL(last) ?? spanL(last))}</div>
-        <div class="s muted">SPAN ${rupees(spanL(last))} + ${MCX ? "ELM" : "exposure"} ${rupees(expL(last))}${last.expPct != null ? ` (${num(last.expPct, 2)}%)` : ""}</div></div>
+        <div class="s muted">SPAN ${rupees(spanL(last))} + ${MCX ? "ELM" : "exposure"} ${rupees(expL(last))}${last.expPct != null ? ` (${num(last.expPct, 2)}%)` : ""}${othL(last) ? ` + tender/add'l/special/delivery ${rupees(othL(last))} (${num(last.othPct, 2)}%)` : ""}</div></div>
       <div class="stat"><div class="l">ATM IV (${last.ivExpiry ? pe2date(last.ivExpiry) : "–"})</div><div class="n">${num(last.atmIv, 1)}%</div></div>
       <div class="stat"><div class="l">Price</div><div class="n">${num(last.spot)}</div>
         <div class="s">${prevDay ? `${priceChg(last.spot, prevDay.spot)} <span class="muted">vs ${iso2date(prevDay.date)}</span>` : '<span class="muted">no earlier day yet</span>'}</div></div>
