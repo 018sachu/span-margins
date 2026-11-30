@@ -14,9 +14,9 @@ on:
     # and scheduled runs at those minutes are often delayed or dropped.
     - cron: "2,32 2-13 * * 1-5"
   workflow_dispatch: # "Run workflow" button for a manual run
-  push: # also run once whenever this workflow itself changes, to check it straight away
+  push: # also run when the site's code changes, so it goes live with fresh data (not a PC's old copy)
     branches: [main]
-    paths: [".github/workflows/update.yml"]
+    paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "span/**", "config.json"]
 
 permissions:
   contents: write # only to commit the history files in store/summaries

@@ -126,6 +126,83 @@ class BodTests(unittest.TestCase):
         self.assertIsNone(bod_vs_bod(summaries[:2], {}))  # one day only: nothing to compare
 
 
+class ImporterTests(unittest.TestCase):
+    """site/js/importer.js: reading positions from broker CSVs and screenshot text (runs under Node)."""
+
+    def _run(self, js_body):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        js = f"""
+          import * as I from {json.dumps((ROOT / "site/js/importer.js").as_uri())};
+          const syms = ["NIFTY", "BANKNIFTY", "NIFTYNXT50", "RELIANCE", "M&M", "BAJAJ-AUTO", "IDEA", "SENSEX"];
+          const pick = (c) => c && [c.u, c.kind, c.year, c.month, c.day, c.k];
+          {js_body}
+        """
+        out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_contract_formats(self):
+        got = self._run("""console.log(JSON.stringify([
+            "NIFTY26DEC26000CE", "NIFTY26DECFUT", "NIFTY2612326000CE", "M&M26DECFUT", "BAJAJ-AUTO26DEC9000PE",
+            "NIFTY 30 DEC 26000 CE", "NIFTY DEC FUT", "NIFTY 30th w DEC 26000 PE", "BANKNIFTY 30-Dec-2026 52000 CE",
+            "NIFTY 2026-12-29 26000 CALL", "RELIANCE DEC 1400 CE", "IDEA 30 DEC 12.5 PE", "NIFTYNXT50 DEC FUT",
+            "TCS DEC FUT"].map((t) => pick(I.parseContract(t, syms)?.contract))));""")
+        self.assertEqual(got, [
+            ["NIFTY", "C", 2026, 12, None, 26000], ["NIFTY", "F", 2026, 12, None, None],
+            ["NIFTY", "C", 2026, 1, 23, 26000], ["M&M", "F", 2026, 12, None, None],
+            ["BAJAJ-AUTO", "P", 2026, 12, None, 9000], ["NIFTY", "C", None, 12, 30, 26000],
+            ["NIFTY", "F", None, 12, None, None], ["NIFTY", "P", None, 12, 30, 26000],
+            ["BANKNIFTY", "C", 2026, 12, 30, 52000], ["NIFTY", "C", 2026, 12, 29, 26000],
+            ["RELIANCE", "C", None, 12, None, 1400],  # strike 1400 isn't a year
+            ["IDEA", "P", None, 12, 30, 12.5], ["NIFTYNXT50", "F", None, 12, None, None],
+            None,  # unknown underlying
+        ])
+
+    def test_csv_and_screenshot_text(self):
+        got = self._run("""
+          const zerodha = "Product,Instrument,Qty.,Avg.,LTP\\nNRML,NIFTY26DEC26000CE,-75,125.4,130\\nNRML,NIFTY26DECFUT,75,25900,25910\\nNRML,BANKNIFTY26DECFUT,0,1,1\\n";
+          const tpl = "Symbol,Type,Expiry,Strike,Qty\\nNIFTY,FUT,2026-12-29,,65\\nNIFTY,CE,2026-12-29,26000,-65\\n";
+          const sides = "Scrip,Buy/Sell,Quantity\\nNIFTY 29 DEC 2026 25000 PE,SELL,130\\n";
+          const ocr = ["NRML NIFTY 30th w DEC 26000 CE NFO -75 125.40 130.05", "NIFTY DEC FUT NFO 1,950 25,900.00", "BANKNIFTY DEC 52000 PE", "Qty. -30 Avg. 410.20",
+                       "NRML  BANKNIFTY DEC FUT NFO           30            63,500.00 63,535.30"];
+          const q = (r) => r.candidates.map((c) => [...pick(c), c.qty]);
+          console.log(JSON.stringify([q(I.candidatesFromCSV(zerodha, syms)), q(I.candidatesFromCSV(tpl, syms)),
+            q(I.candidatesFromCSV(sides, syms)), I.candidatesFromText(ocr, syms).map((c) => [...pick(c), c.qty])]));""")
+        self.assertEqual(got[0], [["NIFTY", "C", 2026, 12, None, 26000, -75], ["NIFTY", "F", 2026, 12, None, None, 75]])  # qty 0 skipped
+        self.assertEqual(got[1], [["NIFTY", "F", 2026, 12, 29, None, 65], ["NIFTY", "C", 2026, 12, 29, 26000, -65]])
+        self.assertEqual(got[2], [["NIFTY", "P", 2026, 12, 29, 25000, -130]])  # SELL column makes it short
+        self.assertEqual(got[3], [["NIFTY", "C", None, 12, 30, 26000, -75], ["NIFTY", "F", None, 12, None, None, 1950],
+                                  ["BANKNIFTY", "P", None, 12, None, 52000, -30],  # qty from the "Qty." line below
+                                  ["BANKNIFTY", "F", None, 12, None, None, 30]])   # 30 is the qty, not the year 2030
+
+    def test_zerodha_weekly_marks(self):
+        """Kite prints "3rd" with a raised "rd" and a tiny "w" icon; OCR turns those into stray marks."""
+        got = self._run("""console.log(JSON.stringify([
+            "NRML SENSEX 3rd w DEC 73500 PE BFO -20 4.35 3.15 +24.00 -27.59%",
+            "NRML SENSEX 3\\" w DEC 74000 PE BFO 20 5.75 3.55 -44.00 -38.26%",
+            "NRML SENSEX 3° » DEC 73500 PE BFO -20 4.35",
+            "NRML NIFTY DEC 22500 PE NFO -65 19.55 10.20 +607.75 -47.83%",
+          ].map((l) => { const c = I.candidatesFromText([l], syms)[0]; return [...pick(c), c.qty]; })));""")
+        self.assertEqual(got, [
+            ["SENSEX", "P", None, 12, 3, 73500, -20],  # day 3, not strike 3
+            ["SENSEX", "P", None, 12, 3, 74000, 20],
+            ["SENSEX", "P", None, 12, 3, 73500, -20],
+            ["NIFTY", "P", None, 12, None, 22500, -65],
+        ])
+
+    def test_resolve_expiry(self):
+        got = self._run("""
+          const e = ["20261201", "20261208", "20261229", "20270126", "20271228"];
+          console.log(JSON.stringify([
+            I.resolveExpiry({ month: 12, year: null, day: null }, e, "20261130"),  // monthly: last in Dec 2026
+            I.resolveExpiry({ month: 12, year: 2026, day: 8 }, e, "20261130"),     // exact weekly
+            I.resolveExpiry({ month: 12, year: null, day: 26 }, e, "20261130"),    // "26 DEC" = Dec 2026
+            I.resolveExpiry({ month: 12, year: 2027, day: null }, e, "20261130"),
+            I.resolveExpiry({ month: 3, year: null, day: null }, e, "20261130"),   // no March expiry
+          ]));""")
+        self.assertEqual(got, ["20261229", "20261208", "20261229", "20271228", None])
+
+
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
         tmp = Path(tempfile.mkdtemp())

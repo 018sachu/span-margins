@@ -44,6 +44,12 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 @media (max-width: 700px) { .form { grid-template-columns: 1fr 1fr; } }
 button { font: inherit; cursor: pointer; border-radius: 8px; padding: 8px 14px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.drop { display: block; border: 1.5px dashed var(--line); border-radius: 10px; padding: 16px; text-align: center; cursor: pointer; background: var(--chip); font-size: 14px; }
+.drop:hover, .drop.over { border-color: var(--accent); }
+.drop { position: relative; }
+.drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }  /* the whole box opens the file picker */
+.drop:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.drop b { color: var(--accent); }
 a.btn { display: inline-block; border-radius: 8px; padding: 8px 14px; background: var(--accent); color: #fff; font-weight: 600; white-space: nowrap; }
 a.btn:hover { filter: brightness(1.08); }
 button.ghost { background: transparent; border: none; font-size: 18px; color: var(--dim); }

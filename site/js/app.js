@@ -1,4 +1,5 @@
 import { expandUnderlying, portfolioMargin, SCENARIOS } from "./margin.js";
+import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
 
 const API = "api/v1/";
 const $ = (s, el = document) => el.querySelector(s);
@@ -101,6 +102,18 @@ async function calculatorPage() {
             <div><label>&nbsp;</label><button class="primary" id="fAdd" style="width:100%">Add</button></div>
           </div>
         </div>
+        <div class="card" id="impCard">
+          <h2>Upload positions</h2>
+          <p class="hint" style="margin-top:0">A positions CSV or screenshot from your broker (Zerodha, Upstox, Angel One, Dhan, Groww,
+            Firstock…), or the <a href="positions_template.csv" download>CSV template</a>. It's read in your browser:
+            nothing is uploaded anywhere. You check what was read before it's added.</p>
+          <label class="drop" id="impDrop">
+            <input type="file" id="impFile" accept=".csv,.txt,text/csv,text/plain,image/*">
+            <b>Choose a CSV or screenshot</b><span class="muted"> or drag it here · paste a screenshot with Ctrl+V</span>
+          </label>
+          <div id="impStatus" class="hint"></div>
+          <div id="impReview"></div>
+        </div>
         <div class="card">
           <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions</h2>
             <button id="clearAll" class="ghost" style="font-size:13px">Clear all</button></div>
@@ -166,8 +179,213 @@ async function calculatorPage() {
     renderPositions();
   };
   $("#clearAll").onclick = () => { S.positions = []; savePositions(); renderPositions(); };
+  setupImport();
   await refreshForm(false);
   renderPositions();
+}
+
+// ------------------------------------------------------------------ upload positions (CSV / screenshot)
+function setupImport() {
+  const input = $("#impFile"), drop = $("#impDrop");
+  input.onchange = () => input.files[0] && importFile(input.files[0]).finally(() => (input.value = ""));
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); const f = e.dataTransfer.files[0]; if (f) importFile(f); };
+  document.onpaste = (e) => {
+    if (!$("#impCard")) return; // only on the calculator page
+    const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith("image/"));
+    if (f) { e.preventDefault(); importFile(f); }
+  };
+}
+
+function impStatus(html) { const el = $("#impStatus"); if (el) el.innerHTML = html; }
+
+async function importFile(file) {
+  $("#impReview").innerHTML = "";
+  const syms = S.meta.underlyings.map((u) => u.sym);
+  try {
+    let res;
+    if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) {
+      const lines = await ocrImage(file);
+      res = { candidates: candidatesFromText(lines, syms) };
+      if (!res.candidates.length) {
+        impStatus(`Couldn't find any F&amp;O contracts in the screenshot. A sharper crop of just the positions list
+          usually helps, or use your broker's CSV export.`);
+        return;
+      }
+    } else {
+      if (file.size > 2e6) { impStatus("That file is too large for a positions list (over 2 MB)."); return; }
+      const text = await file.text();
+      res = candidatesFromCSV(text, syms);
+      if (res.error) { // not a table we know: try it as plain lines of contracts
+        const alt = candidatesFromText(text.split(/\r?\n/), syms);
+        if (!alt.length) { impStatus(esc(res.error)); return; }
+        res = { candidates: alt };
+      }
+    }
+    await showReview(res.candidates, file.name);
+  } catch (e) {
+    impStatus(`Couldn't read that file: ${esc(e.message || e)}`);
+  }
+}
+
+// Tesseract.js is served from this site (vendor/tesseract), loaded only when a screenshot is uploaded.
+function loadScript(src) {
+  return new Promise((ok, fail) => {
+    if ([...document.scripts].some((s) => s.src.endsWith(src))) return ok();
+    const s = document.createElement("script");
+    s.src = src; s.onload = ok; s.onerror = () => fail(new Error("couldn't load the text-recognition engine"));
+    document.head.appendChild(s);
+  });
+}
+
+// Upscale small screenshots, make them grey, and turn dark-mode screenshots into dark-on-light text.
+async function prepImage(file) {
+  const img = await createImageBitmap(file);
+  const scale = img.width < 1400 ? Math.min(3, 2000 / img.width) : 1;
+  const cv = document.createElement("canvas");
+  cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale);
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  g.imageSmoothingQuality = "high";
+  g.drawImage(img, 0, 0, cv.width, cv.height);
+  const d = g.getImageData(0, 0, cv.width, cv.height), px = d.data;
+  let sum = 0;
+  for (let i = 0; i < px.length; i += 4) sum += (px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114);
+  const dark = sum / (px.length / 4) < 120;
+  const grey = new Uint8ClampedArray(px.length / 4), hist = new Array(256).fill(0);
+  for (let i = 0, j = 0; i < px.length; i += 4, j++) {
+    // max of the channels (not plain luminance) keeps coloured text, like red "-500", strong against the background
+    let y = dark ? Math.max(px[i], px[i + 1], px[i + 2]) : Math.min(px[i], px[i + 1], px[i + 2]);
+    if (dark) y = 255 - y;
+    grey[j] = y; hist[y]++;
+  }
+  // Otsu's threshold: pure black text on white makes thin marks like minus signs much easier to read
+  const n = grey.length;
+  let sumAll = 0; for (let t = 0; t < 256; t++) sumAll += t * hist[t];
+  let wB = 0, sumB = 0, best = 0, thr = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (!wB) continue;
+    const wF = n - wB; if (!wF) break;
+    sumB += t * hist[t];
+    const between = wB * wF * (sumB / wB - (sumAll - sumB) / wF) ** 2;
+    if (between > best) { best = between; thr = t; }
+  }
+  for (let i = 0, j = 0; i < px.length; i += 4, j++) px[i] = px[i + 1] = px[i + 2] = grey[j] > thr ? 255 : 0;
+  g.putImageData(d, 0, 0);
+  return cv;
+}
+
+async function ocrImage(file) {
+  impStatus("Loading the text-recognition engine (about 7 MB, first time only)…");
+  await loadScript("vendor/tesseract/tesseract.min.js");
+  const base = new URL("vendor/tesseract/", location.href).href;
+  const worker = await window.Tesseract.createWorker("eng", 1, {
+    workerPath: base + "worker.min.js", corePath: base + "core", langPath: base + "lang",
+    workerBlobURL: false, // no blob: workers, so the security policy can stay strict
+    logger: (m) => m.status === "recognizing text" && impStatus(`Reading the screenshot… ${Math.round(m.progress * 100)}%`),
+  });
+  try {
+    await worker.setParameters({ tessedit_pageseg_mode: "6", preserve_interword_spaces: "1" });
+    impStatus("Reading the screenshot…");
+    const { data } = await worker.recognize(await prepImage(file));
+    return data.text.split("\n");
+  } finally {
+    await worker.terminate();
+  }
+}
+
+// Match what was read to contracts in today's SPAN file, then let the user check it.
+async function showReview(cands, fileName) {
+  const known = new Set(S.meta.underlyings.map((u) => u.sym));
+  await Promise.all([...new Set(cands.filter((c) => known.has(c.u)).map((c) => c.u))].map(contracts));
+  const today = S.meta.latest.date.replaceAll("-", "");
+  const rows = cands.map((c) => {
+    if (c.error || !known.has(c.u)) return { ...c, ok: false, why: c.error || "Underlying not in the SPAN file" };
+    const ct = S.contracts[c.u];
+    const all = c.kind === "F" ? ct.futures.map((f) => f.pe) : [...new Set(ct.options.map((o) => o.pe))].sort();
+    // the SPAN file has BSE contracts too: brokers' NFO positions are NSE ones, so prefer those
+    const nse = all.filter((pe) => !isBse(c.u, pe));
+    const pe = resolveExpiry(c, nse.length ? nse : all, today);
+    if (!pe) return { ...c, ok: false, why: "Expiry not in today's SPAN file (expired?)" };
+    if (c.kind !== "F" && !ct.options.some((o) => o.pe === pe && o.o === c.kind && o.k === c.k)) {
+      return { ...c, pe, ok: false, why: `Strike ${num(c.k, c.k % 1 ? 2 : 0)} not in the SPAN file` };
+    }
+    return { ...c, pe, lot: lotFor(c.u, pe) || 1, ok: true };
+  });
+  const good = rows.filter((r) => r.ok);
+  for (const r of good) { r.n = r.qty ? Math.abs(r.qty) : 0; r.side = r.qty < 0 ? -1 : 1; r.on = !!r.qty; } // editable state
+  // quantities from brokers are usually in units; if they don't fit whole lots, they're probably lots
+  let inLots = rows.some((r) => r.qtyIsLots) ||
+    (good.some((r) => r.qty) && good.filter((r) => r.qty).every((r) => r.lot > 1 && r.qty % r.lot !== 0 && Math.abs(r.qty) < r.lot));
+  const label = (r) => `${esc(r.u)} ${pe2date(r.pe)} ${r.kind === "F" ? "FUT" : num(r.k, r.k % 1 ? 2 : 0) + (r.kind === "C" ? " CE" : " PE")}`;
+
+  impStatus(`Read <b>${rows.length}</b> row${rows.length === 1 ? "" : "s"} from ${esc(fileName)}: ${good.length} matched.
+    Check the quantities, especially from screenshots, then add them.`);
+  $("#impReview").innerHTML = `
+    <div class="toolbar" style="margin:10px 0 6px;font-size:13px">
+      <span class="muted">Quantities are in</span>
+      <div class="chips"><button id="impUnits">units</button><button id="impLots">lots</button></div>
+    </div>
+    <div class="scroll"><table id="impT"></table></div>
+    <div class="toolbar" style="margin-top:10px">
+      <button class="primary" id="impAdd">Add to positions</button>
+      <button id="impReplace">Replace my positions</button>
+      <button class="ghost" id="impCancel" style="font-size:14px">Cancel</button>
+    </div>`;
+
+  const check = (r) => (!r.n ? '<span class="up">quantity not found: enter it</span>'
+    : !inLots && r.n % r.lot ? '<span class="up">not a whole number of lots</span>' : "ok");
+  const draw = () => {
+    $("#impUnits").className = inLots ? "" : "on";
+    $("#impLots").className = inLots ? "on" : "";
+    $("#impT").innerHTML = `<tr><th></th><th>Contract</th><th>Side</th><th class="num">Qty (${inLots ? "lots" : "units"})</th><th>Check</th></tr>` +
+      rows.map((r, i) => r.ok ? `<tr>
+          <td><input type="checkbox" data-i="${i}" class="impOn" ${r.on ? "checked" : ""}></td>
+          <td>${label(r)} <span class="muted" style="font-size:12px">lot ${r.lot}</span></td>
+          <td><select data-i="${i}" class="impSide"><option value="1" ${r.side > 0 ? "selected" : ""}>Buy</option>
+            <option value="-1" ${r.side < 0 ? "selected" : ""}>Sell</option></select></td>
+          <td class="num"><input type="number" min="1" data-i="${i}" class="impQty" style="width:90px" value="${r.n || ""}"></td>
+          <td class="muted" style="font-size:12px">${check(r)}</td></tr>`
+        : `<tr><td></td><td colspan="3"><span class="muted">${esc(String(r.raw).slice(0, 90))}</span></td>
+          <td style="font-size:12px"><span class="up">${esc(r.why)}</span></td></tr>`).join("");
+  };
+  draw();
+  // typing a quantity ticks the row and refreshes its check
+  $("#impT").oninput = (e) => {
+    if (!e.target.classList.contains("impQty")) return;
+    sync();
+    const r = rows[+e.target.dataset.i], tr = e.target.closest("tr");
+    r.on = r.n > 0;
+    tr.querySelector(".impOn").checked = r.on;
+    tr.lastElementChild.innerHTML = check(r);
+  };
+  const sync = () => $("#impT").querySelectorAll("[data-i]").forEach((el) => {
+    const r = rows[+el.dataset.i];
+    if (el.classList.contains("impQty")) r.n = Number(el.value) || 0;
+    if (el.classList.contains("impSide")) r.side = +el.value;
+    if (el.classList.contains("impOn")) r.on = el.checked;
+  });
+  const toPositions = () => {
+    sync();
+    return rows.filter((r) => r.ok && r.on && r.n > 0).map((r) => {
+      const units = Math.round(inLots ? r.n * r.lot : r.n);
+      return { u: r.u, kind: r.kind, pe: r.pe, k: r.kind === "F" ? null : r.k, qty: r.side * units, lots: units / r.lot, lot: r.lot };
+    });
+  };
+  const commit = (replace) => {
+    const add = toPositions();
+    if (!add.length) { impStatus("Nothing selected to add. Tick the rows and fill in any missing quantities."); return; }
+    S.positions = replace ? add : S.positions.concat(add);
+    savePositions();
+    $("#impReview").innerHTML = "";
+    impStatus(`Added ${add.length} position${add.length === 1 ? "" : "s"}${replace ? ", replacing the previous ones" : ""}.`);
+    renderPositions();
+  };
+  $("#impUnits").onclick = () => { sync(); inLots = false; draw(); };
+  $("#impLots").onclick = () => { sync(); inLots = true; draw(); };
+  $("#impAdd").onclick = () => commit(false);
+  $("#impReplace").onclick = () => commit(true);
+  $("#impCancel").onclick = () => { $("#impReview").innerHTML = ""; impStatus(""); };
 }
 
 async function renderPositions() {
