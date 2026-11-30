@@ -592,7 +592,7 @@ async function bodPage() {
   const cols = [
     ["sym", "Symbol"], ["price", "Price"], ["priceChgPct", "Price chg"],
     ["spanPct", "SPAN %"], ["spanPctChg", "SPAN chg"],
-    ["expPct", `${EXPO} %`], ["totalPrev", "Margin/lot Prev day BOD"], ["total", "Margin/lot Today BOD"],
+    ["expPct", `${EXPO} %`], ["futExpiryPrev", "Prev futures expiry"], ["futExpiry", "Futures expiry"], ["totalPrev", "Margin/lot Prev day BOD"], ["total", "Margin/lot Today BOD"],
     ["totalChg", "Margin chg"], ["totalChgPct", "Margin chg %"], ["iv", "ATM IV %"], ["ivChg", "IV chg"],
   ];
   function draw() {
@@ -605,6 +605,7 @@ async function bodPage() {
         <td class="num">${num(r.spanPct)}%</td><td class="num">${signed(r.spanPctChg, 2, " pp")}</td>
         <td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}${r.expPctPrev != null && r.expPct !== r.expPctPrev
           ? ` <span class="muted" style="font-size:12px">(was ${num(r.expPctPrev)}%)</span>` : ""}</td>
+        <td class="num">${r.futExpiryPrev ? pe2date(r.futExpiryPrev) : "–"}</td><td class="num">${r.futExpiry ? pe2date(r.futExpiry) : "–"}</td>
         <td class="num">${money(r.totalPrev)}</td><td class="num"><b>${money(r.total)}</b></td>
         <td class="num">${moneyChg(r.totalChg)}</td><td class="num">${signed(r.totalChgPct, 2, "%")}</td>
         <td class="num">${num(r.iv, 1)}</td><td class="num">${signed(r.ivChg, 2, " pp")}</td></tr>`).join("") ||
@@ -663,7 +664,7 @@ async function historyPage(sym) {
     </div>
     <div class="stats" style="margin-top:16px">
       <div class="stat"><div class="l">SPAN % of price</div><div class="n">${num(last.scanPct)}%</div></div>
-      <div class="stat"><div class="l">Short future margin / ${per}</div><div class="n">${rupees(totL(last) ?? spanL(last))}</div>
+      <div class="stat"><div class="l">Short future margin / ${per}${last.futExpiry ? ` · ${pe2date(last.futExpiry)} expiry` : ""}</div><div class="n">${rupees(totL(last) ?? spanL(last))}</div>
         <div class="s muted">SPAN ${rupees(spanL(last))} + ${MCX ? "ELM" : "exposure"} ${rupees(expL(last))}${last.expPct != null ? ` (${num(last.expPct, 2)}%)` : ""}${othL(last) ? ` + tender/add'l/special/delivery ${rupees(othL(last))} (${num(last.othPct, 2)}%)` : ""}</div></div>
       <div class="stat"><div class="l">ATM IV (${last.ivExpiry ? pe2date(last.ivExpiry) : "–"})</div><div class="n">${num(last.atmIv, 1)}%</div></div>
       <div class="stat"><div class="l">Price</div><div class="n">${num(last.spot)}</div>
@@ -675,7 +676,7 @@ async function historyPage(sym) {
     <div class="card scroll"><table id="hT"></table></div>`;
 
   $("#hU").onchange = (e) => (location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`);
-  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Lot size</th><th class="num">Snapshot price</th><th class="num">Adjusted chg vs prev file</th><th class="num">SPAN %</th>
+  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th>Futures expiry</th><th class="num">Lot size</th><th class="num">Snapshot price</th><th class="num">Adjusted chg vs prev file</th><th class="num">SPAN %</th>
       <th class="num">Fut SPAN / ${per}</th><th class="num">${EXPO} %</th><th class="num">${EXPO} / ${per}</th>
       <th class="num">Total margin / ${per}</th><th class="num">ATM IV %</th></tr>` +
     rows.map((r, i) => {
@@ -683,7 +684,7 @@ async function historyPage(sym) {
       const rowLot = lot ? (raw.adjFactor ? Math.max(1, Math.round(lot / raw.adjFactor)) : lotFor(sym, raw.futExpiry ?? "") || lot) : null;
       const units = rowLot || 1;
       return `<tr><td>${iso2date(r.date)}${r.ca && (!prev || prev.date !== r.date) ? caTag(r.ca) : ""}</td>
-        <td>${SNAP[r.snap] || r.snap}</td><td class="num">${rowLot ?? "–"}</td><td class="num">${num(raw.spot)}</td>
+        <td>${SNAP[r.snap] || r.snap}</td><td>${r.futExpiry ? pe2date(r.futExpiry) : "–"}</td><td class="num">${rowLot ?? "–"}</td><td class="num">${num(raw.spot)}</td>
         <td class="num">${priceChg(r.spot, prev?.spot)}</td><td class="num">${num(r.scanPct)}%</td>
         <td class="num">${rupees(spanL(raw, units))}</td><td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}</td>
         <td class="num">${rupees(expL(raw, units))}</td><td class="num"><b>${rupees(totL(raw, units))}</b></td>
