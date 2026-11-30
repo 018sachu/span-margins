@@ -25,7 +25,8 @@ const inr = (x, d = 0) => "₹" + Number(x || 0).toLocaleString("en-IN", { maxim
 const num = (x, d = 2) => (x == null ? "–" : Number(x).toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d }));
 const pe2date = (pe) => `${+pe.slice(6, 8)} ${MONTHS[+pe.slice(4, 6) - 1][0]}${MONTHS[+pe.slice(4, 6) - 1].slice(1).toLowerCase()} ${pe.slice(0, 4)}`;
 const iso2date = (d) => pe2date(d.replaceAll("-", ""));
-const SNAP = { i1: "Begin day", i2: "Intraday 1", i3: "Intraday 2", i4: "Intraday 3", i5: "Intraday 4", i6: "Intraday 5", s: "End of day" };
+const SNAP = { ...Object.fromEntries(Array.from({ length: 98 }, (_, i) => [`i${i + 2}`, `Intraday ${i + 1}`])),
+  i1: "Begin day", i10: "End of day", s: "End of day" };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const signed = (x, d = 2, unit = "") => {
   if (x == null) return '<span class="muted">–</span>';
@@ -695,9 +696,10 @@ async function historyPage(sym) {
     if (pchart) { pchart.remove(); pchart = null; }
     if (!window.LightweightCharts) { el.innerHTML = `<div class="empty">Chart library didn't load (offline?).</div>`; return; }
     const pts = mode === "d" ? daily : rows;
-    // Lightweight Charts needs strictly increasing times; for "every file" mode space snapshots by hour.
-    const ORD = { i1: 9, i2: 11, i3: 12, i4: 13, i5: 14, i6: 15, s: 16 };
-    const tm = (r) => (mode === "d" ? r.date : Date.UTC(+r.date.slice(0, 4), +r.date.slice(5, 7) - 1, +r.date.slice(8, 10), ORD[r.snap] || 0) / 1000);
+    // Lightweight Charts needs strictly increasing times; for "every file" mode use synthetic times in snapshot order.
+    const ord = (snap) => snap === "s" ? 960 : MCX ? (Number(snap.slice(1)) || 0) * 12 + 240
+      : ({ i1: 540, i2: 660, i3: 720, i4: 780, i5: 840, i6: 900 })[snap] || 0;
+    const tm = (r) => (mode === "d" ? r.date : Date.UTC(+r.date.slice(0, 4), +r.date.slice(5, 7) - 1, +r.date.slice(8, 10), 0, ord(r.snap)) / 1000);
     chart = LightweightCharts.createChart(el, {
       autoSize: true,
       layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: "IBM Plex Sans" },

@@ -38,9 +38,9 @@ STORE = ROOT / "store"
 SUMMARIES = STORE / "summaries"
 SITE = ROOT / "site"
 API = SITE / "api" / "v1"
-SNAP_ORDER = {"i1": 1, "i2": 2, "i3": 3, "i4": 4, "i5": 5, "i6": 6, "s": 9}
-SNAP_LABEL = {"i1": "Begin day", "i2": "Intraday 1", "i3": "Intraday 2", "i4": "Intraday 3",
-              "i5": "Intraday 4", "i6": "Intraday 5", "s": "End of day"}
+SNAP_ORDER = {**{f"i{n}": n for n in range(1, 100)}, "s": 100}
+SNAP_LABEL = {**{f"i{n}": f"Intraday {n - 1}" for n in range(2, 100)},
+              "i1": "Begin day", "i10": "End of day", "s": "End of day"}
 EXCHANGES = ("nse", "mcx")
 
 
