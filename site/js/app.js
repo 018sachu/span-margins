@@ -529,8 +529,8 @@ async function bodPage() {
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>Begin of day vs begin of day</h1>
-      <p class="lede" style="margin:0">Each underlying at the start of <b>${d2}</b> compared with the start of <b>${d1}</b>
-        (NSE's first SPAN file of each day). Margin is for one lot of the near-month future, short:
+      <p class="lede" style="margin:0">Each underlying in <b>Today BOD</b> <span class="muted">(${d2})</span> compared with
+        <b>Prev day BOD</b> <span class="muted">(${d1})</span>: NSE's first SPAN file of each trading day. Margin is for one lot of the near-month future, short:
         SPAN plus exposure (futures price × that day's exposure rate).</p></div>
       <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">Download CSV</a>
     </div>
@@ -553,7 +553,7 @@ async function bodPage() {
   const cols = [
     ["sym", "Symbol"], ["price", "Price"], ["priceChgPct", "Price chg"],
     ["spanPct", "SPAN %"], ["spanPctChg", "SPAN chg"],
-    ["expPct", "Exposure %"], ["totalPrev", `Margin/lot ${d1}`], ["total", `Margin/lot ${d2}`],
+    ["expPct", "Exposure %"], ["totalPrev", "Margin/lot Prev day BOD"], ["total", "Margin/lot Today BOD"],
     ["totalChg", "Margin chg"], ["totalChgPct", "Margin chg %"], ["iv", "ATM IV %"], ["ivChg", "IV chg"],
   ];
   function draw() {
