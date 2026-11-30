@@ -1,0 +1,25 @@
+# Temporary: see what MCX's pages return from GitHub's servers (delete after)
+name: probe-mcx
+on:
+  push:
+    branches: [probe-mcx]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch MCX pages
+        run: |
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+          for u in https://www.mcxccl.com/risk-management/daily-span-risk-parameter-file https://www.mcxccl.com/risk-management/daily-margin; do
+            echo "=================== $u"
+            curl -sS -L -A "$UA" -o page.html -w "HTTP %{http_code}, %{size_download} bytes, %{url_effective}\n" "$u" || true
+            echo "--- links with zip/csv/spn/download/docs/api:"
+            grep -oiE '(href|src|url)\s*[=:]\s*["'"'"'][^"'"'"']*(zip|csv|spn|download|docs/|/api/|backpage|\.ashx|\.asmx|getdata|span|margin)[^"'"'"']*' page.html | sort -u | head -60
+            echo "--- script tags:"
+            grep -oiE '<script[^>]*src="[^"]*"' page.html | head -30
+            echo "--- inline mentions of ajax/fetch/url:"
+            grep -oiE '(ajax|fetch|\$\.post|\$\.get|url\s*:)[^;]{0,160}' page.html | head -30
+            echo "--- page text around 'Download':"
+            grep -oiE '.{0,200}Download.{0,200}' page.html | head -10
+          done
