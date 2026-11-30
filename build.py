@@ -65,6 +65,9 @@ _UNIT_BASE = {"GRMS": ("g", 1), "GRM": ("g", 1), "G": ("g", 1), "KGS": ("g", 100
               "MT": ("g", 1_000_000), "BBL": ("bbl", 1), "MMBTU": ("mmbtu", 1), "BALES": ("bale", 1),
               "BALE": ("bale", 1), "MWH": ("mwh", 1)}
 MCX_LOT_FILE = ROOT / "data" / "mcx_lot_sizes.csv"
+# MCX blocks downloads from cloud servers, so its files arrive here instead: uploaded from a phone
+# (GitHub website) or pushed by scripts/push_mcx.bat from a PC. The build reads them alongside raw/.
+INCOMING_MCX = ROOT / "incoming" / "mcx"
 
 
 def _qty(text: str) -> tuple[str, float] | None:
@@ -505,7 +508,7 @@ def write_json(path: Path, obj) -> None:
 
 
 def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: Path | None = None,
-          exchange: str = "nse") -> None:
+          exchange: str = "nse", extra_dirs: list[Path] | None = None) -> None:
     t0 = time.time()
     mcx = exchange == "mcx"
     api = api or (API / "mcx" if mcx else API)
@@ -518,9 +521,10 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     manifest_p = store / "manifest.json"
     manifest = {} if rebuild or not manifest_p.exists() else json.loads(manifest_p.read_text())
 
-    files = sorted([p for p in raw_dir.iterdir()
+    src_dirs = [raw_dir] + [d for d in (extra_dirs or []) if d.exists() and d.resolve() != raw_dir.resolve()]
+    files = sorted([p for d in src_dirs for p in d.iterdir()
                     if p.suffix.lower() in (".spn", ".zip") and snapshot_from_name(p.name)[1]
-                    and exchange_of(p.name) == exchange])
+                    and exchange_of(p.name) == exchange], key=lambda p: p.name.lower())
     by_snap = {}
     for p in sorted(files, key=lambda p: p.suffix.lower() != ".spn"):
         by_snap.setdefault(snapshot_from_name(p.name), p)
@@ -562,7 +566,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     filled = add_exposure_to_history(summaries_dir, [] if mcx else [raw_dir, ROOT / "raw", ROOT], cfg)
     if filled:
         print(f"history: added exposure rates to {filled} snapshots")
-    margin_folders = [raw_dir, ROOT / "raw"]
+    margin_folders = src_dirs + [ROOT / "raw"]
     if mcx:
         filled = add_mcx_margins_to_history(summaries_dir, margin_folders, cfg)
         if filled:
@@ -746,4 +750,4 @@ if __name__ == "__main__":
     a = ap.parse_args()
     raw = Path(a.raw).resolve() if a.raw else configured_raw_dir()
     build(raw, a.rebuild)                     # NSE first: it rebuilds api/v1 (keeping api/v1/mcx)
-    build(raw, a.rebuild, exchange="mcx")     # then MCX into api/v1/mcx, if there are MCX files
+    build(raw, a.rebuild, exchange="mcx", extra_dirs=[INCOMING_MCX])  # then MCX into api/v1/mcx (raw/ + incoming/mcx/)

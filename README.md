@@ -94,8 +94,21 @@ history in `store/mcx/summaries/`. Differences from NSE that the engine handles:
   the physical lot, and `mcx_quote_units` in `config.json` the price quotation unit, so GOLD = 1 KGS ÷ 10 GRMS = 100 units
   per lot. Replace the CSV when MCX changes a lot size; `mcx_lots` in `config.json` overrides single commodities.
 
-Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM). Automatic MCX download is still to
-come: until then, drop the SPAN zips and the daily margin CSV into `raw/` yourself.
+Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM).
+
+### Getting MCX's files in
+
+MCX blocks downloads from cloud servers (GitHub Actions gets HTTP 403), so the GitHub job can't fetch them the way it
+fetches NSE's. They come in through **`incoming/mcx/`** instead, and every push there rebuilds and republishes the site:
+
+- **From a phone:** upload the newest SPAN zip and `DailyMargin_*.csv` to `incoming/mcx/` on github.com
+  (Add file → Upload files). See [incoming/mcx/README.md](incoming/mcx/README.md).
+- **From a PC, automatically:** `scripts\push_mcx.bat` runs `fetch_mcx.py` (reads MCX's two pages on your connection and
+  downloads today's new files into `incoming/mcx/`), then commits and pushes them. `scripts\schedule_mcx.bat` runs it
+  every 30 minutes, 08:00–23:30 on weekdays. Needs Python, Git and a clone you can push from; the PC has to be on.
+
+After each build, files from earlier days are removed from `incoming/mcx/` (their history stays in `store/mcx/summaries/`).
+Locally, MCX files can also simply go in `raw/`.
 
 ## Project layout
 

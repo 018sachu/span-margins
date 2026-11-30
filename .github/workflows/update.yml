@@ -16,10 +16,12 @@ on:
   workflow_dispatch: # "Run workflow" button for a manual run
   push: # also run when the site's code changes, so it goes live with fresh data (not a PC's old copy)
     branches: [main]
-    paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "span/**", "config.json"]
+    # incoming/**: MCX files uploaded from a phone or pushed by scripts/push_mcx.bat (MCX blocks cloud downloads)
+    paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "span/**", "config.json",
+            "data/**", "incoming/**"]
 
 permissions:
-  contents: write # only to commit the history files in store/summaries and store/mcx/summaries
+  contents: write # only to commit the history (store/summaries, store/mcx/summaries) and tidy incoming/mcx
 
 concurrency:
   group: update
@@ -66,6 +68,14 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # MCX files in incoming/mcx: keep only the latest day's (earlier days live on in store/mcx/summaries)
+          if [ -d incoming/mcx ]; then
+            latest=$(ls incoming/mcx | grep -oE '[0-9]{8}' | sort | tail -1)
+            for f in incoming/mcx/*; do
+              b=$(basename "$f"); d=$(echo "$b" | grep -oE '[0-9]{8}' | head -1)
+              if [ -n "$d" ] && [ "$d" != "$latest" ]; then git rm -q "$f"; fi
+            done
+          fi
           git add store/summaries
           [ -d store/mcx/summaries ] && git add store/mcx/summaries
           if git diff --cached --quiet; then echo "no new history"; exit 0; fi

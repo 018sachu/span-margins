@@ -184,7 +184,9 @@ class McxTests(unittest.TestCase):
         try:
             raw = tmp / "raw"
             raw.mkdir()
-            shutil.copy(MCX_FIXTURE, raw / MCX_FIXTURE.name)
+            incoming = tmp / "incoming"  # MCX files arrive in incoming/mcx (uploaded), NSE's in raw/
+            incoming.mkdir()
+            shutil.copy(MCX_FIXTURE, incoming / MCX_FIXTURE.name)
             shutil.copy(FIXTURE, raw / FIXTURE.name)
             # MCX's margin file, with tender/additional/special/delivery put on GOLD's near month to exercise them
             near = self.gold["futures"][0]["pe"]
@@ -196,11 +198,11 @@ class McxTests(unittest.TestCase):
                     for col, val in (("Tender Margin(%)", "5"), ("Additional Short Margin(%)", "2"),
                                      ("Special Long Margin(%)", "3"), ("Delivery Margin(%)", "4")):
                         r[hdr.index(col)] = val
-            with open(raw / MCX_MARGINS.name, "w", newline="") as fh:
+            with open(incoming / MCX_MARGINS.name, "w", newline="") as fh:
                 csv.writer(fh, quoting=csv.QUOTE_ALL).writerows(rows)
             api = tmp / "api"
             build(raw, api=api, store=tmp / "store")
-            build(raw, api=api / "mcx", store=tmp / "store" / "mcx", exchange="mcx")
+            build(raw, api=api / "mcx", store=tmp / "store" / "mcx", exchange="mcx", extra_dirs=[incoming])
             meta = json.loads((api / "mcx" / "meta.json").read_text())
             self.assertEqual(meta["exchange"], "mcx")
             self.assertEqual({u["sym"] for u in meta["underlyings"]}, {"GOLD", "CRUDEOIL"})
@@ -241,7 +243,7 @@ class McxTests(unittest.TestCase):
             """
             out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
             snap = parse_span(MCX_FIXTURE)  # the Python engine with the same margin rates the build attached
-            mm = load_mcx_margins(raw / MCX_MARGINS.name, 1)
+            mm = load_mcx_margins(incoming / MCX_MARGINS.name, 1)
             for sym, u in snap["underlyings"].items():
                 u["extra"] = {x["pe"]: mm[sym][x["pe"]] for x in u["futures"] if x["pe"] in mm.get(sym, {})}
             results = json.loads(out.stdout)
