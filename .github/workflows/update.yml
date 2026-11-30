@@ -9,8 +9,10 @@ name: update
 
 on:
   schedule:
-    # GitHub cron is UTC: 02:00-13:30 UTC = 07:30-19:00 IST, Mon-Fri. Runs can start a few minutes late.
-    - cron: "*/30 2-13 * * 1-5"
+    # GitHub cron is UTC: 02:02-13:32 UTC = 07:32-19:02 IST, every 30 min, Mon-Fri.
+    # Minutes 2 and 32 rather than 0 and 30: GitHub is busiest at the top and half of the hour,
+    # and scheduled runs at those minutes are often delayed or dropped.
+    - cron: "2,32 2-13 * * 1-5"
   workflow_dispatch: # "Run workflow" button for a manual run
   push: # also run once whenever this workflow itself changes, to check it straight away
     branches: [main]
