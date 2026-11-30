@@ -641,10 +641,13 @@ async function historyPage(sym) {
   const prevDay = daily.length > 1 ? daily.at(-2) : null;
   // margin on one short near-month future, per lot: SPAN + exposure (futures price x that day's exposure rate)
   const L = lot || 1, per = lot ? "lot" : "unit";
-  const spanL = (r) => (r.futScanShort != null ? r.futScanShort * L : null);
-  const expL = (r) => (r.fut != null && r.expPct != null ? (r.fut * r.expPct) / 100 * L : null);
-  const othL = (r) => (r.fut != null && r.othPct ? (r.fut * r.othPct) / 100 * L : 0); // MCX: tender + additional + special + delivery
-  const totL = (r) => (spanL(r) != null && expL(r) != null ? spanL(r) + expL(r) + othL(r) : null);
+  const spanL = (r, units = L) => (r.futScanShort != null ? r.futScanShort * units : null);
+  const expL = (r, units = L) => (r.fut != null && r.expPct != null ? (r.fut * r.expPct) / 100 * units : null);
+  const othL = (r, units = L) => (r.fut != null && r.othPct ? (r.fut * r.othPct) / 100 * units : 0); // MCX: tender + additional + special + delivery
+  const totL = (r, units = L) => {
+    const span = spanL(r, units), exposure = expL(r, units);
+    return span != null && exposure != null ? span + exposure + othL(r, units) : null;
+  };
   const rupees = (x) => (x == null ? "–" : inr(x));
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
@@ -652,7 +655,7 @@ async function historyPage(sym) {
       <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the near-month future (SPAN + ${MCX ? "ELM + tender, additional, special and delivery margins" : "exposure"}),
       SPAN as a share of price, and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
       ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates${MCX ? "" : " and end of day"}.</p>
-      ${adjusted ? '<p class="hint">Prices and per-lot margins are adjusted for bonuses, splits and consolidations to the latest share and lot basis.</p>' : ""}</div>
+      ${adjusted ? '<p class="hint">Charts and price changes are adjusted for bonuses, splits and consolidations. The table shows the original SPAN snapshot price and estimates pre-action lots from the current exchange lot and adjustment factor.</p>' : ""}</div>
       <div style="min-width:220px"><label>Underlying</label><input id="hU" list="uList2" value="${esc(sym)}">
         <datalist id="uList2">${S.meta.underlyings.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
     </div>
@@ -670,14 +673,20 @@ async function historyPage(sym) {
     <div class="card scroll"><table id="hT"></table></div>`;
 
   $("#hU").onchange = (e) => (location.hash = `#/history/${encodeURIComponent(e.target.value.trim().toUpperCase())}`);
-  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Lot size used</th><th class="num">Price</th><th class="num">Chg vs prev file</th><th class="num">SPAN %</th>
+  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th class="num">Lot size</th><th class="num">Snapshot price</th><th class="num">Adjusted chg vs prev file</th><th class="num">SPAN %</th>
       <th class="num">Fut SPAN / ${per}</th><th class="num">${EXPO} %</th><th class="num">${EXPO} / ${per}</th>
       <th class="num">Total margin / ${per}</th><th class="num">ATM IV %</th></tr>` +
-    rows.map((r, i) => [r, rows[i - 1]]).reverse().map(([r, p]) => `<tr><td>${iso2date(r.date)}${r.ca && (!p || p.date !== r.date) ? caTag(r.ca) : ""}</td><td>${SNAP[r.snap] || r.snap}</td><td class="num">${lot ?? "–"}</td><td class="num">${num(r.spot)}</td>
-      <td class="num">${priceChg(r.spot, p && p.spot)}</td><td class="num">${num(r.scanPct)}%</td>
-      <td class="num">${rupees(spanL(r))}</td><td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}</td>
-      <td class="num">${rupees(expL(r))}</td><td class="num"><b>${rupees(totL(r))}</b></td>
-      <td class="num">${num(r.atmIv, 1)}</td></tr>`).join("");
+    rows.map((r, i) => {
+      const raw = history[i], prev = rows[i - 1];
+      const rowLot = lot ? (raw.adjFactor ? Math.max(1, Math.round(lot / raw.adjFactor)) : lotFor(sym, raw.futExpiry ?? "") || lot) : null;
+      const units = rowLot || 1;
+      return `<tr><td>${iso2date(r.date)}${r.ca && (!prev || prev.date !== r.date) ? caTag(r.ca) : ""}</td>
+        <td>${SNAP[r.snap] || r.snap}</td><td class="num">${rowLot ?? "–"}</td><td class="num">${num(raw.spot)}</td>
+        <td class="num">${priceChg(r.spot, prev?.spot)}</td><td class="num">${num(r.scanPct)}%</td>
+        <td class="num">${rupees(spanL(raw, units))}</td><td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}</td>
+        <td class="num">${rupees(expL(raw, units))}</td><td class="num"><b>${rupees(totL(raw, units))}</b></td>
+        <td class="num">${num(r.atmIv, 1)}</td></tr>`;
+    }).reverse().join("");
 
   const draw = (mode) => {
     const el = $("#chart");
