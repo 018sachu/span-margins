@@ -236,6 +236,15 @@ function setupImport() {
   };
 }
 
+// a fade at a scrolling table's right edge while more columns are off-screen
+function edgeFade(box) {
+  if (!box) return;
+  const upd = () => box.classList.toggle("more", box.scrollLeft + box.clientWidth < box.scrollWidth - 2);
+  box.onscroll = upd;
+  addEventListener("resize", upd);
+  upd();
+}
+
 function impStatus(html) { const el = $("#impStatus"); if (el) el.innerHTML = html; }
 
 async function importFile(file) {
@@ -615,31 +624,40 @@ async function bodPage() {
         <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">${MCX ? "Commodities" : "Stocks"}</button></div>
         <span class="muted" style="font-size:12px">pp = percentage points. Margin rising is red. Click a row for its history.</span>
       </div>
-      <div class="scroll"><table id="bodT"></table></div>
+      <div class="scroll" id="bodBox"><table id="bodT" class="compact pin1"></table></div>
     </div>`;
 
   const idx = new Set(S.meta.underlyings.filter((u) => u.index).map((u) => u.sym));
+  // margins first, so the key figures are visible without scrolling; headings wrap onto two lines
   const cols = [
-    ["sym", "Symbol"], ["price", "Price"], ["priceChgPct", "Price chg"],
-    ["spanPct", "SPAN %"], ["spanPctChg", "SPAN chg"],
-    ["expPct", `${EXPO} %`], ["futExpiryPrev", "Prev futures expiry"], ["futExpiry", "Futures expiry"], ["totalPrev", "Margin/lot Prev day BOD"], ["total", "Margin/lot Today BOD"],
-    ["totalChg", "Margin chg"], ["totalChgPct", "Margin chg %"], ["iv", "ATM IV %"], ["ivChg", "IV chg"],
+    ["sym", "Symbol"], ["totalPrev", "Margin/lot<br>Prev day BOD"], ["total", "Margin/lot<br>Today BOD"],
+    ["totalChg", "Margin<br>chg"], ["totalChgPct", "Margin<br>chg %"],
+    ["price", "Price"], ["priceChgPct", "Price<br>chg"], ["spanPct", "SPAN<br>%"], ["spanPctChg", "SPAN<br>chg"],
+    ["expPct", `${EXPO}<br>%`], ["futExpiry", "Futures<br>expiry"], ["iv", "ATM<br>IV %"], ["ivChg", "IV<br>chg"],
   ];
   function draw() {
     let rows = bod.rows.filter((r) => (filter === "all" || (filter === "index") === idx.has(r.sym)) && r.sym.includes(q));
     rows.sort((a, b) => (sortKey === "sym" ? dir * a.sym.localeCompare(b.sym) : dir * ((a[sortKey] ?? -1e15) - (b[sortKey] ?? -1e15))));
     $("#bodT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>` +
-      rows.map((r) => `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
-        <td><b>${esc(r.sym)}</b>${r.lot ? ` <span class="muted" style="font-size:12px">×${r.lot}</span>` : ""}${caTag(r.ca)}${r.adjFactor ? ` <span class="muted" style="font-size:12px" title="Prev day BOD adjusted as NSE adjusts the contracts: prices ÷ ${r.adjFactor}, today's lot. Unadjusted prev BOD price: ${num(r.pricePrevRaw)}">prev BOD ÷${num(r.adjFactor, r.adjFactor % 1 ? 2 : 0)}</span>` : ""}</td>
+      rows.map((r) => {
+        const tags = [r.lot ? `<span class="muted">×${r.lot}</span>` : "", caTag(r.ca).trim(),
+          r.adjFactor ? `<span class="muted" title="Prev day BOD adjusted as NSE adjusts the contracts: prices ÷ ${r.adjFactor}, today's lot. Unadjusted prev BOD price: ${num(r.pricePrevRaw)}">prev BOD ÷${num(r.adjFactor, r.adjFactor % 1 ? 2 : 0)}</span>` : ""].filter(Boolean).join(" ");
+        const expiry = (r.futExpiry ? pe2date(r.futExpiry) : "–")
+          + (r.rolledFrom ? `<br><span class="muted" style="font-size:11px" title="The previous BOD's nearest contract (${pe2date(r.rolledFrom)}) has rolled off, so the same contract as today is compared">rolled from ${pe2date(r.rolledFrom)}</span>` : "")
+          + (r.contractChanged ? `<br><span class="up" style="font-size:11px" title="Different contracts on the two days (prev BOD: ${r.futExpiryPrev ? pe2date(r.futExpiryPrev) : "–"}); the previous day has no data for today's contract, so this change mixes two contracts">different contract</span>` : "");
+        return `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
+        <td><b>${esc(r.sym)}</b>${tags ? `<div class="tags">${tags}</div>` : ""}</td>
+        <td class="num">${money(r.totalPrev)}</td><td class="num"><b>${money(r.total)}</b></td>
+        <td class="num">${moneyChg(r.totalChg)}</td><td class="num">${signed(r.totalChgPct, 2, "%")}</td>
         <td class="num">${num(r.price)}</td><td class="num">${pchg(r.priceChgPct)}</td>
         <td class="num">${num(r.spanPct)}%</td><td class="num">${signed(r.spanPctChg, 2, " pp")}</td>
         <td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}${r.expPctPrev != null && r.expPct !== r.expPctPrev
-          ? ` <span class="muted" style="font-size:12px">(was ${num(r.expPctPrev)}%)</span>` : ""}</td>
-        <td class="num">${r.futExpiryPrev ? pe2date(r.futExpiryPrev) : "–"}${r.rolledFrom ? `<br><span class="muted" style="font-size:11px" title="The previous BOD's nearest contract (${pe2date(r.rolledFrom)}) has rolled off, so the same contract as today is compared">rolled from ${pe2date(r.rolledFrom)}</span>` : ""}${r.contractChanged ? ` <span class="up" style="font-size:11px" title="Different contracts on the two days; the previous day has no data for today's contract, so this change mixes two contracts">different contract</span>` : ""}</td><td class="num">${r.futExpiry ? pe2date(r.futExpiry) : "–"}</td>
-        <td class="num">${money(r.totalPrev)}</td><td class="num"><b>${money(r.total)}</b></td>
-        <td class="num">${moneyChg(r.totalChg)}</td><td class="num">${signed(r.totalChgPct, 2, "%")}</td>
-        <td class="num">${num(r.iv, 1)}</td><td class="num">${signed(r.ivChg, 2, " pp")}</td></tr>`).join("") ||
+          ? `<br><span class="muted" style="font-size:11px">was ${num(r.expPctPrev)}%</span>` : ""}</td>
+        <td class="num">${expiry}</td>
+        <td class="num">${num(r.iv, 1)}</td><td class="num">${signed(r.ivChg, 2, " pp")}</td></tr>`;
+      }).join("") ||
       `<tr><td class="empty" colspan="${cols.length}">Nothing matches.</td></tr>`;
+    edgeFade($("#bodBox"));
     $("#bodT").querySelectorAll("th.sort").forEach((th) => (th.onclick = () => {
       dir = sortKey === th.dataset.k ? -dir : th.dataset.k === "sym" ? 1 : -1;
       sortKey = th.dataset.k; draw();

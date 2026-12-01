@@ -103,3 +103,10 @@ code { font-family: var(--mono); font-size: 13px; background: var(--chip); paddi
       color: var(--exp); background: color-mix(in srgb, var(--exp) 12%, transparent); white-space: nowrap; }
 
 .expiry-filter { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+/* wide data tables: headings wrap, tighter cells, symbol column pinned, fade where more columns are off-screen */
+table.compact th { white-space: normal; vertical-align: bottom; line-height: 1.25; padding: 8px 7px; }
+table.compact td { padding: 8px 7px; vertical-align: top; }
+table.compact .tags { font-size: 11px; margin-top: 2px; white-space: nowrap; }
+table.pin1 th:first-child, table.pin1 td:first-child { position: sticky; left: 0; z-index: 1; background: var(--panel); }
+.scroll.more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+               mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
