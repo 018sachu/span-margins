@@ -33,7 +33,8 @@
   "2026-11-25",
   "2026-11-26",
   "2026-11-27",
-  "2026-11-30"
+  "2026-11-30",
+  "2026-12-01"
  ],
  "actions": [
   {
@@ -1297,10 +1298,28 @@
    "purpose": "BONUS 1:1"
   },
   {
+   "sym": "STEELCITY",
+   "exDate": "2026-12-09",
+   "recordDate": "2026-12-09",
+   "purpose": "INT DIV - RE 1 PER SH"
+  },
+  {
+   "sym": "KAPSTON",
+   "exDate": "2026-12-10",
+   "recordDate": "2026-12-10",
+   "purpose": "FVSPLT FRM RS 5 TO RE 1"
+  },
+  {
    "sym": "SPAL",
    "exDate": "2026-12-10",
    "recordDate": "2026-12-10",
    "purpose": "FVSPLT FRM RS 10 TO RS 2"
+  },
+  {
+   "sym": "PATANJALI",
+   "exDate": "2026-12-11",
+   "recordDate": "2026-12-11",
+   "purpose": "INT DIV - RS 1.25 PER SH"
   }
  ]
 }
