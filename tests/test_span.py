@@ -455,6 +455,38 @@ class BodContractRollTests(unittest.TestCase):
         self.assertIsNone(r["rolledFrom"])
 
 
+class ContractElmTests(unittest.TestCase):
+    """NSE's contract-wise ELM (F_AEL_OPT_CONTRACTS) replaces the flat rate per contract, the same in both engines."""
+
+    def test_short_option_uses_contract_elm_in_both_engines(self):
+        import copy
+        from build import compact_contracts
+        snap = copy.deepcopy(parse_span(FIXTURE))
+        n = snap["underlyings"]["NIFTY"]
+        pe = n["options"][0]["pe"]
+        opt = next(o for o in n["options"] if o["pe"] == pe and o["o"] == "C")
+        legs = [{"u": "NIFTY", "kind": "C", "pe": pe, "k": opt["k"], "qty": -65}]
+        flat = portfolio_margin(snap, legs)["exposure"]
+        opt["elm"] = 5.0  # e.g. expiry-day / far out-of-the-money rate
+        py = portfolio_margin(snap, legs)["exposure"]
+        self.assertAlmostEqual(py, flat * 5.0 / 2.0, places=2)  # NIFTY flat index rate is 2%
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "NIFTY.json").write_text(json.dumps(compact_contracts(n)))
+            js = f"""
+              import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+              import fs from "fs";
+              const u = {{ NIFTY: expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(tmp / "NIFTY.json"))}))) }};
+              console.log(JSON.stringify(portfolioMargin(u, {json.dumps(legs)}, {{}}).exposure));
+            """
+            out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
+        finally:
+            shutil.rmtree(tmp)
+        self.assertAlmostEqual(float(out.stdout), py, places=2)
+
+
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
         tmp = Path(tempfile.mkdtemp())

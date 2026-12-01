@@ -64,6 +64,12 @@ def exposure_rate(sym: str, cfg: dict) -> float:
     return cfg["exposure_stock_pct"] / 100.0
 
 
+def contract_rate(c: dict, rate: float) -> float:
+    """ELM for one contract: NSE's contract-wise rate (F_AEL_OPT_CONTRACTS file, e.g. 1.5x for far
+    out-of-the-money options, extra on expiry day) when the contract carries one, else the flat rate."""
+    return c["elm"] / 100.0 if c.get("elm") is not None else rate
+
+
 def _range_spread(rem: dict[str, float], sp: dict) -> tuple[float, list] | None:
     """
     MCX-style spread: both legs name the same expiry range. Long deltas in the range offset short
@@ -172,7 +178,7 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
                 other["tender"] += value * x["tender"] / 100
                 other["delivery"] += value * x["delivery"] / 100
             else:
-                exposure += value * rate
+                exposure += value * contract_rate(c, rate)
         else:
             if q > 0:
                 long_opt_value += q * c["p"]
@@ -188,7 +194,7 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
                     other["additional"] += value * x["addS"] / 100
                     other["special"] += value * x["splS"] / 100
                 else:
-                    exposure += value * rate
+                    exposure += value * contract_rate(c, rate)
 
     scan = max(0.0, max(scen))
     spread, spreads_used = spread_charge(under, deltas)

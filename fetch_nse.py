@@ -198,6 +198,24 @@ def fetch_exposure_day(d: date, out: Path) -> bool:
     return st.startswith("ok")
 
 
+# Contract-wise ELM ("F&O-Contract wise ELM file" on All Reports): the ELM % of every futures and options contract
+CONTRACT_ELM_PATH = "/content/fo/F_AEL_OPT_CONTRACTS_{dmy}.csv.gz"
+
+
+def fetch_contract_elm(d: date, out: Path) -> None:
+    """Newest contract-wise ELM file: try day d, then step back over weekends/holidays."""
+    for _ in range(7):
+        dest = out / f"F_AEL_OPT_CONTRACTS_{d.strftime('%d%m%Y')}.csv.gz"
+        if dest.exists():
+            return
+        if d.weekday() < 5:
+            st = get_any(CONTRACT_ELM_PATH.format(dmy=d.strftime("%d%m%Y")), dest)
+            print(f"{dest.name}: {st}")
+            if st.startswith("ok"):
+                return
+        d -= timedelta(days=1)
+
+
 def fetch_exposure(d: date, out: Path) -> None:
     """Newest exposure file: try day d, then step back over weekends/holidays."""
     for _ in range(7):
@@ -256,6 +274,7 @@ def main():
 
     if a.lots:
         fetch_exposure(p(a.date) if a.date else date.today(), out)
+        fetch_contract_elm(p(a.date) if a.date else date.today(), out)
         print("fo_mktlots.csv:", get_any(LOTS_PATH, out / "fo_mktlots.csv"))
         # newest contract files: try today, then step back over weekends/holidays
         d = p(a.date) if a.date else date.today()

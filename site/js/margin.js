@@ -2,8 +2,8 @@
 // tests/test_margin.py runs both and checks they agree. See that file for the method.
 //
 // The browser loads contracts in the compact format written by build.py:
-//   futures: [[pe, price, delta, ra16], ...]
-//   options: { pe: [[o, k, price, delta, iv, ra16], ...] }
+//   futures: [[pe, price, delta, ra16, elm?], ...]
+//   options: { pe: [[o, k, price, delta, iv, ra16, elm?], ...] }   elm = contract-wise ELM %
 // expandUnderlying() turns that back into the same shape the Python engine uses.
 
 export const DEFAULT_CONFIG = {
@@ -17,11 +17,16 @@ export const DEFAULT_CONFIG = {
 const EXTRA_KEYS = ["elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "delivery"];
 
 export function expandUnderlying(c) {
-  const futures = c.futures.map(([pe, p, d, ra]) => ({ pe, p, d, ra }));
+  // an optional last element is the contract's ELM % (NSE contract-wise ELM file)
+  const futures = c.futures.map(([pe, p, d, ra, elm]) => (elm != null ? { pe, p, d, ra, elm } : { pe, p, d, ra }));
   const options = [];
   for (const [pe, rows] of Object.entries(c.options)) {
     const upe = (c.optionUnder || {})[pe]; // options on futures (MCX): the future each expiry is on
-    for (const [o, k, p, d, v, ra] of rows) options.push(upe ? { pe, o, k, p, d, v, ra, upe } : { pe, o, k, p, d, v, ra });
+    for (const [o, k, p, d, v, ra, elm] of rows) {
+      const opt = upe ? { pe, o, k, p, d, v, ra, upe } : { pe, o, k, p, d, v, ra };
+      if (elm != null) opt.elm = elm;
+      options.push(opt);
+    }
   }
   let extra = null; // MCX: per-future margin % from the DailyMargin file
   if (c.extra) {
@@ -44,6 +49,9 @@ export function underlyingPrice(under, opt) {
   }
   return under.spot;
 }
+
+// ELM for one contract: NSE's contract-wise rate when the contract carries one (span/margin.py contract_rate)
+export const contractRate = (c, rate) => (c.elm != null ? c.elm / 100 : rate);
 
 export function exposureRate(sym, cfg) {
   if (sym in (cfg.exposure_overrides_pct || {})) return cfg.exposure_overrides_pct[sym] / 100;
@@ -142,7 +150,7 @@ export function underlyingMargin(sym, under, positions, cfg) {
         other.tender += (value * x.tender) / 100;
         other.delivery += (value * x.delivery) / 100;
       } else {
-        exposure += value * rate;
+        exposure += value * contractRate(c, rate);
       }
     } else if (q > 0) {
       longOptValue += q * c.p;
@@ -158,7 +166,7 @@ export function underlyingMargin(sym, under, positions, cfg) {
         other.additional += (value * x.addS) / 100;
         other.special += (value * x.splS) / 100;
       } else {
-        exposure += value * rate;
+        exposure += value * contractRate(c, rate);
       }
     }
   }

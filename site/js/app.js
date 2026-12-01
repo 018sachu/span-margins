@@ -484,7 +484,7 @@ async function renderPositions() {
       ? (S.meta.marginFile
         ? `Estimate from MCX's SPAN file, with ELM, tender, additional, special${S.meta.includeDelivery ? " and delivery" : ""} margins from MCX's daily margin file (<code>${esc(S.meta.marginFile)}</code>). Not included: credits between related commodities (e.g. GOLD vs GOLDM). Brokers may add their own buffers.`
         : "Estimate from MCX's SPAN file. MCX's daily margin file wasn't loaded, so ELM is a flat rate and tender, additional, special and delivery margins are missing. Brokers may add their own buffers.")
-      : "Estimate from NSE's SPAN file. Brokers may add extra margin (expiry-day ELM, peak-margin buffers, their own risk add-ons)."}</p>`;
+      : `Estimate from NSE's SPAN file${S.meta.contractElmFile ? ", with each contract's ELM from NSE's contract-wise ELM file (higher for far out-of-the-money options and on expiry day)" : ""}. Brokers may add extra margin (peak-margin buffers, their own risk add-ons).`}</p>`;
 }
 
 // ------------------------------------------------------------------ changes

@@ -248,7 +248,8 @@ def compact_contracts(u: dict) -> dict:
     opts: dict[str, list] = {}
     under: dict[str, str] = {}  # options on futures (MCX): option expiry -> its future's expiry
     for o in u["options"]:
-        opts.setdefault(o["pe"], []).append([o["o"], o["k"], o["p"], o["d"], o["v"], o["ra"]])
+        opts.setdefault(o["pe"], []).append([o["o"], o["k"], o["p"], o["d"], o["v"], o["ra"]]
+                                            + ([o["elm"]] if o.get("elm") is not None else []))
         if o.get("upe"):
             under[o["pe"]] = o["upe"]
     extra = {pe: [m[k] for k in EXTRA_KEYS] for pe, m in u.get("extra", {}).items()}
@@ -257,7 +258,8 @@ def compact_contracts(u: dict) -> dict:
         **({"extra": extra} if extra else {}),
         "spot": u["spot"], "priceScan": u["priceScan"], "volScan": u["volScan"], "som": u["som"],
         "spreads": u["spreads"],
-        "futures": [[f["pe"], f["p"], f["d"], f["ra"]] for f in u["futures"]],
+        "futures": [[f["pe"], f["p"], f["d"], f["ra"]] + ([f["elm"]] if f.get("elm") is not None else [])
+                    for f in u["futures"]],
         "options": opts,
     }
 
@@ -398,6 +400,50 @@ def add_exposure_to_history(summaries_dir: Path, folders: list[Path], cfg: dict)
         sp.write_text(json.dumps(s, separators=(",", ":")), encoding="utf-8")
         n += 1
     return n
+
+
+CONTRACT_ELM_RE = re.compile(r"^F_AEL_OPT_CONTRACTS_(\d{2})(\d{2})(\d{4})\.csv(\.gz)?$", re.IGNORECASE)
+MON3 = {m: i + 1 for i, m in enumerate(["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"])}
+
+
+def load_contract_elm(folders: list[Path], upto: str) -> tuple[dict, str | None]:
+    """
+    NSE's contract-wise ELM file (F_AEL_OPT_CONTRACTS_DDMMYYYY.csv.gz, no header):
+      instrument, symbol, expiry (29-DEC-2026), strike, CE/PE/XX, 0, ELM %
+    It gives the exact ELM of every futures and options contract, including the higher rates for far
+    out-of-the-money options and on expiry day. Uses the file for `upto` (YYYY-MM-DD) or the newest before it.
+    Returns ({(symbol, YYYYMMDD, "C"|"P"|"F", strike or None): ELM %}, file name).
+    """
+    best = None
+    for d in folders:
+        if not d.exists():
+            continue
+        for p in d.iterdir():
+            m = CONTRACT_ELM_RE.match(p.name)
+            if m:
+                day = f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
+                if day <= upto and (best is None or day > best[0]):
+                    best = (day, p)
+    if best is None:
+        print("contract ELM: no F_AEL_OPT_CONTRACTS_DDMMYYYY.csv.gz found; options use the stock/index rate")
+        return {}, None
+    p = best[1]
+    out = {}
+    opener = gzip.open if p.suffix.lower() == ".gz" else open
+    with opener(p, "rt", newline="", encoding="utf-8", errors="ignore") as fh:
+        for r in csv.reader(fh):
+            if len(r) < 7:
+                continue
+            try:
+                dd, mon, yyyy = r[2].strip().upper().split("-")
+                pe = f"{int(yyyy):04d}{MON3[mon]:02d}{int(dd):02d}"
+                elm = float(r[6])
+            except (ValueError, KeyError):
+                continue
+            kind = {"CE": "C", "PE": "P"}.get(r[4].strip().upper(), "F")
+            k = None if kind == "F" else round(float(r[3]), 2)
+            out[(r[1].strip().upper(), pe, kind, k)] = elm
+    return out, p.name
 
 
 def load_exposure(folders: list[Path]) -> tuple[dict, str | None]:
@@ -729,7 +775,20 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             print("mcx margins: no DailyMargin_YYYYMMDD*.csv for this day; ELM from config.json, no tender/"
                   "additional/special/delivery margins")
 
-    # ---- calculator contracts (latest snapshot only)
+    # ---- calculator contracts (latest snapshot only), with NSE's contract-wise ELM % where available
+    contract_elm_file = None
+    if not mcx:
+        elm_map, contract_elm_file = load_contract_elm([raw_dir, ROOT / "raw", ROOT], cur["date"])
+        hits = 0
+        for sym, u in latest["underlyings"].items():
+            for f in u["futures"]:
+                if (e := elm_map.get((sym, f["pe"], "F", None))) is not None:
+                    f["elm"] = e; hits += 1
+            for o in u["options"]:
+                if (e := elm_map.get((sym, o["pe"], o["o"], round(float(o["k"]), 2)))) is not None:
+                    o["elm"] = e; hits += 1
+        if contract_elm_file:
+            print(f"contract ELM: {hits:,} contracts from {contract_elm_file}")
     for sym, u in latest["underlyings"].items():
         write_json(api / "contracts" / f"{sym}.json", compact_contracts(u))
 
@@ -871,6 +930,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         "config": {k: cfg[k] for k in ("index_underlyings", "exposure_index_pct", "exposure_stock_pct",
                                          "exposure_overrides_pct") if k in cfg},
         "exposureFile": exposure_file,
+        "contractElmFile": contract_elm_file,
         **({"marginFile": margin_file.name if margin_file else None,
             "includeDelivery": bool(cfg.get("mcx_include_delivery_margin", True))} if mcx else {}),
     }
