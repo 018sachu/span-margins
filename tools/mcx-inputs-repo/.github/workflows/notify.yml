@@ -1,0 +1,36 @@
+# When MCX files arrive in mcx/, start the "update" job in 018sachu/span-margins, which reads them,
+# rebuilds the site and publishes https://span-margins.pages.dev.
+#
+# Needs one secret in THIS repo (Settings > Secrets and variables > Actions):
+#   SPAN_MARGINS_DISPATCH  fine-grained token, repository access: only 018sachu/span-margins,
+#                          permission: Actions = Read and write (nothing else). It can only start that job.
+name: notify span-margins
+
+on:
+  push:
+    branches: [main]
+    paths: ["mcx/**"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: notify
+  cancel-in-progress: true # several uploads in a row need only one rebuild
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the span-margins update job
+        env:
+          TOKEN: ${{ secrets.SPAN_MARGINS_DISPATCH }}
+        run: |
+          [ -n "$TOKEN" ] || { echo "::error::Secret SPAN_MARGINS_DISPATCH is not set"; exit 1; }
+          sleep 20  # let a batch of uploads land first
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/018sachu/span-margins/actions/workflows/update.yml/dispatches \
+            -d '{"ref":"main"}'
+          echo "Started. The site updates in a few minutes."

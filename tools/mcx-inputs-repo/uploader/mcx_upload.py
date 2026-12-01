@@ -1,0 +1,272 @@
+"""
+MCX file uploader: copies MCX Clearing files you download in your browser to the private GitHub repo
+018sachu/span-margins-inputs, which updates https://span-margins.pages.dev a few minutes later.
+
+    python mcx_upload.py setup       one time: makes this PC's upload key and prints the public half
+    python mcx_upload.py once        upload any new MCX files now (shows what it did)
+    python mcx_upload.py install     run "once" every 5 minutes in the background (Windows Task Scheduler)
+    python mcx_upload.py uninstall   stop the background task
+    python mcx_upload.py status      show settings, the last uploads and the log
+
+Picked up from your Downloads folder (change "watch" in %USERPROFILE%\\.mcx_uploader\\config.json):
+    mcxrpf-YYYYMMDD-HHMM-NN-i.zip / -e.zip   MCX SPAN risk-parameter files
+    DailyMargin_YYYYMMDDhhmmss.csv           MCX daily margin file
+Only files from the last 10 days, each uploaded once. Files still downloading are left for the next run.
+
+Needs only Python 3.9+ and Git for Windows. The key it makes is a GitHub "deploy key": the repo owner adds it to
+span-margins-inputs with write access, and it works for that one repo only. No GitHub account or password needed.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+REPO_SSH = "git@github.com:018sachu/span-margins-inputs.git"
+# GitHub's published SSH host key (api.github.com/meta), pinned so the uploader only ever talks to GitHub
+GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+TASK_NAME = "MCX upload to span-margins"
+
+HOME = Path(os.environ.get("USERPROFILE") or Path.home()) / ".mcx_uploader"
+KEY = HOME / "deploy_key"
+KNOWN_HOSTS = HOME / "known_hosts"
+CONFIG = HOME / "config.json"
+STATE = HOME / "uploaded.json"
+LOG = HOME / "upload.log"
+CLONE = HOME / "repo"
+
+NAME_RE = re.compile(r"^(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\.zip|dailymargin_(\d{8})\d{6}\.csv)$", re.IGNORECASE)
+MAX_AGE_DAYS = 10
+MAX_BYTES = 80 * 1024 * 1024
+
+
+def log(msg: str) -> None:
+    line = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {msg}"
+    print(line)
+    HOME.mkdir(parents=True, exist_ok=True)
+    with open(LOG, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    if LOG.stat().st_size > 2_000_000:  # keep the log small
+        LOG.write_text("\n".join(LOG.read_text(encoding="utf-8").splitlines()[-2000:]) + "\n", encoding="utf-8")
+
+
+def git_exe() -> str:
+    for c in (shutil.which("git"), r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe"):
+        if c and Path(c).exists():
+            return c
+    sys.exit("Git for Windows isn't installed. Get it from https://git-scm.com/download/win, then run this again.")
+
+
+def ssh_exe() -> str:
+    for c in (r"C:\Program Files\Git\usr\bin\ssh.exe", shutil.which("ssh")):
+        if c and Path(c).exists():
+            return c
+    return "ssh"
+
+
+def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env["GIT_SSH_COMMAND"] = (f'"{ssh_exe()}" -i "{KEY}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes '
+                              f'-o UserKnownHostsFile="{KNOWN_HOSTS}" -o BatchMode=yes')
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    p = subprocess.run([git_exe(), *args], cwd=cwd, env=env, capture_output=True, text=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if check and p.returncode:
+        raise RuntimeError(f"git {' '.join(args)} failed: {(p.stderr or p.stdout).strip()[-400:]}")
+    return p
+
+
+def load_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def config() -> dict:
+    cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH}
+    cfg.update(load_json(CONFIG, {}))
+    return cfg
+
+
+# ------------------------------------------------------------------ commands
+def cmd_setup() -> None:
+    HOME.mkdir(parents=True, exist_ok=True)
+    git_exe()
+    KNOWN_HOSTS.write_text(GITHUB_HOST_KEY + "\n", encoding="utf-8")
+    if not CONFIG.exists():
+        CONFIG.write_text(json.dumps(config(), indent=2), encoding="utf-8")
+    if not KEY.exists():
+        keygen = shutil.which("ssh-keygen") or r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
+        subprocess.run([keygen, "-t", "ed25519", "-N", "", "-C", f"mcx-uploader {os.environ.get('COMPUTERNAME', '')}",
+                        "-f", str(KEY)], check=True, capture_output=True)
+    print("\nSetup done. Send this ONE line (the public key; it's safe to share) to the repo owner:\n")
+    print(KEY.with_suffix(".pub").read_text().strip())
+    print("\nThey add it in GitHub: span-margins-inputs > Settings > Deploy keys > Add deploy key,")
+    print("tick 'Allow write access'. Then run:  python mcx_upload.py once")
+    print(f"\nWatching: {config()['watch']}  (change it in {CONFIG})")
+
+
+def candidates(watch: Path) -> list[Path]:
+    today = dt.date.today()
+    out = []
+    for p in watch.iterdir() if watch.exists() else []:
+        m = NAME_RE.match(p.name)
+        if not m or not p.is_file():
+            continue
+        day = m.group(2) or m.group(3)
+        try:
+            age = (today - dt.datetime.strptime(day, "%Y%m%d").date()).days
+        except ValueError:
+            continue
+        if not -1 <= age <= MAX_AGE_DAYS:
+            continue
+        if time.time() - p.stat().st_mtime < 20 or Path(str(p) + ".crdownload").exists():
+            continue  # still downloading
+        out.append(p)
+    return sorted(out, key=lambda p: p.name.lower())
+
+
+def valid(p: Path) -> str | None:
+    """None if the file looks like a real MCX file, otherwise why not."""
+    size = p.stat().st_size
+    if size == 0 or size > MAX_BYTES:
+        return f"size {size:,} bytes"
+    if p.suffix.lower() == ".zip":
+        try:
+            with zipfile.ZipFile(p) as z:
+                if z.testzip() is not None:
+                    return "damaged zip"
+                if not any(n.lower().endswith((".spn", ".xml")) for n in z.namelist()):
+                    return "zip has no SPAN (.spn/.xml) file inside"
+        except zipfile.BadZipFile:
+            return "not a zip file"
+    else:
+        head = p.read_bytes()[:4096].decode("utf-8", "ignore")
+        if "," not in head or "<" in head[:200]:
+            return "doesn't look like the MCX daily margin CSV"
+    return None
+
+
+def ensure_clone(repo: str) -> None:
+    if (CLONE / ".git").exists():
+        return
+    if not KEY.exists():
+        sys.exit("Run 'python mcx_upload.py setup' first.")
+    # shallow, no file contents downloaded: the uploader only adds files, it never needs the old ones
+    git("clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", repo, str(CLONE))
+    git("sparse-checkout", "init", "--no-cone", cwd=CLONE)
+    git("sparse-checkout", "set", "--no-cone", "/README.md", cwd=CLONE)
+    git("checkout", "-q", "main", cwd=CLONE)
+    git("config", "core.autocrlf", "false", cwd=CLONE)  # upload files byte for byte as MCX published them
+    git("config", "user.name", "MCX uploader", cwd=CLONE)
+    git("config", "user.email", f"mcx-uploader@{os.environ.get('COMPUTERNAME', 'pc').lower()}.invalid", cwd=CLONE)
+
+
+def cmd_once() -> int:
+    cfg = config()
+    state = load_json(STATE, {})
+    todo = []
+    for p in candidates(Path(cfg["watch"])):
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()
+        if state.get(p.name) == digest:
+            continue
+        why = valid(p)
+        if why:
+            if state.get(p.name) != "skipped:" + digest:
+                log(f"skipped {p.name}: {why}")
+                state[p.name] = "skipped:" + digest
+            continue
+        todo.append((p, digest))
+    if not todo:
+        STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        print("Nothing new to upload.")
+        return 0
+
+    ensure_clone(cfg["repo"])
+    git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
+    # start from the latest commit (index = its files, so nothing uploaded elsewhere is lost); the working
+    # folder holds only README.md because of the sparse checkout
+    git("reset", "-q", "origin/main", cwd=CLONE)
+    added = []
+    for p, digest in todo:
+        rel = f"mcx/{p.name}"
+        # already in the repo (uploaded from another PC or the website)?
+        if git("cat-file", "-e", f"origin/main:{rel}", cwd=CLONE, check=False).returncode == 0:
+            state[p.name] = digest
+            log(f"already in the repo: {p.name}")
+            continue
+        (CLONE / "mcx").mkdir(exist_ok=True)
+        shutil.copy2(p, CLONE / rel)
+        git("sparse-checkout", "add", "/" + rel, cwd=CLONE, check=False)
+        git("add", "--sparse", "--", rel, cwd=CLONE)
+        added.append((p, digest))
+    if added:
+        names = ", ".join(p.name for p, _ in added)
+        git("commit", "-q", "-m", f"MCX upload: {names}"[:250], cwd=CLONE)
+        for attempt in range(3):
+            if git("push", "-q", "origin", "HEAD:main", cwd=CLONE, check=False).returncode == 0:
+                break
+            git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
+            git("rebase", "-q", "origin/main", cwd=CLONE)
+        else:
+            raise RuntimeError("push failed 3 times; will retry on the next run")
+        for p, digest in added:
+            state[p.name] = digest
+        log(f"uploaded {len(added)}: {names}")
+        # keep the local working folder small: drop the copies, they're on GitHub now
+        for p, _ in added:
+            (CLONE / "mcx" / p.name).unlink(missing_ok=True)
+        git("sparse-checkout", "set", "--no-cone", "/README.md", cwd=CLONE, check=False)
+    STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    return len(added)
+
+
+def cmd_install() -> None:
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    exe = pyw if pyw.exists() else Path(sys.executable)
+    tr = f'"{exe}" "{Path(__file__).resolve()}" once'
+    p = subprocess.run(["schtasks", "/Create", "/F", "/TN", TASK_NAME, "/SC", "MINUTE", "/MO", "5", "/TR", tr],
+                       capture_output=True, text=True)
+    print(p.stdout or p.stderr)
+    if p.returncode == 0:
+        print("Runs every 5 minutes while you're logged in. Log: " + str(LOG))
+
+
+def cmd_uninstall() -> None:
+    p = subprocess.run(["schtasks", "/Delete", "/F", "/TN", TASK_NAME], capture_output=True, text=True)
+    print(p.stdout or p.stderr)
+
+
+def cmd_status() -> None:
+    cfg = config()
+    print(f"Watching: {cfg['watch']}\nRepo:     {cfg['repo']}\nKey:      {'ready' if KEY.exists() else 'missing - run setup'}")
+    state = load_json(STATE, {})
+    done = sorted(k for k, v in state.items() if not str(v).startswith("skipped:"))
+    print(f"Uploaded so far: {len(done)}" + (f" (latest: {done[-1]})" if done else ""))
+    if LOG.exists():
+        print("\nLast log lines:\n" + "\n".join(LOG.read_text(encoding="utf-8").splitlines()[-10:]))
+
+
+def main() -> None:
+    cmd = (sys.argv[1:] or ["once"])[0]
+    try:
+        {"setup": cmd_setup, "once": cmd_once, "install": cmd_install, "uninstall": cmd_uninstall,
+         "status": cmd_status}[cmd]()
+    except KeyError:
+        sys.exit(__doc__)
+    except Exception as e:  # noqa: BLE001 - logged for the background task, which has no window
+        log(f"ERROR: {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

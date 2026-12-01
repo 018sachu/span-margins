@@ -62,6 +62,26 @@ jobs:
           mkdir -p raw
           cp inputs/mcx/*.zip inputs/mcx/*.csv raw/
 
+      # MCX files the team uploads to the private repo 018sachu/span-margins-inputs (folder mcx/), by hand or with
+      # its uploader. Only files dated in the last 40 days are downloaded. Needs the secret INPUTS_REPO_TOKEN:
+      # fine-grained token, repository access only span-margins-inputs, Contents = Read-only.
+      - name: Get MCX files from span-margins-inputs
+        env:
+          TOKEN: ${{ secrets.INPUTS_REPO_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "INPUTS_REPO_TOKEN not set: skipping"; exit 0; fi
+          git clone -q --depth 1 --filter=blob:none --no-checkout \
+            "https://x-access-token:${TOKEN}@github.com/018sachu/span-margins-inputs.git" inputs-repo
+          cd inputs-repo
+          since=$(date -d '40 days ago' +%Y%m%d)
+          files=$(git ls-tree -r --name-only HEAD mcx/ \
+            | grep -iE '^mcx/(mcxrpf-[0-9]{8}-[0-9]{4}-[0-9]{2}-[ie]\.zip|dailymargin_[0-9]{14}\.csv)$' \
+            | awk -v s="$since" '{ if (match($0, /[0-9]{8}/) && substr($0, RSTART, 8) >= s) print }' || true)
+          if [ -z "$files" ]; then echo "no MCX files from the last 40 days"; exit 0; fi
+          git checkout -q HEAD -- $files
+          cp $files ../raw/
+          echo "copied $(echo "$files" | wc -l) MCX files from span-margins-inputs"
+
       - name: Build
         id: build
         run: python build.py
