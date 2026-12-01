@@ -1,0 +1,19 @@
+// A second, tiny Worker: starts the GitHub update job every 30 minutes (see worker.js).
+// Deployed by .github/workflows/trigger.yml. Free plan: Cron Triggers are included.
+{
+  "name": "span-margins-trigger",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": {
+    // UTC. 00:37-13:37 UTC = 06:07-19:07 IST, every 30 min, Monday-Friday (same hours as update.yml)
+    "crons": ["37 0 * * MON-FRI", "7,37 1-13 * * MON-FRI"]
+  },
+  "vars": {
+    "REPO": "018sachu/span-margins",
+    "WORKFLOW": "update.yml",
+    "BRANCH": "main"
+  },
+  "observability": { "enabled": true }
+}

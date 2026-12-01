@@ -140,6 +140,18 @@ GitHub from pausing the schedule for inactivity. One-time setup:
    `CLOUDFLARE_ACCOUNT_ID` (the ID in your dashboard URL).
 4. Actions → **update** → *Run workflow* once to check it works.
 
+**Reliable timing: the Cloudflare trigger.** GitHub's own schedule drops most runs (here it fired once in two
+weekdays), so a tiny second Worker, `trigger/` (`span-margins-trigger`), starts the update job every 30 minutes
+with a Cloudflare Cron Trigger, the same as pressing *Run workflow*. One-time setup:
+
+1. github.com → Settings → Developer settings → **Fine-grained personal access tokens** → Generate new token.
+   Repository access: *Only select repositories* → `span-margins`. Permissions → **Actions: Read and write**.
+2. This repo → Settings → Secrets and variables → Actions → add `GH_DISPATCH_TOKEN` (that token).
+3. Actions → **trigger** → *Run workflow*. It deploys the Worker, gives it the token and checks the token works.
+
+When the token expires, make a new one and repeat steps 2 and 3. The Worker's log (Cloudflare → Workers →
+span-margins-trigger → Logs) shows each start.
+
 GitHub emails you when a run fails (for example if NSE starts blocking downloads from GitHub's servers).
 
 ### On your own PC (Windows)
