@@ -9,8 +9,9 @@ name: update
 
 on:
   schedule:
-    # 02:07–13:37 UTC = 07:37–19:07 IST. Avoid the busiest minutes of the hour.
-    - cron: "7,37 2-13 * * 1-5"
+    # 00:37–13:37 UTC = 06:07–19:07 IST, Mon–Fri. Avoid the busiest minutes of the hour.
+    - cron: "37 0 * * 1-5"
+    - cron: "7,37 1-13 * * 1-5"
   workflow_dispatch: # "Run workflow" button for a manual run
   push: # also run when the site's code changes, so it goes live with fresh data (not a PC's old copy)
     branches: [main]
