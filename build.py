@@ -58,7 +58,9 @@ def mcx_config(cfg: dict) -> dict:
     elm = float(cfg.get("mcx_elm_pct", 1.0))
     return {**cfg, "index_underlyings": cfg.get("mcx_index_underlyings", []),
             "exposure_index_pct": elm, "exposure_stock_pct": elm,
-            "exposure_overrides_pct": dict(cfg.get("mcx_elm_overrides_pct", {}))}
+            "exposure_overrides_pct": dict(cfg.get("mcx_elm_overrides_pct", {})),
+            # NSE's % of far-month calendar spread rule doesn't apply: MCX's SPAN file rates are used
+            "calendar_spread_index_pct": None, "calendar_spread_stock_pct": None}
 
 
 # Physical units, in a common base per kind (grams for weights); others only convert to themselves.
@@ -945,8 +947,10 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         "bse": [] if mcx else sorted(sym for sym in latest["underlyings"]
                                      if any(any(k.isdigit() for k in m) for m in lots.values())
                                      and not any(k.isdigit() for k in lots.get(sym, {}))),
-        "config": {k: cfg[k] for k in ("index_underlyings", "exposure_index_pct", "exposure_stock_pct",
-                                         "exposure_overrides_pct") if k in cfg},
+        "config": {**{k: cfg[k] for k in ("index_underlyings", "exposure_index_pct", "exposure_stock_pct",
+                                            "exposure_overrides_pct", "calendar_spread_index_pct",
+                                            "calendar_spread_stock_pct") if cfg.get(k) is not None},
+                   "as_of": latest["date"].replace("-", "")},
         "exposureFile": exposure_file,
         "contractElmFile": contract_elm_file,
         **({"marginFile": margin_file.name if margin_file else None,

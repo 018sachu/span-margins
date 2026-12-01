@@ -11,7 +11,41 @@ export const DEFAULT_CONFIG = {
   exposure_index_pct: 2.0,
   exposure_stock_pct: 3.5,
   exposure_overrides_pct: {},
+  calendar_spread_index_pct: null, // NSE: 1.75 (config.json); null = the SPAN file's flat rate (MCX)
+  calendar_spread_stock_pct: null, // NSE: 2.2
+  as_of: null, // YYYYMMDD of the SPAN file: legs expiring that day form no calendar spread (NSE)
 };
+
+// NSE calendar spread charge, as a fraction of the far-month leg's value; null when not configured
+export function calendarPct(sym, cfg) {
+  const v = cfg[cfg.index_underlyings.includes(sym) ? "calendar_spread_index_pct" : "calendar_spread_stock_pct"];
+  return v == null ? null : v / 100;
+}
+
+// price of the future expiring on pe (a spread's far leg); the spot when there is none (weekly options)
+export function legPrice(under, pe) {
+  const f = under.futures.find((x) => x.pe === pe);
+  return f ? f.p : under.spot;
+}
+
+// futures calendar spreads: long qty in one expiry paired with short in another, nearest expiries first
+export function pairFutures(net) {
+  const pes = Object.keys(net).sort();
+  const longs = pes.filter((pe) => net[pe] > 0).map((pe) => [pe, net[pe]]);
+  const shorts = pes.filter((pe) => net[pe] < 0).map((pe) => [pe, -net[pe]]);
+  const pairs = [];
+  let i = 0, j = 0;
+  while (i < longs.length && j < shorts.length) {
+    const q = Math.min(longs[i][1], shorts[j][1]);
+    const [a, b] = [longs[i][0], shorts[j][0]].sort();
+    pairs.push([a, b, q]);
+    longs[i][1] -= q;
+    shorts[j][1] -= q;
+    if (longs[i][1] <= 1e-9) i++;
+    if (shorts[j][1] <= 1e-9) j++;
+  }
+  return pairs;
+}
 
 // order of the per-future margin rates in contracts/*.json "extra" (build.py EXTRA_KEYS)
 const EXTRA_KEYS = ["elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "delivery"];
@@ -82,7 +116,7 @@ function rangeSpread(rem, sp) {
   return [n, [`${a.sPe}-${a.ePe}`]];
 }
 
-export function spreadCharge(under, deltas) {
+export function spreadCharge(under, deltas, pct = null, asOf = null) {
   const rem = { ...deltas };
   let total = 0;
   const used = [];
@@ -103,6 +137,7 @@ export function spreadCharge(under, deltas) {
     const a = legs.filter((l) => l.rs === "A");
     const b = legs.filter((l) => l.rs === "B");
     if (!a.length || !b.length) continue;
+    if (pct != null && asOf && legs.some((l) => l.pe === asOf)) continue;
     const da = a.map((l) => rem[l.pe] || 0);
     const db = b.map((l) => rem[l.pe] || 0);
     if ([...da, ...db].some((x) => Math.abs(x) < 1e-9)) continue;
@@ -114,9 +149,10 @@ export function spreadCharge(under, deltas) {
       const x = rem[l.pe];
       rem[l.pe] = x - (x > 0 ? n * l.i : -n * l.i);
     }
-    const charge = n * sp.rate;
+    const rate = pct == null ? sp.rate : pct * legPrice(under, legs.map((l) => l.pe).sort().at(-1));
+    const charge = n * rate;
     total += charge;
-    used.push({ legs: [...a, ...b].map((l) => l.pe), spreads: n, rate: sp.rate, charge });
+    used.push({ legs: [...a, ...b].map((l) => l.pe), spreads: n, rate, charge });
   }
   return [total, used];
 }
@@ -130,6 +166,9 @@ export function underlyingMargin(sym, under, positions, cfg) {
   const other = { additional: 0, special: 0, tender: 0, delivery: 0 };
   let notional = 0;
   const extraRates = (pe) => (under.extra && under.extra[pe]) || null;
+  const pct = calendarPct(sym, cfg);
+  const asOf = cfg.as_of;
+  const futNet = {}; // NSE futures, net qty per expiry: exposure charged after pairing spreads
 
   for (const pos of positions) {
     const c = findContract(under, pos);
@@ -149,6 +188,8 @@ export function underlyingMargin(sym, under, positions, cfg) {
         other.special += (value * (lng ? x.splL : x.splS)) / 100;
         other.tender += (value * x.tender) / 100;
         other.delivery += (value * x.delivery) / 100;
+      } else if (pct != null) {
+        futNet[c.pe] = (futNet[c.pe] || 0) + q;
       } else {
         exposure += value * contractRate(c, rate);
       }
@@ -171,15 +212,31 @@ export function underlyingMargin(sym, under, positions, cfg) {
     }
   }
 
+  // NSE calendar spreads in futures: a third of the far leg's exposure, none on the near leg
+  const calendarFutures = [];
+  const futByPe = Object.fromEntries(under.futures.map((f) => [f.pe, f]));
+  const paired = Object.fromEntries(Object.keys(futNet).map((pe) => [pe, 0]));
+  for (const [near, far, q] of pairFutures(Object.fromEntries(Object.entries(futNet).filter(([pe]) => pe !== asOf)))) {
+    const f = futByPe[far];
+    exposure += (q * f.p * contractRate(f, rate)) / 3;
+    paired[near] += q;
+    paired[far] += q;
+    calendarFutures.push({ near, far, qty: q });
+  }
+  for (const [pe, n] of Object.entries(futNet)) {
+    const f = futByPe[pe];
+    exposure += (Math.abs(n) - paired[pe]) * f.p * contractRate(f, rate);
+  }
+
   const scan = Math.max(0, ...scen);
-  const [spread, spreadsUsed] = spreadCharge(under, deltas);
+  const [spread, spreadsUsed] = spreadCharge(under, deltas, pct, asOf);
   const som = shortOpts * (under.som || 0);
   const span = Math.max(0, Math.max(scan + spread, som) + premiumRecv - longOptValue);
   let worst = 0;
   for (let i = 1; i < 16; i++) if (scen[i] > scen[worst]) worst = i;
   const otherMargins = other.additional + other.special + other.tender + other.delivery;
   return {
-    underlying: sym, scan, worstScenario: worst + 1, scenarios: scen, spread, spreadsUsed, som,
+    underlying: sym, scan, worstScenario: worst + 1, scenarios: scen, spread, spreadsUsed, calendarFutures, som,
     longOptionValue: longOptValue, span, exposure, exposureRatePct: notional ? (exposure / notional) * 100 : rate * 100,
     ...other, otherMargins,
     premiumPaid, premiumReceived: premiumRecv, total: span + exposure + otherMargins + premiumPaid, missing,

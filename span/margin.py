@@ -11,9 +11,15 @@ Per underlying (SPAN "combined commodity"):
   calendar spread  = flat charge per spread formed between expiries (from the file's dSpread list).
                      NSE names exact expiries; MCX names an expiry range ("tier"), where long and
                      short deltas inside the range offset each other at the flat rate.
+                     NSE (when config.json sets calendar_spread_index_pct / _stock_pct): each spread is
+                     charged that % of its far-month leg's value (index 1.75%, stock 2.2%) instead of the
+                     file's flat rate, and no spread is formed with a leg expiring that day (SEBI: no calendar
+                     spread benefit on expiry day). MCX keeps the file's flat rates.
   SPAN             = max(scan + spread, short-option-minimum) + short option value - long option value, floored at 0
 Exposure margin (not in the SPAN file; set in config.json):
   futures          = |qty| * futures price * rate
+                     NSE calendar spread (long one expiry, short another): one third of the far leg's exposure,
+                     none on the near leg; only the unpaired quantity pays in full.
   short options    = |qty| * underlying price * rate (options on futures, as on MCX: that future's price)
 Premium            = long options pay it, short options receive it (shown separately)
 MCX extras         = when the contract data carries "extra" (from MCX's DailyMargin file), the ELM rate
@@ -32,7 +38,45 @@ DEFAULT_CONFIG = {
     "exposure_index_pct": 2.0,
     "exposure_stock_pct": 3.5,
     "exposure_overrides_pct": {},
+    "calendar_spread_index_pct": None,  # NSE: 1.75 (config.json); None = the SPAN file's flat rate (MCX)
+    "calendar_spread_stock_pct": None,  # NSE: 2.2
+    "as_of": None,  # YYYYMMDD of the SPAN file: legs expiring that day form no calendar spread (NSE)
 }
+
+
+def calendar_pct(sym: str, cfg: dict) -> float | None:
+    """NSE calendar spread charge, as a fraction of the far-month leg's value; None when not configured."""
+    k = "calendar_spread_index_pct" if sym in cfg["index_underlyings"] else "calendar_spread_stock_pct"
+    v = cfg.get(k)
+    return None if v is None else v / 100.0
+
+
+def leg_price(under: dict, pe: str) -> float:
+    """Price of the future expiring on pe (a spread's far leg); the spot when there is none (weekly options)."""
+    for f in under["futures"]:
+        if f["pe"] == pe:
+            return f["p"]
+    return under["spot"]
+
+
+def pair_futures(net: dict[str, float]) -> list[tuple[str, str, float]]:
+    """Calendar spreads in futures: long quantity in one expiry paired with short in another, nearest expiries
+    first. net: expiry -> net qty. Returns (near pe, far pe, qty) pairs."""
+    longs = [[pe, q] for pe, q in sorted(net.items()) if q > 0]
+    shorts = [[pe, -q] for pe, q in sorted(net.items()) if q < 0]
+    pairs = []
+    i = j = 0
+    while i < len(longs) and j < len(shorts):
+        q = min(longs[i][1], shorts[j][1])
+        a, b = sorted((longs[i][0], shorts[j][0]))
+        pairs.append((a, b, q))
+        longs[i][1] -= q
+        shorts[j][1] -= q
+        if longs[i][1] <= 1e-9:
+            i += 1
+        if shorts[j][1] <= 1e-9:
+            j += 1
+    return pairs
 
 
 def find_contract(under: dict, pos: dict) -> dict | None:
@@ -95,8 +139,11 @@ def _range_spread(rem: dict[str, float], sp: dict) -> tuple[float, list] | None:
     return n, [f"{a['sPe']}-{a['ePe']}"]
 
 
-def spread_charge(under: dict, deltas: dict[str, float]) -> tuple[float, list]:
-    """Form calendar spreads in the order the file lists them. deltas: expiry -> net delta (units)."""
+def spread_charge(under: dict, deltas: dict[str, float], pct: float | None = None,
+                  as_of: str | None = None) -> tuple[float, list]:
+    """Form calendar spreads in the order the file lists them. deltas: expiry -> net delta (units).
+    pct (NSE): charge pct of the far leg's value per spread instead of the file's flat rate, and form no
+    spread with a leg expiring on as_of."""
     rem = dict(deltas)
     total = 0.0
     used = []
@@ -120,6 +167,8 @@ def spread_charge(under: dict, deltas: dict[str, float]) -> tuple[float, list]:
         b = [l for l in legs if l["rs"] == "B"]
         if not a or not b:
             continue
+        if pct is not None and as_of and any(l["pe"] == as_of for l in legs):
+            continue
         da = [rem.get(l["pe"], 0.0) for l in a]
         db = [rem.get(l["pe"], 0.0) for l in b]
         if any(abs(x) < 1e-9 for x in da + db):
@@ -133,9 +182,10 @@ def spread_charge(under: dict, deltas: dict[str, float]) -> tuple[float, list]:
         for l in a + b:
             x = rem[l["pe"]]
             rem[l["pe"]] = x - (n * l["i"] if x > 0 else -n * l["i"])
-        charge = n * sp["rate"]
+        rate = sp["rate"] if pct is None else pct * leg_price(under, max(l["pe"] for l in legs))
+        charge = n * rate
         total += charge
-        used.append({"legs": [l["pe"] for l in a + b], "spreads": n, "rate": sp["rate"], "charge": charge})
+        used.append({"legs": [l["pe"] for l in a + b], "spreads": n, "rate": rate, "charge": charge})
     return total, used
 
 
@@ -155,6 +205,9 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
     missing = []
     other = {"additional": 0.0, "special": 0.0, "tender": 0.0, "delivery": 0.0}
     notional = 0.0  # value ELM/exposure is charged on, for the effective rate shown
+    pct = calendar_pct(sym, cfg)
+    as_of = cfg.get("as_of")
+    fut_net: dict[str, float] = {}  # NSE futures, net qty per expiry: exposure charged after pairing spreads
 
     for pos in positions:
         c = find_contract(under, pos)
@@ -177,6 +230,8 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
                 other["special"] += value * (x["splL"] if lng else x["splS"]) / 100
                 other["tender"] += value * x["tender"] / 100
                 other["delivery"] += value * x["delivery"] / 100
+            elif pct is not None:
+                fut_net[c["pe"]] = fut_net.get(c["pe"], 0.0) + q
             else:
                 exposure += value * contract_rate(c, rate)
         else:
@@ -196,8 +251,22 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
                 else:
                     exposure += value * contract_rate(c, rate)
 
+    # NSE calendar spreads in futures: a third of the far leg's exposure, none on the near leg
+    cal_futures = []
+    fut_by_pe = {f["pe"]: f for f in under["futures"]}
+    paired = {pe: 0.0 for pe in fut_net}
+    for near, far, q in pair_futures({pe: n for pe, n in fut_net.items() if pe != as_of}):
+        f = fut_by_pe[far]
+        exposure += q * f["p"] * contract_rate(f, rate) / 3
+        paired[near] += q
+        paired[far] += q
+        cal_futures.append({"near": near, "far": far, "qty": q})
+    for pe, n in fut_net.items():
+        f = fut_by_pe[pe]
+        exposure += (abs(n) - paired[pe]) * f["p"] * contract_rate(f, rate)
+
     scan = max(0.0, max(scen))
-    spread, spreads_used = spread_charge(under, deltas)
+    spread, spreads_used = spread_charge(under, deltas, pct, as_of)
     som = short_opts * under.get("som", 0.0)
     span = max(0.0, max(scan + spread, som) + premium_recv - long_opt_value)
     worst = max(range(16), key=lambda i: scen[i])
@@ -208,6 +277,7 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
         "scenarios": scen,
         "spread": spread,
         "spreadsUsed": spreads_used,
+        "calendarFutures": cal_futures,
         "som": som,
         "longOptionValue": long_opt_value,
         "span": span,
@@ -224,6 +294,8 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
 
 def portfolio_margin(snapshot: dict, positions: list[dict], cfg: dict | None = None) -> dict:
     cfg = {**DEFAULT_CONFIG, **(cfg or {})}
+    if not cfg.get("as_of") and snapshot.get("date"):
+        cfg["as_of"] = snapshot["date"].replace("-", "")
     by_u: dict[str, list] = {}
     for p in positions:
         by_u.setdefault(p["u"], []).append(p)

@@ -13,6 +13,8 @@
   "exposure_index_pct": 2.0,
   "exposure_stock_pct": 3.5,
   "exposure_overrides_pct": {},
+  "calendar_spread_index_pct": 1.75,
+  "calendar_spread_stock_pct": 2.2,
   "history_days": 25,
   "mcx_elm_pct": 1.0,
   "mcx_elm_overrides_pct": {},

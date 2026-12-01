@@ -75,6 +75,25 @@ class MarginTests(unittest.TestCase):
         self.assertLess(cal["span"], single / 3)
         self.assertGreater(cal["byUnderlying"][0]["spread"], 0)
 
+    def test_nse_calendar_spread_rules(self):
+        """NSE: 1.75% of the far month for index spreads, ELM on a third of the far future, none on expiry day."""
+        cfg = {"calendar_spread_index_pct": 1.75, "calendar_spread_stock_pct": 2.2, "as_of": "20000101"}
+        legs = [{"u": "NIFTY", "kind": "F", "pe": self.f0, "qty": -LOT}, {"u": "NIFTY", "kind": "F", "pe": self.f1, "qty": LOT}]
+        far = next(f for f in self.snap["underlyings"]["NIFTY"]["futures"] if f["pe"] == self.f1)
+        u = portfolio_margin(self.snap, legs, cfg)["byUnderlying"][0]
+        n = sum(x["spreads"] for x in u["spreadsUsed"])
+        self.assertAlmostEqual(u["spread"], n * 0.0175 * far["p"], places=2)
+        self.assertAlmostEqual(u["exposure"], LOT * far["p"] * 0.02 / 3, places=2)
+        self.assertEqual(u["calendarFutures"], [{"near": self.f0, "far": self.f1, "qty": LOT}])
+        # an unpaired extra lot pays full exposure
+        extra = portfolio_margin(self.snap, legs + [{"u": "NIFTY", "kind": "F", "pe": self.f1, "qty": LOT}], cfg)
+        self.assertAlmostEqual(extra["exposure"], LOT * far["p"] * 0.02 * (1 / 3 + 1), places=2)
+        # expiry day of the near leg: no spread, both legs in full
+        day = portfolio_margin(self.snap, legs, {**cfg, "as_of": self.f0})["byUnderlying"][0]
+        self.assertEqual(day["spread"], 0)
+        self.assertEqual(day["calendarFutures"], [])
+        self.assertGreater(day["exposure"], u["exposure"] * 3)
+
     def test_hedge_reduces_margin(self):
         short = self.m(("NIFTY", "C", self.pe, self.atm, -LOT), ("NIFTY", "P", self.pe, self.atm, -LOT))
         hedged = self.m(("NIFTY", "C", self.pe, self.atm, -LOT), ("NIFTY", "P", self.pe, self.atm, -LOT),
