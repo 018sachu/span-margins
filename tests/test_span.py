@@ -313,6 +313,19 @@ class ImporterTests(unittest.TestCase):
         out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
         return json.loads(out.stdout)
 
+    def test_kite_positions_csv(self):
+        """Kite's positions export with weekly symbols (YY + month code + DD); NSE rows aren't MCX contracts."""
+        csv_text = ("Product,Instrument,Qty.,Avg.,LTP,P&L,Net chg.,Day chg.\n"
+                    "NRML,NIFTY26D0823900PE,-520,5.4,3.45,1014,1456,-36.11\n"
+                    "NRML,NIFTY26D0827200CE,-975,6.8,6.35,438.75,438.75,-6.62\n")
+        out = self._run(f"""
+          const nse = I.candidatesFromCSV({json.dumps(csv_text)}, syms).candidates;
+          const mcx = I.candidatesFromCSV({json.dumps(csv_text)}, ["GOLD", "SILVER", "CRUDEOIL"]).candidates;
+          console.log(JSON.stringify({{ nse: nse.map((c) => [...pick(c), c.qty]), mcx: mcx.map((c) => c.error || "ok") }}));
+        """)
+        self.assertEqual(out["nse"], [["NIFTY", "P", 2026, 12, 8, 23900, -520], ["NIFTY", "C", 2026, 12, 8, 27200, -975]])
+        self.assertEqual(out["mcx"], ["Contract not recognised"] * 2)
+
     def test_contract_formats(self):
         got = self._run("""console.log(JSON.stringify([
             "NIFTY26DEC26000CE", "NIFTY26DECFUT", "NIFTY2612326000CE", "M&M26DECFUT", "BAJAJ-AUTO26DEC9000PE",

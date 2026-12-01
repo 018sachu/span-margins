@@ -220,6 +220,10 @@ async function calculatorPage() {
   setupImport();
   await refreshForm(false);
   renderPositions();
+  // a positions file carried over from the other exchange's calculator (see importFile)
+  let pending = null;
+  try { pending = JSON.parse(sessionStorage.getItem("span-pending-import") || "null"); sessionStorage.removeItem("span-pending-import"); } catch {}
+  if (pending?.ex === EX) await importParsed(pending.kind, pending.text, pending.name);
 }
 
 // ------------------------------------------------------------------ upload positions (CSV / screenshot)
@@ -249,31 +253,72 @@ function impStatus(html) { const el = $("#impStatus"); if (el) el.innerHTML = ht
 
 async function importFile(file) {
   $("#impReview").innerHTML = "";
-  const syms = S.meta.underlyings.map((u) => u.sym);
   try {
-    let res;
     if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) {
-      const lines = await ocrImage(file);
-      res = { candidates: candidatesFromText(lines, syms) };
-      if (!res.candidates.length) {
-        impStatus(`Couldn't find any F&amp;O contracts in the screenshot. A sharper crop of just the positions list
-          usually helps, or use your broker's CSV export.`);
-        return;
-      }
+      await importParsed("lines", (await ocrImage(file)).join("\n"), file.name);
     } else {
       if (file.size > 2e6) { impStatus("That file is too large for a positions list (over 2 MB)."); return; }
-      const text = await file.text();
-      res = candidatesFromCSV(text, syms);
-      if (res.error) { // not a table we know: try it as plain lines of contracts
-        const alt = candidatesFromText(text.split(/\r?\n/), syms);
-        if (!alt.length) { impStatus(esc(res.error)); return; }
-        res = { candidates: alt };
-      }
+      await importParsed("csv", await file.text(), file.name);
     }
-    await showReview(res.candidates, file.name);
   } catch (e) {
     impStatus(`Couldn't read that file: ${esc(e.message || e)}`);
   }
+}
+
+// The other exchange, for positions uploaded on the wrong tab (NIFTY on MCX, GOLD on NSE).
+const OX = MCX ? { ex: "nse", name: "NSE", api: "api/v1/" } : { ex: "mcx", name: "MCX", api: "api/v1/mcx/" };
+let oxSyms = null;
+async function otherExchangeSyms() {
+  if (!oxSyms) {
+    try { const r = await fetch(OX.api + "meta.json"); oxSyms = r.ok ? (await r.json()).underlyings.map((u) => u.sym) : []; }
+    catch { oxSyms = []; }
+  }
+  return oxSyms;
+}
+
+// Contracts in a CSV ("csv") or in lines of screenshot text ("lines") for a list of underlyings.
+function readCandidates(kind, text, syms) {
+  if (kind === "lines") return { candidates: candidatesFromText(text.split("\n"), syms) };
+  const res = candidatesFromCSV(text, syms);
+  if (!res.error) return res;
+  const alt = candidatesFromText(text.split(/\r?\n/), syms); // not a table we know: plain lines of contracts
+  return alt.length ? { candidates: alt } : res;
+}
+
+async function importParsed(kind, text, fileName) {
+  const syms = S.meta.underlyings.map((u) => u.sym);
+  const res = readCandidates(kind, text, syms);
+  const here = (res.candidates || []).filter((c) => !c.error).length;
+  // Nothing from this exchange? Check whether they're the other exchange's contracts before giving up.
+  if (!here) {
+    const ox = readCandidates(kind, text, await otherExchangeSyms());
+    const there = (ox.candidates || []).filter((c) => !c.error);
+    if (there.length) {
+      const names = [...new Set(there.map((c) => c.u))].slice(0, 3).join(", ");
+      impStatus(`These are <b>${OX.name}</b> positions (${esc(names)}${there.length > 3 ? "…" : ""}), and this is the
+        ${XN} calculator. <button class="primary" id="impSwitch" style="margin-left:6px">Open them in the ${OX.name} calculator</button>`);
+      $("#impSwitch").onclick = () => {
+        try { sessionStorage.setItem("span-pending-import", JSON.stringify({ ex: OX.ex, kind, text, name: fileName })); } catch {}
+        location.href = `${location.pathname}?ex=${OX.ex}#/calculator`;
+      };
+      return;
+    }
+  }
+  if (res.error) { impStatus(esc(res.error)); return; }
+  // a file with both exchanges' positions: label the other exchange's rows instead of "not recognised"
+  if (res.candidates.some((c) => c.error)) {
+    const ox = readCandidates(kind, text, await otherExchangeSyms());
+    const theirs = new Set((ox.candidates || []).filter((c) => !c.error).map((c) => c.raw));
+    for (const c of res.candidates) if (c.error && theirs.has(c.raw)) c.error = `${OX.name} contract: upload it on the ${OX.name} tab`;
+  }
+  if (!res.candidates.length) {
+    impStatus(kind === "lines"
+      ? `Couldn't find any ${MCX ? "MCX" : "F&amp;O"} contracts in the screenshot. A sharper crop of just the positions list
+        usually helps, or use your broker's CSV export.`
+      : "Couldn't find any contracts in that file.");
+    return;
+  }
+  await showReview(res.candidates, fileName);
 }
 
 // Tesseract.js is served from this site (vendor/tesseract), loaded only when a screenshot is uploaded.
