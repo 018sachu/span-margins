@@ -445,6 +445,21 @@ class BodContractRollTests(unittest.TestCase):
         self.assertAlmostEqual(r["totalPrev"], 12.0 * 1000 + 194.3 * 0.0125 * 1000, places=2)  # 31 Dec contract, no delivery margin
         self.assertGreater(r["totalChgPct"], -1)  # not the -87% from comparing two different contracts
 
+    def test_next_and_far_month(self):
+        """The navigator's months: today's k-th future against the same contract in the previous BOD."""
+        def day(date, near, nxt):
+            return {"date": date, "snap": "i1", "created": "", "rows": {"GOLD": {
+                "spot": 100, "scanPct": 6, "fut": near[1], "futExpiry": near[0], "futScanShort": 10, "expPct": 1,
+                "futuresByExpiry": {near[0]: {"fut": near[1], "futScanShort": 10, "expPct": 1},
+                                    nxt[0]: {"fut": nxt[1], "futScanShort": 12, "expPct": 1}}}}}
+        b = bod_vs_bod([day("2026-11-30", ("20261204", 100), ("20270205", 102)),
+                        day("2026-12-01", ("20261204", 101), ("20270205", 103))], {"GOLD": {"DEC-26": 1, "FEB-27": 1}})
+        self.assertEqual([len(m) for m in b["months"]], [1, 1, 0])
+        nxt = b["months"][1][0]
+        self.assertEqual((nxt["futExpiryPrev"], nxt["futExpiry"]), ("20270205", "20270205"))
+        self.assertAlmostEqual(nxt["totalPrev"], 12 + 102 * 0.01, places=2)  # the Feb contract on both days
+        self.assertEqual(b["rows"], b["months"][0])  # rows (CSV) = near month
+
     def test_no_per_contract_data_is_flagged(self):
         prev = {"date": "2026-11-27", "snap": "i1", "created": "", "rows": {"X": {
             "spot": 100, "fut": 100, "futExpiry": "20261124", "futScanShort": 10, "expPct": 2}}}

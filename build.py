@@ -614,24 +614,19 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
     def pct(a, b):
         return rnd((b - a) / a * 100, 2) if a and b is not None else None
 
-    rows = []
-    for sym, b in sorted(cur["rows"].items()):
-        a = prev["rows"].get(sym)
-        if not a:
-            continue  # new underlying: nothing to compare with
-        # Same contract on both days: when the previous near-month future has expired overnight (or is no
-        # longer the nearest), compare today's near-month contract with that SAME contract in the previous BOD
-        # file. Otherwise an expiring contract's delivery-period margins would show up as a huge fall.
-        rolled_from, unmatched = None, False
-        if b.get("futExpiry") and a.get("futExpiry") and a["futExpiry"] != b["futExpiry"]:
-            same = (a.get("futuresByExpiry") or {}).get(b["futExpiry"])
-            if same:
-                rolled_from = a["futExpiry"]
-                a = {**a, **{k: v for k, v in same.items() if v is not None}, "futExpiry": b["futExpiry"]}
-                if "othPct" not in same:
-                    a.pop("othPct", None)
-            else:
-                unmatched = True  # older history without per-contract data: flagged on the page
+    def contract(row, pe):
+        """The row's figures for the futures contract expiring `pe`, or None if it has no data for it."""
+        if row.get("futExpiry") == pe:
+            return row
+        same = (row.get("futuresByExpiry") or {}).get(pe)
+        if not same:
+            return None
+        out = {**row, **{k: v for k, v in same.items() if v is not None}, "futExpiry": pe}
+        if "othPct" not in same:
+            out.pop("othPct", None)
+        return out
+
+    def compare_row(sym, a, b, rolled_from, unmatched):
         lot = lot_for(lots, sym, b.get("futExpiry"))
         lot_a = lot_for(lots, sym, a.get("futExpiry")) or lot
         purposes = ca_for(sym, prev["date"], cur["date"]) if ca_for else []
@@ -646,7 +641,7 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
         sa, ea, ta = margin(a, lot_a)
         sb, eb, tb = margin(b, lot)
         r2 = lambda x: rnd(x, 2) if x is not None else None
-        rows.append({
+        return {
             "sym": sym, "lot": lot,
             "pricePrev": rnd(a["spot"]), "price": b["spot"], "priceChgPct": pct(a["spot"], b["spot"]),
             "spanPctPrev": a.get("scanPct"), "spanPct": b.get("scanPct"),
@@ -662,10 +657,33 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
             "pricePrevRaw": raw_prev if factor != 1 else None,
             "rolledFrom": rolled_from,          # prev BOD's near-month contract, replaced by today's contract
             "contractChanged": unmatched or None,
-        })
+        }
+
+    MONTHS_SHOWN = 3  # near, next and far month: the page's expiry navigator
+    months: list[list] = [[] for _ in range(MONTHS_SHOWN)]
+    for sym, b0 in sorted(cur["rows"].items()):
+        a0 = prev["rows"].get(sym)
+        if not a0:
+            continue  # new underlying: nothing to compare with
+        exps = sorted({b0.get("futExpiry"), *(b0.get("futuresByExpiry") or {})} - {None})
+        for k, pe in enumerate(exps[:MONTHS_SHOWN]):
+            b = contract(b0, pe)
+            # Same contract on both days: today's k-th future against that SAME contract in the previous BOD.
+            # (For the near month this also handles roll-overs: an expiring contract's delivery-period margins
+            # would otherwise show up as a huge fall.)
+            a = contract(a0, pe)
+            rolled_from = a0.get("futExpiry") if a is not None and k == 0 and a0.get("futExpiry") != pe else None
+            unmatched = a is None
+            if a is None:
+                if k:
+                    continue  # no previous-day data for this contract (older history): not shown for this month
+                a = a0  # near month, older history: compare with the previous near month, flagged on the page
+            months[k].append(compare_row(sym, a, b, rolled_from, unmatched))
+
     return {"date": cur["date"], "prevDate": prev["date"],
             "created": cur["created"], "prevCreated": prev["created"],
-            "marginFile": cur.get("marginFile"), "prevMarginFile": prev.get("marginFile"), "rows": rows}
+            "marginFile": cur.get("marginFile"), "prevMarginFile": prev.get("marginFile"),
+            "rows": months[0], "months": months}  # rows = near month (CSV); months = near, next, far
 
 
 # ---------------------------------------------------------------- main build
@@ -709,7 +727,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     latest = None
     skipped = []
     for p in sorted(files, key=fkey, reverse=True):
-        stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}" + ("-expiries-v1" if mcx else "")
+        stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}-expiries-v1"  # v1: summaries keep every futures contract
         if latest is not None and manifest.get(p.name) == stamp:
             continue
         try:

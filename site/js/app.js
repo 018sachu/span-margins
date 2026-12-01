@@ -576,8 +576,18 @@ async function bodPage() {
       ${MCX ? 'Upload File ID 1 for each date. <a href="https://www.mcxccl.com/risk-management/daily-span-risk-parameter-file">MCX Clearing SPAN files</a>.' : ""}</div>`;
     return;
   }
-  bod = { ...bod, rows: bod.rows.filter((r) => matchesExpiry(r.futExpiry)) };
+  // Expiry navigator: each underlying's near, next or far-month future, compared with the same contract in the
+  // previous BOD. A date chosen in the top bar's expiry filter takes precedence: that contract, whichever month.
+  const MONTH_NAMES = ["Near month", "Next month", "Far month"];
+  const months = bod.months || [bod.rows];
+  let month = 0;
+  try { month = Math.min(+localStorage.getItem(`span-bod-month-${EX}`) || 0, months.length - 1); } catch {}
+  const rowsFor = (m) => (selectedExpiry
+    ? Object.values(Object.fromEntries(months.flat().filter((r) => r.futExpiry === selectedExpiry).map((r) => [r.sym, r])))
+    : months[m] || []);
+  bod = { ...bod, rows: rowsFor(month) };
   const d1 = iso2date(bod.prevDate), d2 = iso2date(bod.date);
+  const monthLabel = selectedExpiry ? `future expiring ${pe2date(selectedExpiry)}` : `${MONTH_NAMES[month].toLowerCase()} future`;
   const withT = bod.rows.filter((r) => r.totalChgPct != null);
   const ups = withT.filter((r) => r.totalChgPct > 0.005).length, downs = withT.filter((r) => r.totalChgPct < -0.005).length;
   const byChg = [...withT].sort((a, b) => b.totalChgPct - a.totalChgPct);
@@ -604,7 +614,7 @@ async function bodPage() {
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>Begin of day vs begin of day</h1>
       <p class="lede" style="margin:0">Each underlying in <b>Today BOD</b> <span class="muted">(${d2})</span> compared with
-        <b>Prev day BOD</b> <span class="muted">(${d1})</span>: ${XN}'s first SPAN file of each trading day. Margin is for one lot of the near-month future, short:
+        <b>Prev day BOD</b> <span class="muted">(${d1})</span>: ${XN}'s first SPAN file of each trading day. Margin is for one lot of the ${monthLabel}, short, the same contract on both days:
         SPAN plus ${MCX ? "ELM, tender, additional, special and delivery margins (futures price × that day's rates from MCX's daily margin file)" : "exposure (futures price × that day's exposure rate)"}.</p></div>
       <a class="btn" href="${API}exports/bod_vs_bod.csv" download="bod_vs_bod_${bod.prevDate}_to_${bod.date}.csv">${selectedExpiry ? "Download full CSV" : "Download CSV"}</a>
     </div>
@@ -619,6 +629,12 @@ async function bodPage() {
       <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall.totalChgPct, 2, "%") + caTag(fall.ca) : "none"}</div></div>
     </div>
     <div class="card">
+      <div class="toolbar" style="margin-bottom:10px">
+        <span class="muted" style="font-size:13px">Futures expiry</span>
+        <div class="chips" id="bodMonth">${selectedExpiry
+          ? `<button class="on" disabled>${pe2date(selectedExpiry)}</button><button id="bodAll" title="Clear the expiry filter in the top bar">Show by month</button>`
+          : MONTH_NAMES.map((n, i) => `<button data-m="${i}" class="${i === month ? "on" : ""}" ${(months[i] || []).length ? "" : 'disabled title="No contracts to compare yet: the previous BOD has no data for this month"'}>${n}</button>`).join("")}</div>
+      </div>
       <div class="toolbar">
         <input id="q" placeholder="Search symbol…">
         <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">${MCX ? "Commodities" : "Stocks"}</button></div>
@@ -633,31 +649,37 @@ async function bodPage() {
     ["sym", "Symbol"], ["totalPrev", "Margin/lot<br>Prev day BOD"], ["total", "Margin/lot<br>Today BOD"],
     ["totalChg", "Margin<br>chg"], ["totalChgPct", "Margin<br>chg %"],
     ["price", "Price"], ["priceChgPct", "Price<br>chg"], ["spanPct", "SPAN<br>%"], ["spanPctChg", "SPAN<br>chg"],
-    ["expPct", `${EXPO}<br>%`], ["futExpiry", "Futures<br>expiry"], ["iv", "ATM<br>IV %"], ["ivChg", "IV<br>chg"],
+    ["expPct", `${EXPO}<br>%`], ["iv", "ATM<br>IV %"], ["ivChg", "IV<br>chg"],
   ];
   function draw() {
     let rows = bod.rows.filter((r) => (filter === "all" || (filter === "index") === idx.has(r.sym)) && r.sym.includes(q));
     rows.sort((a, b) => (sortKey === "sym" ? dir * a.sym.localeCompare(b.sym) : dir * ((a[sortKey] ?? -1e15) - (b[sortKey] ?? -1e15))));
     $("#bodT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>` +
       rows.map((r) => {
-        const tags = [r.lot ? `<span class="muted">×${r.lot}</span>` : "", caTag(r.ca).trim(),
+        const tags = [r.futExpiry ? `<span class="muted" title="Futures contract compared">${pe2date(r.futExpiry).replace(/ \d{4}$/, "")}</span>` : "",
+          r.lot ? `<span class="muted">×${r.lot}</span>` : "", caTag(r.ca).trim(),
           r.adjFactor ? `<span class="muted" title="Prev day BOD adjusted as NSE adjusts the contracts: prices ÷ ${r.adjFactor}, today's lot. Unadjusted prev BOD price: ${num(r.pricePrevRaw)}">prev BOD ÷${num(r.adjFactor, r.adjFactor % 1 ? 2 : 0)}</span>` : ""].filter(Boolean).join(" ");
-        const expiry = (r.futExpiry ? pe2date(r.futExpiry) : "–")
+        const expiry = ""
           + (r.rolledFrom ? `<br><span class="muted" style="font-size:11px" title="The previous BOD's nearest contract (${pe2date(r.rolledFrom)}) has rolled off, so the same contract as today is compared">rolled from ${pe2date(r.rolledFrom)}</span>` : "")
           + (r.contractChanged ? `<br><span class="up" style="font-size:11px" title="Different contracts on the two days (prev BOD: ${r.futExpiryPrev ? pe2date(r.futExpiryPrev) : "–"}); the previous day has no data for today's contract, so this change mixes two contracts">different contract</span>` : "");
         return `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
-        <td><b>${esc(r.sym)}</b>${tags ? `<div class="tags">${tags}</div>` : ""}</td>
+        <td><b>${esc(r.sym)}</b>${tags ? `<div class="tags">${tags}</div>` : ""}${expiry ? `<div class="tags">${expiry.replace(/^<br>/, "").replaceAll("<br>", " ")}</div>` : ""}</td>
         <td class="num">${money(r.totalPrev)}</td><td class="num"><b>${money(r.total)}</b></td>
         <td class="num">${moneyChg(r.totalChg)}</td><td class="num">${signed(r.totalChgPct, 2, "%")}</td>
         <td class="num">${num(r.price)}</td><td class="num">${pchg(r.priceChgPct)}</td>
         <td class="num">${num(r.spanPct)}%</td><td class="num">${signed(r.spanPctChg, 2, " pp")}</td>
         <td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}${r.expPctPrev != null && r.expPct !== r.expPctPrev
           ? `<br><span class="muted" style="font-size:11px">was ${num(r.expPctPrev)}%</span>` : ""}</td>
-        <td class="num">${expiry}</td>
         <td class="num">${num(r.iv, 1)}</td><td class="num">${signed(r.ivChg, 2, " pp")}</td></tr>`;
       }).join("") ||
       `<tr><td class="empty" colspan="${cols.length}">Nothing matches.</td></tr>`;
     edgeFade($("#bodBox"));
+    app.querySelectorAll("#bodMonth button[data-m]").forEach((b) => (b.onclick = () => {
+      try { localStorage.setItem(`span-bod-month-${EX}`, b.dataset.m); } catch {}
+      bodPage();
+    }));
+    const all = $("#bodAll");
+    if (all) all.onclick = () => setExpiry("");
     $("#bodT").querySelectorAll("th.sort").forEach((th) => (th.onclick = () => {
       dir = sortKey === th.dataset.k ? -dir : th.dataset.k === "sym" ? 1 : -1;
       sortKey = th.dataset.k; draw();
