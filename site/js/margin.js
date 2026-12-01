@@ -246,9 +246,20 @@ export function underlyingMargin(sym, under, positions, cfg) {
 // unders: { SYM: expandedUnderlying }
 export function portfolioMargin(unders, positions, cfg) {
   cfg = { ...DEFAULT_CONFIG, ...(cfg || {}) };
-  const byU = {};
-  for (const p of positions) (byU[p.u] ||= []).push(p);
-  const rows = Object.entries(byU).map(([u, ps]) => underlyingMargin(u, unders[u], ps, cfg));
+  // NSE expiry day (SEBI): no benefit between contracts expiring that day and other expiries, so they
+  // form a portfolio of their own (they still offset each other within the expiring contracts)
+  const byU = new Map();
+  for (const p of positions) {
+    const today = !!cfg.as_of && calendarPct(p.u, cfg) != null && p.pe === cfg.as_of;
+    const key = `${p.u}|${today}`;
+    if (!byU.has(key)) byU.set(key, { u: p.u, today, ps: [] });
+    byU.get(key).ps.push(p);
+  }
+  const rows = [...byU.values()].map(({ u, today, ps }) => {
+    const r = underlyingMargin(u, unders[u], ps, cfg);
+    if (today) r.expiringToday = true;
+    return r;
+  });
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
   return {
     byUnderlying: rows,

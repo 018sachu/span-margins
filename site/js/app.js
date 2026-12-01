@@ -469,7 +469,7 @@ async function renderPositions() {
   const otherLines = (x, cls = "") => OTHER.filter(([k]) => x[k] > 0.005)
     .map(([k, label]) => `<div class="${cls}">${label}</div><div class="v ${cls}">${inr(x[k])}</div>`).join("");
   const rows = r.byUnderlying.map((u) => `
-    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b></div><div class="v"><b>${inr(u.total)}</b></div>
+    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b>${u.expiringToday ? ` <span class="muted" title="SEBI: on expiry day, contracts expiring that day get no margin benefit from positions in other expiries">· expiring today, no benefit from other expiries</span>` : ""}</div><div class="v"><b>${inr(u.total)}</b></div>
       <div class="sub">Scan risk (worst of 16 scenarios)</div><div class="v sub">${inr(u.scan)}</div>
       <div class="sub" colspan="2" style="grid-column:span 2;padding-left:24px;font-size:12px">Worst case: ${SCENARIOS[u.worstScenario - 1]}</div>
       ${u.spread ? `<div class="sub">Calendar spread charge${MCX ? "" : ` (${u.spreadsUsed.map((x) => `${num(x.rate / legPriceOf(u, x) * 100, 2)}% of far month`).filter((v, i, a) => a.indexOf(v) === i).join(", ")})`}</div><div class="v sub">${inr(u.spread)}</div>` : ""}
@@ -885,7 +885,7 @@ async function dataPage() {
       ⅓, ⅔ and the full price-scan range, volatility up or down, plus two extreme moves.</p>
       <p>For a portfolio, each scenario's losses are added across all positions in the same underlying, and the worst
       scenario is the <b>scan risk</b>. That's why hedges cut the margin: a long put gains in the same scenarios where a
-      short future loses. A <b>calendar spread charge</b> is added for futures across expiries${MCX ? "" : ` (${num(S.meta.config.calendar_spread_index_pct ?? 1.75, 2)}% of the far month contract for index derivatives, ${num(S.meta.config.calendar_spread_stock_pct ?? 2.2, 2)}% for stock derivatives; none with a contract expiring that day, and exposure margin on only a third of the far month future)`}, and SPAN adds the short option value and credits the long option value. ${MCX
+      short future loses. A <b>calendar spread charge</b> is added for futures across expiries${MCX ? "" : ` (${num(S.meta.config.calendar_spread_index_pct ?? 1.75, 2)}% of the far month contract for index derivatives, ${num(S.meta.config.calendar_spread_stock_pct ?? 2.2, 2)}% for stock derivatives; on expiry day, contracts expiring that day are margined on their own, with no benefit from other expiries; exposure margin on only a third of the far month future)`}, and SPAN adds the short option value and credits the long option value. ${MCX
         ? `MCX options are on futures, so an option's delta counts in its future's month, and calendar spreads are formed
       between long and short positions within the expiry ranges the file names. <b>Extreme loss margin</b> is added on futures
       and short options at ${num(S.meta.config.exposure_stock_pct ?? 1, 2)}% (MCX's minimum), charged on the futures price.

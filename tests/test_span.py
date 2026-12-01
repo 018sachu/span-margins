@@ -89,10 +89,14 @@ class MarginTests(unittest.TestCase):
         extra = portfolio_margin(self.snap, legs + [{"u": "NIFTY", "kind": "F", "pe": self.f1, "qty": LOT}], cfg)
         self.assertAlmostEqual(extra["exposure"], LOT * far["p"] * 0.02 * (1 / 3 + 1), places=2)
         # expiry day of the near leg: no spread, both legs in full
-        day = portfolio_margin(self.snap, legs, {**cfg, "as_of": self.f0})["byUnderlying"][0]
-        self.assertEqual(day["spread"], 0)
-        self.assertEqual(day["calendarFutures"], [])
+        day = portfolio_margin(self.snap, legs, {**cfg, "as_of": self.f0})
+        self.assertTrue(all(r["spread"] == 0 and r["calendarFutures"] == [] for r in day["byUnderlying"]))
         self.assertGreater(day["exposure"], u["exposure"] * 3)
+        # ...and no offset in the scan risk either: each leg is margined as if alone
+        both = portfolio_margin(self.snap, legs, {**cfg, "as_of": self.f0})
+        alone = sum(portfolio_margin(self.snap, [l], {**cfg, "as_of": self.f0})["total"] for l in legs)
+        self.assertAlmostEqual(both["total"], alone, places=2)
+        self.assertEqual([r.get("expiringToday", False) for r in both["byUnderlying"]], [True, False])
 
     def test_hedge_reduces_margin(self):
         short = self.m(("NIFTY", "C", self.pe, self.atm, -LOT), ("NIFTY", "P", self.pe, self.atm, -LOT))

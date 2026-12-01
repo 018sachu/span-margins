@@ -15,6 +15,8 @@ Per underlying (SPAN "combined commodity"):
                      charged that % of its far-month leg's value (index 1.75%, stock 2.2%) instead of the
                      file's flat rate, and no spread is formed with a leg expiring that day (SEBI: no calendar
                      spread benefit on expiry day). MCX keeps the file's flat rates.
+                     Expiry day (NSE): positions in contracts expiring that day are margined as a portfolio
+                     of their own, so they get no offset from other expiries in the scan risk either.
   SPAN             = max(scan + spread, short-option-minimum) + short option value - long option value, floored at 0
 Exposure margin (not in the SPAN file; set in config.json):
   futures          = |qty| * futures price * rate
@@ -296,10 +298,19 @@ def portfolio_margin(snapshot: dict, positions: list[dict], cfg: dict | None = N
     cfg = {**DEFAULT_CONFIG, **(cfg or {})}
     if not cfg.get("as_of") and snapshot.get("date"):
         cfg["as_of"] = snapshot["date"].replace("-", "")
-    by_u: dict[str, list] = {}
+    # NSE expiry day (SEBI): no benefit between contracts expiring that day and other expiries, so they
+    # form a portfolio of their own (they still offset each other within the expiring contracts)
+    as_of = cfg.get("as_of")
+    by_u: dict[tuple, list] = {}
     for p in positions:
-        by_u.setdefault(p["u"], []).append(p)
-    rows = [underlying_margin(u, snapshot["underlyings"][u], ps, cfg) for u, ps in by_u.items()]
+        today = bool(as_of) and calendar_pct(p["u"], cfg) is not None and p["pe"] == as_of
+        by_u.setdefault((p["u"], today), []).append(p)
+    rows = []
+    for (u, today), ps in by_u.items():
+        r = underlying_margin(u, snapshot["underlyings"][u], ps, cfg)
+        if today:
+            r["expiringToday"] = True
+        rows.append(r)
     tot = {k: sum(r[k] for r in rows) for k in ("span", "exposure", "additional", "special", "tender", "delivery",
                                                "otherMargins", "premiumPaid", "premiumReceived", "total")}
     return {"byUnderlying": rows, **tot}
