@@ -573,6 +573,19 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
         a = prev["rows"].get(sym)
         if not a:
             continue  # new underlying: nothing to compare with
+        # Same contract on both days: when the previous near-month future has expired overnight (or is no
+        # longer the nearest), compare today's near-month contract with that SAME contract in the previous BOD
+        # file. Otherwise an expiring contract's delivery-period margins would show up as a huge fall.
+        rolled_from, unmatched = None, False
+        if b.get("futExpiry") and a.get("futExpiry") and a["futExpiry"] != b["futExpiry"]:
+            same = (a.get("futuresByExpiry") or {}).get(b["futExpiry"])
+            if same:
+                rolled_from = a["futExpiry"]
+                a = {**a, **{k: v for k, v in same.items() if v is not None}, "futExpiry": b["futExpiry"]}
+                if "othPct" not in same:
+                    a.pop("othPct", None)
+            else:
+                unmatched = True  # older history without per-contract data: flagged on the page
         lot = lot_for(lots, sym, b.get("futExpiry"))
         lot_a = lot_for(lots, sym, a.get("futExpiry")) or lot
         purposes = ca_for(sym, prev["date"], cur["date"]) if ca_for else []
@@ -601,6 +614,8 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
             "ca": "; ".join(purposes) or None,
             "adjFactor": rnd(factor, 4) if factor != 1 else None,
             "pricePrevRaw": raw_prev if factor != 1 else None,
+            "rolledFrom": rolled_from,          # prev BOD's near-month contract, replaced by today's contract
+            "contractChanged": unmatched or None,
         })
     return {"date": cur["date"], "prevDate": prev["date"],
             "created": cur["created"], "prevCreated": prev["created"],
@@ -663,7 +678,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             continue
         if latest is None:
             latest = snap
-        summ = summarise(snap, include_expiries=mcx)
+        summ = summarise(snap, include_expiries=True)  # every futures contract: BOD compares the same contract
         write_json(summaries_dir / f"{summ['date']}_{summ['snap']}.json", summ)
         manifest[p.name] = stamp
         new += 1

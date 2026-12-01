@@ -429,6 +429,32 @@ class CorporateActionAdjustmentTests(unittest.TestCase):
         self.assertGreater(r["totalChgPct"], -5)  # a real change, not the -51% the bonus would show unadjusted
 
 
+class BodContractRollTests(unittest.TestCase):
+    def test_same_contract_after_expiry(self):
+        """Prev BOD's near-month expired overnight: compare today's contract with the same contract yesterday."""
+        prev = {"date": "2026-11-30", "snap": "i1", "created": "", "rows": {"LEADMINI": {
+            "spot": 201.7, "scanPct": 6.0, "fut": 201.7, "futExpiry": "20261130", "futScanShort": 12.0,
+            "expPct": 1.25, "othPct": 50.02,  # expiring contract: tender + delivery margins
+            "futuresByExpiry": {"20261130": {"fut": 201.7, "futScanShort": 12.0, "expPct": 1.25, "othPct": 50.02},
+                                "20261231": {"fut": 194.3, "futScanShort": 12.0, "expPct": 1.25, "othPct": 0.0}}}}}
+        cur = {"date": "2026-12-01", "snap": "i1", "created": "", "rows": {"LEADMINI": {
+            "spot": 194.2, "scanPct": 6.0, "fut": 194.2, "futExpiry": "20261231", "futScanShort": 12.0,
+            "expPct": 1.25, "othPct": 0.0}}}
+        r = bod_vs_bod([prev, cur], {"LEADMINI": {"20261231": 1000}})["rows"][0]
+        self.assertEqual((r["rolledFrom"], r["futExpiryPrev"], r["futExpiry"]), ("20261130", "20261231", "20261231"))
+        self.assertAlmostEqual(r["totalPrev"], 12.0 * 1000 + 194.3 * 0.0125 * 1000, places=2)  # 31 Dec contract, no delivery margin
+        self.assertGreater(r["totalChgPct"], -1)  # not the -87% from comparing two different contracts
+
+    def test_no_per_contract_data_is_flagged(self):
+        prev = {"date": "2026-11-27", "snap": "i1", "created": "", "rows": {"X": {
+            "spot": 100, "fut": 100, "futExpiry": "20261124", "futScanShort": 10, "expPct": 2}}}
+        cur = {"date": "2026-11-30", "snap": "i1", "created": "", "rows": {"X": {
+            "spot": 100, "fut": 100, "futExpiry": "20261229", "futScanShort": 10, "expPct": 2}}}
+        r = bod_vs_bod([prev, cur], {})["rows"][0]
+        self.assertTrue(r["contractChanged"])
+        self.assertIsNone(r["rolledFrom"])
+
+
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
         tmp = Path(tempfile.mkdtemp())

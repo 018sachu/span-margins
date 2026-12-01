@@ -635,7 +635,7 @@ async function bodPage() {
         <td class="num">${num(r.spanPct)}%</td><td class="num">${signed(r.spanPctChg, 2, " pp")}</td>
         <td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}${r.expPctPrev != null && r.expPct !== r.expPctPrev
           ? ` <span class="muted" style="font-size:12px">(was ${num(r.expPctPrev)}%)</span>` : ""}</td>
-        <td class="num">${r.futExpiryPrev ? pe2date(r.futExpiryPrev) : "–"}</td><td class="num">${r.futExpiry ? pe2date(r.futExpiry) : "–"}</td>
+        <td class="num">${r.futExpiryPrev ? pe2date(r.futExpiryPrev) : "–"}${r.rolledFrom ? `<br><span class="muted" style="font-size:11px" title="The previous BOD's nearest contract (${pe2date(r.rolledFrom)}) has rolled off, so the same contract as today is compared">rolled from ${pe2date(r.rolledFrom)}</span>` : ""}${r.contractChanged ? ` <span class="up" style="font-size:11px" title="Different contracts on the two days; the previous day has no data for today's contract, so this change mixes two contracts">different contract</span>` : ""}</td><td class="num">${r.futExpiry ? pe2date(r.futExpiry) : "–"}</td>
         <td class="num">${money(r.totalPrev)}</td><td class="num"><b>${money(r.total)}</b></td>
         <td class="num">${moneyChg(r.totalChg)}</td><td class="num">${signed(r.totalChgPct, 2, "%")}</td>
         <td class="num">${num(r.iv, 1)}</td><td class="num">${signed(r.ivChg, 2, " pp")}</td></tr>`).join("") ||
