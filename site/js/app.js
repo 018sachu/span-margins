@@ -697,7 +697,7 @@ async function bodPage() {
 }
 
 // ------------------------------------------------------------------ history
-let chart = null, pchart = null;
+let chart = null, schart = null, pchart = null;
 async function historyPage(sym) {
   sym = (sym || (MCX ? "GOLD" : "NIFTY")).toUpperCase();
   const allRows = await getJSON(`history/${encodeURIComponent(sym)}.json`);
@@ -723,6 +723,7 @@ async function historyPage(sym) {
   }) : allRows;
   if (!history.length) {
     if (chart) { chart.remove(); chart = null; }
+    if (schart) { schart.remove(); schart = null; }
     if (pchart) { pchart.remove(); pchart = null; }
     app.innerHTML = `<div class="card"><h1>${esc(sym)} margin history</h1>
       <p>No saved futures snapshots match this expiry.</p>${controls}</div>`;
@@ -771,7 +772,9 @@ async function historyPage(sym) {
         <div class="s">${prevDay ? `${priceChg(last.spot, prevDay.spot)} <span class="muted">vs ${iso2date(prevDay.date)}</span>` : '<span class="muted">no earlier day yet</span>'}</div></div>
     </div>
     <div class="card"><div class="toolbar"><div class="chips"><button data-m="d" class="on">Daily (last file each day)</button><button data-m="a">Every file</button></div></div>
-      <div id="chart"></div>
+      <div class="chart-title"><span class="key key-total"></span>Total margin / ${per} <span class="key key-span"></span>SPAN / ${per}
+        <span class="muted">· ${MCX ? "ELM and other margins" : "exposure"} = the gap between the two</span></div><div id="chart"></div>
+      <div class="chart-title">SPAN % of price</div><div id="schart"></div>
       <div class="chart-title">${esc(sym)} price</div><div id="pchart"></div></div>
     <div class="card scroll"><table id="hT"></table></div>`;
 
@@ -794,59 +797,73 @@ async function historyPage(sym) {
   const draw = (mode) => {
     const el = $("#chart");
     if (chart) { chart.remove(); chart = null; }
+    if (schart) { schart.remove(); schart = null; }
     if (pchart) { pchart.remove(); pchart = null; }
     if (!window.LightweightCharts) { el.innerHTML = `<div class="empty">Chart library didn't load (offline?).</div>`; return; }
     const pts = mode === "d" ? daily : rows;
-    // Lightweight Charts needs strictly increasing times; for "every file" mode use synthetic times in snapshot order.
-    const ord = (snap) => snap === "s" ? 960 : MCX ? (Number(snap.slice(1)) || 0) * 12 + 240
-      : ({ i1: 540, i2: 660, i3: 720, i4: 780, i5: 840, i6: 900 })[snap] || 0;
-    const tm = (r) => (mode === "d" ? r.date : Date.UTC(+r.date.slice(0, 4), +r.date.slice(5, 7) - 1, +r.date.slice(8, 10), 0, ord(r.snap)) / 1000);
-    chart = LightweightCharts.createChart(el, {
-      autoSize: true,
-      layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: "IBM Plex Sans" },
-      grid: { vertLines: { color: cssVar("--line") }, horzLines: { color: cssVar("--line") } },
-      leftPriceScale: { visible: true, borderColor: cssVar("--line"), minimumWidth: 90 },
-      rightPriceScale: { borderColor: cssVar("--line"), minimumWidth: 90 },
-      timeScale: { borderColor: cssVar("--line"), timeVisible: mode !== "d" },
+    // Lightweight Charts needs strictly increasing times. In "every file" mode each file gets a one-minute slot after
+    // midnight of its day, in file order. These are placeholders, never shown: the axis shows only dates and the
+    // crosshair shows the file's name (Begin day, Intraday 2...).
+    const labels = new Map();
+    let prevDate = null, slot = 0;
+    const times = pts.map((r) => {
+      if (mode === "d") return r.date;
+      slot = r.date === prevDate ? slot + 1 : 0; prevDate = r.date;
+      const t = Date.UTC(+r.date.slice(0, 4), +r.date.slice(5, 7) - 1, +r.date.slice(8, 10), 0, slot) / 1000;
+      labels.set(t, `${iso2date(r.date)} · ${SNAP[r.snap] || r.snap}`);
+      return t;
     });
-    const a = chart.addLineSeries({ color: cssVar("--accent"), lineWidth: 2, title: "SPAN %", priceScaleId: "right",
-      priceFormat: { type: "custom", formatter: (v) => v.toFixed(2) + "%" } });
-    a.setData(pts.filter((r) => r.scanPct != null).map((r) => ({ time: tm(r), value: r.scanPct })));
+    const tm = (r) => times[pts.indexOf(r)];
+    const dayOf = (t) => (typeof t === "number" ? new Date(t * 1000).toISOString().slice(0, 10)
+      : typeof t === "string" ? t : `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`);
+    // in "every file" mode, step lines: each file's value holds until the next file replaces it
+    const shape = mode === "d" ? {} : { lineType: 1 };
+    // TradingView's attribution logo (required by the chart library's licence) is kept once, on the bottom chart
+    const make = (id, logo = false) => LightweightCharts.createChart($(id), {
+      autoSize: true,
+      layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: "IBM Plex Sans", attributionLogo: logo },
+      grid: { vertLines: { visible: false }, horzLines: { color: cssVar("--line") } },
+      // one price scale per chart, all the same width, so the dates line up across the three charts
+      leftPriceScale: { visible: false },
+      rightPriceScale: { borderVisible: false, minimumWidth: 96, scaleMargins: { top: 0.12, bottom: 0.08 } },
+      timeScale: { borderColor: cssVar("--line"), timeVisible: false, fixLeftEdge: true, fixRightEdge: true,
+        // dates only: in "every file" mode only a day's first file (slot 0, i.e. midnight) gets a label
+        tickMarkFormatter: (t) => { if (typeof t === "number" && t % 86400) return ""; const d = dayOf(t); return `${+d.slice(8, 10)} ${MONTHS[+d.slice(5, 7) - 1][0]}${MONTHS[+d.slice(5, 7) - 1].slice(1).toLowerCase()}`; } },
+      localization: { timeFormatter: (t) => labels.get(t) || iso2date(dayOf(t)) },
+      crosshair: { horzLine: { visible: false, labelVisible: false } },
+      handleScroll: { vertTouchDrag: false },
+    });
+    const money = { type: "custom", minMove: 1, formatter: (v) => "₹" + Math.round(v).toLocaleString("en-IN") };
+    const data = (f) => pts.filter((r) => f(r) != null).map((r) => ({ time: tm(r), value: f(r) }));
+
+    // 1. margin per lot: total (solid) and SPAN (dashed); the gap between them is exposure / ELM and other margins
+    chart = make("#chart");
+    chart.addLineSeries({ color: cssVar("--ink"), lineWidth: 2, priceFormat: money, priceLineVisible: false, ...shape }).setData(data(totL));
+    chart.addLineSeries({ color: cssVar("--dim"), lineWidth: 2, lineStyle: 2, priceFormat: money, priceLineVisible: false, ...shape }).setData(data(spanL));
+
+    // 2. SPAN as % of price
+    schart = make("#schart");
+    const a = schart.addLineSeries({ color: cssVar("--accent"), lineWidth: 2, priceLineVisible: false, ...shape,
+      priceFormat: { type: "custom", minMove: 0.01, formatter: (v) => v.toFixed(2) + "%" } });
+    a.setData(data((r) => r.scanPct));
     const caPts = pts.filter((r, i) => r.ca && r.scanPct != null && (mode === "d" || !i || pts[i - 1].date !== r.date));
     if (caPts.length) a.setMarkers(caPts.map((r) => ({ time: tm(r), position: "aboveBar", color: cssVar("--exp"), shape: "arrowDown", text: "CA: " + r.ca })));
-    // rupee series per lot, on the left scale: total (solid), SPAN (dashed), exposure (dotted)
-    const money = { type: "custom", formatter: (v) => "₹" + Math.round(v).toLocaleString("en-IN") };
-    const series = (color, width, style, title, f) => {
-      const s = chart.addLineSeries({ color, lineWidth: width, lineStyle: style, title, priceScaleId: "left", priceFormat: money });
-      s.setData(pts.filter((r) => f(r) != null).map((r) => ({ time: tm(r), value: f(r) })));
-    };
-    series(cssVar("--ink"), 2, 0, `Total / ${per}`, totL);
-    series(cssVar("--dim"), 1, 2, `SPAN / ${per}`, spanL);
-    series(cssVar("--exp"), 2, 1, `${EXPO} / ${per}`, expL);
-    chart.timeScale().fitContent();
 
-    // price chart underneath, on the same dates, scrolling and zooming together with the margin chart
-    pchart = LightweightCharts.createChart($("#pchart"), {
-      autoSize: true,
-      layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: "IBM Plex Sans" },
-      grid: { vertLines: { color: cssVar("--line") }, horzLines: { color: cssVar("--line") } },
-      // same scale widths as the margin chart above, so the dates line up
-      leftPriceScale: { visible: true, borderColor: cssVar("--line"), minimumWidth: 90 },
-      rightPriceScale: { borderColor: cssVar("--line"), minimumWidth: 90 },
-      timeScale: { borderColor: cssVar("--line"), timeVisible: mode !== "d" },
-    });
-    const pData = pts.filter((r) => r.spot).map((r) => ({ time: tm(r), value: r.spot }));
+    // 3. price
+    pchart = make("#pchart", true);
+    const pData = data((r) => r.spot || null);
     const up = pData.length > 1 && pData.at(-1).value >= pData[0].value;
-    const c = pchart.addAreaSeries({ lineColor: cssVar(up ? "--down" : "--up"), lineWidth: 2, title: "Price",
-      topColor: cssVar(up ? "--down" : "--up") + "33", bottomColor: "transparent", priceScaleId: "right" });
-    c.setData(pData);
-    pchart.timeScale().fitContent();
+    pchart.addAreaSeries({ lineColor: cssVar(up ? "--down" : "--up"), lineWidth: 2, priceLineVisible: false, ...shape,
+      topColor: cssVar(up ? "--down" : "--up") + "33", bottomColor: "transparent" }).setData(pData);
+
+    // scroll, zoom and crosshair together
+    const all = [chart, schart, pchart];
+    all.forEach((c) => c.timeScale().fitContent());
     let syncing = false;
-    const link = (from, to) => from.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+    all.forEach((from) => from.timeScale().subscribeVisibleLogicalRangeChange((r) => {
       if (syncing || !r) return;
-      syncing = true; to.timeScale().setVisibleLogicalRange(r); syncing = false;
-    });
-    link(chart, pchart); link(pchart, chart);
+      syncing = true; all.forEach((to) => to !== from && to.timeScale().setVisibleLogicalRange(r)); syncing = false;
+    }));
   };
   app.querySelectorAll(".chips button").forEach((btn) => (btn.onclick = () => {
     app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === btn)); draw(btn.dataset.m);
