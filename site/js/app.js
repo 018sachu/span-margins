@@ -134,8 +134,7 @@ async function calculatorPage() {
         </div>
         <div class="card" id="impCard">
           <h2>Upload positions</h2>
-          <p class="hint" style="margin-top:0">A positions CSV or screenshot from your broker (Zerodha, Upstox, Angel One, Dhan, Groww,
-            Firstock…), or the <a href="positions_template.csv" download>CSV template</a>. It's read in your browser:
+          <p class="hint" style="margin-top:0">A positions CSV or screenshot from your broker, or the <a href="positions_template.csv" download>CSV template</a>. It's read in your browser:
             nothing is uploaded anywhere. You check what was read before it's added.</p>
           <label class="drop" id="impDrop">
             <input type="file" id="impFile" accept=".csv,.txt,text/csv,text/plain,image/*">
