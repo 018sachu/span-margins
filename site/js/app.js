@@ -34,6 +34,8 @@ const inr = (x, d = 0) => "₹" + Number(x || 0).toLocaleString("en-IN", { maxim
 const num = (x, d = 2) => (x == null ? "–" : Number(x).toLocaleString("en-IN", { maximumFractionDigits: d, minimumFractionDigits: d }));
 const pe2date = (pe) => `${+pe.slice(6, 8)} ${MONTHS[+pe.slice(4, 6) - 1][0]}${MONTHS[+pe.slice(4, 6) - 1].slice(1).toLowerCase()} ${pe.slice(0, 4)}`;
 const iso2date = (d) => pe2date(d.replaceAll("-", ""));
+// option strikes are shown without thousands separators (25900, not 25,900), like the exchanges write them
+const strk = (k) => (k % 1 ? String(+Number(k).toFixed(2)) : String(k));
 const SNAP = { ...Object.fromEntries(Array.from({ length: 98 }, (_, i) => [`i${i + 2}`, `Intraday ${i + 1}`])),
   i1: "Begin day", i10: "End of day", s: "End of day" };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -177,7 +179,7 @@ async function calculatorPage() {
     else {
       const ks = [...new Set(c.options.filter((o) => o.pe === fPe.value && o.o === kind).map((o) => o.k))].sort((a, b) => a - b);
       const atm = ks.reduce((b, k) => (Math.abs(k - c.spot) < Math.abs(b - c.spot) ? k : b), ks[0]);
-      fK.innerHTML = ks.map((k) => `<option value="${k}" ${k === atm ? "selected" : ""}>${num(k, k % 1 ? 2 : 0)}</option>`).join("");
+      fK.innerHTML = ks.map((k) => `<option value="${k}" ${k === atm ? "selected" : ""}>${strk(k)}</option>`).join("");
     }
     if (exps.length) updateInfo();
     else $("#fInfo").textContent = "No contracts of this type for the selected expiry.";
@@ -355,7 +357,7 @@ async function showReview(cands, fileName) {
     const pe = resolveExpiry(c, nse.length ? nse : all, today);
     if (!pe) return { ...c, ok: false, why: "Expiry not in today's SPAN file (expired?)" };
     if (c.kind !== "F" && !ct.options.some((o) => o.pe === pe && o.o === c.kind && o.k === c.k)) {
-      return { ...c, pe, ok: false, why: `Strike ${num(c.k, c.k % 1 ? 2 : 0)} not in the SPAN file` };
+      return { ...c, pe, ok: false, why: `Strike ${strk(c.k)} not in the SPAN file` };
     }
     return { ...c, pe, lot: lotFor(c.u, pe) || 1, ok: true };
   });
@@ -364,7 +366,7 @@ async function showReview(cands, fileName) {
   // quantities from brokers are usually in units; if they don't fit whole lots, they're probably lots
   let inLots = rows.some((r) => r.qtyIsLots) ||
     (good.some((r) => r.qty) && good.filter((r) => r.qty).every((r) => r.lot > 1 && r.qty % r.lot !== 0 && Math.abs(r.qty) < r.lot));
-  const label = (r) => `${esc(r.u)} ${pe2date(r.pe)} ${r.kind === "F" ? "FUT" : num(r.k, r.k % 1 ? 2 : 0) + (r.kind === "C" ? " CE" : " PE")}`;
+  const label = (r) => `${esc(r.u)} ${pe2date(r.pe)} ${r.kind === "F" ? "FUT" : strk(r.k) + (r.kind === "C" ? " CE" : " PE")}`;
 
   impStatus(`Read <b>${rows.length}</b> row${rows.length === 1 ? "" : "s"} from ${esc(fileName)}: ${good.length} matched.
     Check the quantities, especially from screenshots, then add them.`);
@@ -444,25 +446,46 @@ async function renderPositions() {
     return;
   }
   await Promise.all([...new Set(S.positions.map((p) => p.u))].map(contracts));
-  const label = (p) => `${esc(p.u)} ${pe2date(p.pe)}${isBse(p.u, p.pe) ? " (BSE)" : ""} ${p.kind === "F" ? "FUT" : num(p.k, p.k % 1 ? 2 : 0) + (p.kind === "C" ? " CE" : " PE")}`;
-  t.innerHTML = `<tr><th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th></th></tr>` +
+  const label = (p) => `${esc(p.u)} ${pe2date(p.pe)}${isBse(p.u, p.pe) ? " (BSE)" : ""} ${p.kind === "F" ? "FUT" : strk(p.k) + (p.kind === "C" ? " CE" : " PE")}`;
+  const cfg = S.meta.config;
+  // Ticked positions count towards the margin; unticked ones (p.off) stay in the list for what-if checks.
+  const active = S.positions.filter((p) => !p.off);
+  const marginOf = (list) => (list.length ? portfolioMargin(S.contracts, list, cfg).total : 0);
+  const r = portfolioMargin(S.contracts, active, cfg);
+  // what ticking or unticking each row would do to the total: removing a hedge leg can raise it
+  const delta = S.positions.map((p) => (p.off ? marginOf([...active, p]) : marginOf(active.filter((x) => x !== p))) - r.total);
+  const change = (d, verb) => `<span title="Total margin ${Math.abs(d) < 0.5 ? "doesn't change" : `${d > 0 ? "rises" : "falls"} by ${inr(Math.abs(d))}`} if this position is ${verb}">${
+    Math.abs(d) < 0.5 ? '<span class="muted">no change</span>' : `<span class="${d > 0 ? "up" : "down"}">${d > 0 ? "▲ +" : "▼ −"}${inr(Math.abs(d))}</span>`}</span>`;
+  t.innerHTML = `<tr><th title="Ticked positions count towards the margin"><input type="checkbox" id="posAll" aria-label="Include all positions"${active.length === S.positions.length ? " checked" : ""}></th>
+      <th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num" title="How the total margin changes if you tick or untick that position">If (un)ticked</th><th></th></tr>` +
     S.positions.map((p, i) => {
       const c = S.contracts[p.u];
       const ct = p.kind === "F" ? c.futures.find((f) => f.pe === p.pe) : c.options.find((o) => o.pe === p.pe && o.o === p.kind && o.k === p.k);
       const q = Math.abs(p.qty);
-      return `<tr><td>${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
+      return `<tr class="${p.off ? "off" : ""}"><td><input type="checkbox" class="inc" data-i="${i}" aria-label="Include in margin"${p.off ? "" : " checked"}></td>
+        <td>${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
         <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
         <td class="num">${p.lot > 1 ? `${p.lots} × ${p.lot}` : num(q, 0)}</td>
         <td class="num">${ct ? num(ct.p) : "–"}</td>
+        <td class="num eff">${change(delta[i], p.off ? "ticked" : "unticked")}</td>
         <td><button class="x" data-i="${i}" title="Remove">✕</button></td></tr>`;
     }).join("");
-  t.querySelectorAll(".x").forEach((b) => (b.onclick = () => { S.positions.splice(+b.dataset.i, 1); savePositions(); renderPositions(); }));
+  const redraw = () => { S.prevTotal = r.total; savePositions(); renderPositions(); };
+  t.querySelectorAll(".x").forEach((b) => (b.onclick = () => { S.positions.splice(+b.dataset.i, 1); redraw(); }));
+  t.querySelectorAll(".inc").forEach((b) => (b.onchange = () => { S.positions[+b.dataset.i].off = !b.checked; redraw(); }));
+  $("#posAll").onchange = (e) => { S.positions.forEach((p) => (p.off = !e.target.checked)); redraw(); };
+  // the total's change from the last tick, untick or removal
+  const moved = S.prevTotal != null ? r.total - S.prevTotal : 0;
+  S.prevTotal = null;
 
-  const cfg = S.meta.config;
+  if (!active.length) {
+    $("#result").innerHTML = `<div class="muted" style="font-size:13px">Total margin required</div><div class="total">${inr(0)}</div>
+      <p class="muted">No positions ticked. Tick a position to include it in the margin.</p>`;
+    return;
+  }
   // a spread's charge as a share of its far leg's price, for the label (NSE: 1.75% index, 2.2% stock)
   const legPriceOf = (u, x) => legPrice(S.contracts[u.underlying], [...x.legs].sort().at(-1));
-  const r = portfolioMargin(S.contracts, S.positions, cfg);
-  const solo = S.positions.reduce((s, p) => s + portfolioMargin(S.contracts, [p], cfg).total, 0);
+  const solo = active.reduce((s, p) => s + portfolioMargin(S.contracts, [p], cfg).total, 0);
   const benefit = solo - r.total;
   // MCX: margins MCX adds on top of SPAN and ELM (from its daily margin file), shown only when non-zero
   const OTHER = [["tender", "Tender margin"], ["additional", "Additional margin"], ["special", "Special margin"], ["delivery", "Delivery margin"]];
@@ -481,8 +504,9 @@ async function renderPositions() {
       ${u.premiumPaid ? `<div class="sub">Premium payable</div><div class="v sub">${inr(u.premiumPaid)}</div>` : ""}
     </div>`).join("");
   $("#result").innerHTML = `
-    <div class="muted" style="font-size:13px">Total margin required</div>
+    <div class="muted" style="font-size:13px">Total margin required${active.length < S.positions.length ? ` · ${active.length} of ${S.positions.length} positions ticked` : ""}</div>
     <div class="total">${inr(r.total)}</div>
+    ${Math.abs(moved) >= 0.5 ? `<div class="moved"><span class="${moved > 0 ? "up" : "down"}">${moved > 0 ? "▲ Up" : "▼ Down"} ${inr(Math.abs(moved))}</span> <span class="muted">from ${inr(r.total - moved)} before your last change</span></div>` : ""}
     <div class="kv">
       <div>${MCX ? "Initial margin (SPAN)" : "SPAN margin"}</div><div class="v">${inr(r.span)}</div>
       <div>${MCX ? "Extreme loss margin" : "Exposure margin"}</div><div class="v">${inr(r.exposure)}</div>

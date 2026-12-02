@@ -35,6 +35,7 @@ h2 { font-size: 17px; margin: 0 0 12px; }
 .lede { color: var(--dim); margin: 0 0 24px; max-width: 760px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 20px; }
 .grid2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; align-items: start; }
+.grid2 > * { min-width: 0; } /* wide tables scroll inside their card instead of widening the page */
 @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } main { padding: 16px; } .top { padding: 12px 16px; } }
 label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; font-weight: 500; }
 input, select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font: inherit; }
@@ -70,6 +71,12 @@ tr:last-child td { border-bottom: none; }
 .tag.b { background: color-mix(in srgb, var(--down) 15%, transparent); color: var(--down); }
 .tag.s { background: color-mix(in srgb, var(--up) 15%, transparent); color: var(--up); }
 .x { border: none; background: none; color: var(--dim); padding: 2px 6px; }
+#posTable input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+#posTable tr.off td:not(:first-child):not(.eff):not(:last-child) { opacity: .45; }
+#posTable td.eff { font-size: 12.5px; white-space: nowrap; }
+#posTable th, #posTable td { padding-left: 7px; padding-right: 7px; }
+#posTable th:first-child, #posTable td:first-child { padding-left: 2px; }
+.moved { font-size: 13.5px; margin: 2px 0 10px; }
 .x:hover { color: var(--up); }
 .total { font-size: 34px; font-weight: 700; letter-spacing: -1px; font-family: var(--mono); }
 .kv { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; margin-top: 14px; font-size: 14px; }
