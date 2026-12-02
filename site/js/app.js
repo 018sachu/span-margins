@@ -777,32 +777,40 @@ async function historyPage(sym) {
     return span != null && exposure != null ? span + exposure + othL(r, units) : null;
   };
   const rupees = (x) => (x == null ? "–" : inr(x));
+  // MCX: the file's "spot" is a reference price MCX rarely updates (GOLD's stayed 1,24,550 for days), and each futures
+  // expiry has its own price scan. So on MCX, price and SPAN % follow the futures contract shown; SPAN % then equals
+  // MCX's "Initial Margin(%)" for that contract. NSE keeps the underlying's price and price-scan %.
+  const px = (r) => (r ? (MCX && r.fut != null ? r.fut : r.spot) : null);
+  const spanPct = (r) => (MCX && r.fut && r.futScanShort != null ? (r.futScanShort / r.fut) * 100 : r.scanPct);
+  // change vs the previous file: on MCX only between files of the same futures contract (not across a roll-over)
+  const chgPrev = (r, prev) => (MCX && prev && prev.futExpiry !== r.futExpiry ? '<span class="muted">roll</span>' : priceChg(px(r), px(prev)));
+  const PRICE = MCX ? "Futures price" : "Price";
   app.innerHTML = `
     <div class="toolbar" style="justify-content:space-between">
       <div><h1>${esc(sym)} margin history</h1>
       <p class="lede" style="margin:0">Margin on one ${lot ? `lot (${lot} units)` : "unit"} of the ${selectedExpiry ? `future expiring ${pe2date(selectedExpiry)}` : "near-month future"} (SPAN + ${MCX ? "ELM + tender, additional, special and delivery margins" : "exposure"}),
-      SPAN as a share of price, and the underlying's price, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
+      SPAN as a share of price, and ${MCX ? "the futures price" : "the underlying's price"}, across ${rows.length} SPAN file${rows.length === 1 ? "" : "s"} over
       ${daily.length} trading day${daily.length === 1 ? "" : "s"}. Every SPAN file of each day: begin of day, intraday updates${MCX ? "" : " and end of day"}.</p>
       ${adjusted ? '<p class="hint">Charts and price changes are adjusted for bonuses, splits and consolidations. The table shows the original SPAN snapshot price and estimates pre-action lots from the current exchange lot and adjustment factor.</p>' : ""}</div>
       ${controls}
     </div>
     <div class="stats" style="margin-top:16px">
-      <div class="stat"><div class="l">SPAN % of price</div><div class="n">${num(last.scanPct)}%</div></div>
+      <div class="stat"><div class="l">SPAN % of ${MCX ? "futures price" : "price"}</div><div class="n">${num(spanPct(last))}%</div></div>
       <div class="stat"><div class="l">Short future margin / ${per}${last.futExpiry ? ` · ${pe2date(last.futExpiry)} expiry` : ""}</div><div class="n">${rupees(totL(last) ?? spanL(last))}</div>
         <div class="s muted">SPAN ${rupees(spanL(last))} + ${MCX ? "ELM" : "exposure"} ${rupees(expL(last))}${last.expPct != null ? ` (${num(last.expPct, 2)}%)` : ""}${othL(last) ? ` + tender/add'l/special/delivery ${rupees(othL(last))} (${num(last.othPct, 2)}%)` : ""}</div></div>
       <div class="stat"><div class="l">ATM IV (${last.ivExpiry ? pe2date(last.ivExpiry) : "–"})</div><div class="n">${num(last.atmIv, 1)}%</div></div>
-      <div class="stat"><div class="l">Price</div><div class="n">${num(last.spot)}</div>
-        <div class="s">${prevDay ? `${priceChg(last.spot, prevDay.spot)} <span class="muted">vs ${iso2date(prevDay.date)}</span>` : '<span class="muted">no earlier day yet</span>'}</div></div>
+      <div class="stat"><div class="l">${PRICE}</div><div class="n">${num(px(last))}</div>
+        <div class="s">${prevDay ? `${chgPrev(last, prevDay)} <span class="muted">vs ${iso2date(prevDay.date)}</span>` : '<span class="muted">no earlier day yet</span>'}</div></div>
     </div>
     <div class="card"><div class="toolbar"><div class="chips"><button data-m="d" class="on">Daily (last file each day)</button><button data-m="a">Every file</button></div></div>
       <div class="chart-title"><span class="key key-total"></span>Total margin / ${per} <span class="key key-span"></span>SPAN / ${per}
         <span class="muted">· ${MCX ? "ELM and other margins" : "exposure"} = the gap between the two</span></div><div id="chart"></div>
-      <div class="chart-title">SPAN % of price</div><div id="schart"></div>
-      <div class="chart-title">${esc(sym)} price</div><div id="pchart"></div></div>
+      <div class="chart-title">SPAN % of ${MCX ? "futures price" : "price"}</div><div id="schart"></div>
+      <div class="chart-title">${esc(sym)} ${MCX ? "futures price" : "price"}</div><div id="pchart"></div></div>
     <div class="card scroll"><table id="hT"></table></div>`;
 
   bindHistoryControls();
-  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th>Futures expiry</th><th class="num">Lot size</th><th class="num">Snapshot price</th><th class="num">Adjusted chg vs prev file</th><th class="num">SPAN %</th>
+  $("#hT").innerHTML = `<tr><th>Date</th><th>File</th><th>Futures expiry</th><th class="num">Lot size</th><th class="num">${MCX ? "Futures price" : "Snapshot price"}</th><th class="num">${MCX ? "Chg vs prev file" : "Adjusted chg vs prev file"}</th><th class="num">SPAN %</th>
       <th class="num">Fut SPAN / ${per}</th><th class="num">${EXPO} %</th><th class="num">${EXPO} / ${per}</th>
       <th class="num">Total margin / ${per}</th><th class="num">ATM IV %</th></tr>` +
     rows.map((r, i) => {
@@ -810,8 +818,8 @@ async function historyPage(sym) {
       const rowLot = lot ? (raw.adjFactor ? Math.max(1, Math.round(lot / raw.adjFactor)) : lotFor(sym, raw.futExpiry ?? "") || lot) : null;
       const units = rowLot || 1;
       return `<tr><td>${iso2date(r.date)}${r.ca && (!prev || prev.date !== r.date) ? caTag(r.ca) : ""}</td>
-        <td>${SNAP[r.snap] || r.snap}</td><td>${r.futExpiry ? pe2date(r.futExpiry) : "–"}</td><td class="num">${rowLot ?? "–"}</td><td class="num">${num(raw.spot)}</td>
-        <td class="num">${priceChg(r.spot, prev?.spot)}</td><td class="num">${num(r.scanPct)}%</td>
+        <td>${SNAP[r.snap] || r.snap}</td><td>${r.futExpiry ? pe2date(r.futExpiry) : "–"}</td><td class="num">${rowLot ?? "–"}</td><td class="num">${num(px(raw))}</td>
+        <td class="num">${chgPrev(r, prev)}</td><td class="num">${num(spanPct(r))}%</td>
         <td class="num">${rupees(spanL(raw, units))}</td><td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}</td>
         <td class="num">${rupees(expL(raw, units))}</td><td class="num"><b>${rupees(totL(raw, units))}</b></td>
         <td class="num">${num(r.atmIv, 1)}</td></tr>`;
@@ -868,13 +876,13 @@ async function historyPage(sym) {
     schart = make("#schart");
     const a = schart.addLineSeries({ color: cssVar("--accent"), lineWidth: 2, priceLineVisible: false, ...shape,
       priceFormat: { type: "custom", minMove: 0.01, formatter: (v) => v.toFixed(2) + "%" } });
-    a.setData(data((r) => r.scanPct));
-    const caPts = pts.filter((r, i) => r.ca && r.scanPct != null && (mode === "d" || !i || pts[i - 1].date !== r.date));
+    a.setData(data(spanPct));
+    const caPts = pts.filter((r, i) => r.ca && spanPct(r) != null && (mode === "d" || !i || pts[i - 1].date !== r.date));
     if (caPts.length) a.setMarkers(caPts.map((r) => ({ time: tm(r), position: "aboveBar", color: cssVar("--exp"), shape: "arrowDown", text: "CA: " + r.ca })));
 
     // 3. price
     pchart = make("#pchart", true);
-    const pData = data((r) => r.spot || null);
+    const pData = data((r) => px(r) || null);
     const up = pData.length > 1 && pData.at(-1).value >= pData[0].value;
     pchart.addAreaSeries({ lineColor: cssVar(up ? "--down" : "--up"), lineWidth: 2, priceLineVisible: false, ...shape,
       topColor: cssVar(up ? "--down" : "--up") + "33", bottomColor: "transparent" }).setData(pData);
