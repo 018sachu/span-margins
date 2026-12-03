@@ -558,7 +558,10 @@ class ShortfallTests(unittest.TestCase):
         today, later = pes[0], pes[1]
         k = lambda pe: min((o["k"] for o in n["options"] if o["pe"] == pe), key=lambda x: abs(x - n["spot"]))
         legs = [{"u": "NIFTY", "kind": "C", "pe": later, "k": k(later), "qty": -650, "lot": 65, "lots": 10},
-                {"u": "NIFTY", "kind": "P", "pe": today, "k": k(today), "qty": -130, "lot": 65, "lots": 2}]
+                {"u": "NIFTY", "kind": "P", "pe": today, "k": k(today), "qty": -130, "lot": 65, "lots": 2},
+                # a bought option: never sold, even when selling it would bring cash in
+                {"u": "NIFTY", "kind": "C", "pe": later, "k": max(o["k"] for o in n["options"] if o["pe"] == later),
+                 "qty": 65, "lot": 65, "lots": 1}]
         tmp = Path(tempfile.mkdtemp())
         try:
             (tmp / "NIFTY.json").write_text(json.dumps(compact_contracts(n)))
@@ -569,10 +572,11 @@ class ShortfallTests(unittest.TestCase):
               const u = {{ NIFTY: expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(tmp / "NIFTY.json"))}))) }};
               const legs = {json.dumps(legs)}, cfg = {{ as_of: {json.dumps(today)}, calendar_spread_index_pct: 1.75 }};
               const need = (l) => {{ const r = portfolioMargin(u, l, cfg); return r.total - r.premiumPaid; }};
-              const oneToday = need(legs) - need([legs[0], {{ ...legs[1], qty: -65 }}]);
-              const out = {{ oneToday, total: need(legs) }};
+              const oneToday = need(legs) - need([legs[0], {{ ...legs[1], qty: -65 }}, legs[2]]);
+              const out = {{ oneToday, total: need(legs), plans: [] }};
               for (const t of [oneToday * 0.5, oneToday * 1.5, need(legs) * 0.6, need(legs) * 2])
-                out[t] = planReduction(u, legs, t, cfg, {{ today: {json.dumps(today)}, cash: false }});
+                out.plans.push(planReduction(u, legs, t, cfg, {{ today: {json.dumps(today)}, cash: true, priceOf: () => 0 }}));
+              out.cashy = planReduction(u, legs, 1e12, cfg, {{ today: {json.dumps(today)}, cash: true, priceOf: () => 1000 }});
               console.log(JSON.stringify(out));
             """
             out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
@@ -580,7 +584,9 @@ class ShortfallTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
         one, total = out.pop("oneToday"), out.pop("total")
-        plans = list(out.values())
+        cashy = out.pop("cashy")
+        self.assertNotIn(2, [r["i"] for r in cashy["rows"]])  # the bought call is never cut
+        plans = out["plans"]
         # half a lot's worth: one lot of today's contract, nothing else
         self.assertTrue(plans[0]["covered"])
         self.assertEqual([(r["i"], r["cut"]) for r in plans[0]["rows"]], [(1, 65)])
@@ -592,10 +598,10 @@ class ShortfallTests(unittest.TestCase):
         for plan, target in zip(plans[:3], [one * 0.5, one * 1.5, total * 0.6]):
             self.assertGreaterEqual(plan["freed"] + 0.5, target)
             self.assertAlmostEqual(plan["start"] - plan["end"], plan["released"], places=2)
-        # more than everything: closes all of it and says it falls short
+        # more than everything: closes every short and says it falls short; the bought call stays
         self.assertFalse(plans[3]["covered"])
-        self.assertAlmostEqual(plans[3]["end"], 0, places=2)
-        self.assertAlmostEqual(plans[3]["freed"], total, places=2)
+        self.assertNotIn(2, [r["i"] for r in plans[3]["rows"]])
+        self.assertEqual(sorted(r["i"] for r in plans[3]["rows"]), [0, 1])
 
 
 class BuildTests(unittest.TestCase):

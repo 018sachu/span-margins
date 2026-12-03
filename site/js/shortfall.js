@@ -4,6 +4,9 @@ import { portfolioMargin } from "./margin.js";
 // Greedy plan: cut one lot at a time, each time the cut that frees the most funds (or, when one cut covers
 // what's left, the smallest cut that does), until the shortfall is covered. Contracts expiring today go first. Freed = margin released (+ option cash flow when counted:
 // selling a bought option brings its premium in, buying back a sold one pays its premium out).
+// bought options are hedges: never sold to cover a shortfall
+export const isLongOption = (p) => p.kind !== "F" && p.qty > 0;
+
 export function planReduction(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf } = {}) {
   const n = positions.length;
   const step = positions.map((p) => {
@@ -36,7 +39,7 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
   let cur = start, freed = 0, released = 0, cashFlow = 0;
   const cut = new Array(n).fill(0), relBy = new Array(n).fill(0), cashBy = new Array(n).fill(0);
   for (let guard = 0; freed < target - 0.5 && guard < 2000; guard++) {
-    const cands = [...Array(n).keys()].filter((i) => rem[i] > 0 && allowed(positions[i], i));
+    const cands = [...Array(n).keys()].filter((i) => rem[i] > 0 && !isLongOption(positions[i]) && allowed(positions[i], i));
     let best = null;
     for (const pass of [true, false]) {           // today's expiries first, then the rest
       for (const i of cands) {

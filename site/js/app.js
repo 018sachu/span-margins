@@ -1,5 +1,5 @@
 import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS } from "./margin.js";
-import { planReduction } from "./shortfall.js";
+import { isLongOption, planReduction } from "./shortfall.js";
 import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
 
 // Exchange: ?ex=mcx in the address, else the last one picked (NSE by default). MCX data is in api/v1/mcx/.
@@ -574,7 +574,7 @@ async function shortfallPage() {
     <h1>Cover a margin shortfall</h1>
     <p class="lede">Enter the shortfall your broker shows. This finds the smallest cuts to your calculator positions that free
       that much, one lot at a time, choosing each time the cut that frees the most. Positions expiring today
-      (${iso2date(S.meta.latest.date)}) are cut first. Uses ${XN}'s ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file.</p>
+      (${iso2date(S.meta.latest.date)}) are cut first. Bought options are never sold. Uses ${XN}'s ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file.</p>
     <div class="grid2">
       <div>
         <div class="card">
@@ -584,7 +584,7 @@ async function shortfallPage() {
           <div id="sfParsed" class="hint"></div>
           <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
             <input type="checkbox" id="sfCash" style="margin-top:3px">
-            <span>Count option cash flow: selling a bought option brings its premium in; buying back a sold option pays its premium out.</span></label>
+            <span>Count option cash flow: buying back a sold option pays its premium out. Bought options are never sold.</span></label>
         </div>
         <div class="card">
           <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions that may be cut</h2>
@@ -608,7 +608,10 @@ async function shortfallPage() {
   const price = (p) => posContract(p)?.p || 0;
   const lotsTxt = (p, units) => (p.lot > 1 ? `${num(units / p.lot, 0)}` : num(units, 0));
   $("#sfPos").innerHTML = `<tr><th></th><th>Contract</th><th>Side</th><th class="num">${S.positions.some((p) => p.lot > 1) ? "Lots" : "Qty"}</th><th class="num">Price</th></tr>` +
-    active.map((p, i) => `<tr class="${p.keep ? "off" : ""}"><td><input type="checkbox" class="sfOk" data-i="${i}"${p.keep ? "" : " checked"} aria-label="May be cut"></td>
+    active.map((p, i) => isLongOption(p)
+      ? `<tr class="off"><td><input type="checkbox" disabled aria-label="Bought options are kept" title="Bought options are kept (hedges), never sold"></td>
+      <td>${posLabel(p)} <span class="muted">· bought option, kept</span></td>`
+      : `<tr class="${p.keep ? "off" : ""}"><td><input type="checkbox" class="sfOk" data-i="${i}"${p.keep ? "" : " checked"} aria-label="May be cut"></td>
       <td>${posLabel(p)}${p.pe === today ? ' <span class="up">· expires today</span>' : ""}</td>
       <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
       <td class="num">${lotsTxt(p, Math.abs(p.qty))}</td><td class="num">${posContract(p) ? num(price(p)) : "–"}</td></tr>`).join("");
@@ -641,7 +644,7 @@ async function shortfallPage() {
     cuts = [...suggested];
     // suggested cuts first (most freed first), then every other position that may be cut
     const freedBy = Object.fromEntries(plan.rows.map((x) => [x.i, x.released + x.cash]));
-    order = active.map((p, i) => i).filter((i) => !active[i].keep)
+    order = active.map((p, i) => i).filter((i) => !active[i].keep && !isLongOption(active[i]))
       .sort((x, y) => (suggested[y] > 0) - (suggested[x] > 0) || (freedBy[y] || 0) - (freedBy[x] || 0) || x - y);
     render();
   }
