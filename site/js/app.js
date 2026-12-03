@@ -159,8 +159,26 @@ async function calculatorPage() {
           <div class="scroll"><table id="posTable"></table></div>
         </div>
       </div>
-      <div class="card" id="result"></div>
+      <div>
+        <div class="card" id="sfQuick">
+          <h2>Margin shortfall?</h2>
+          <div class="toolbar" style="margin:0;gap:8px;flex-wrap:nowrap">
+            <input id="qAmt" inputmode="decimal" autocomplete="off" placeholder="Paste or type the shortfall, e.g. 2,50,000" style="flex:1;min-width:0">
+            <button class="primary" id="qGo">Plan cuts →</button>
+          </div>
+          <div class="hint" style="margin-bottom:0">Finds which positions to cut to free that amount, today's expiries first.</div>
+        </div>
+        <div class="card" id="result"></div>
+      </div>
     </div>`;
+
+  try { $("#qAmt").value = localStorage.getItem(`span-shortfall-${EX}`) || ""; } catch {}
+  const goShortfall = () => {
+    try { localStorage.setItem(`span-shortfall-${EX}`, $("#qAmt").value); } catch {}
+    location.hash = "#/shortfall";
+  };
+  $("#qGo").onclick = goShortfall;
+  $("#qAmt").addEventListener("keydown", (e) => { if (e.key === "Enter") goShortfall(); });
 
   let side = 1;
   const fU = $("#fU"), fKind = $("#fKind"), fPe = $("#fPe"), fK = $("#fK"), fQty = $("#fQty");
@@ -467,14 +485,14 @@ async function renderPositions() {
   const change = (d, verb) => `<span title="Margin required ${Math.abs(d) < 0.5 ? "doesn't change" : `${d > 0 ? "rises" : "falls"} by ${inr(Math.abs(d))}`} if this position is ${verb}">${
     Math.abs(d) < 0.5 ? '<span class="muted">no change</span>' : `<span class="${d > 0 ? "up" : "down"}">${d > 0 ? "▲ +" : "▼ −"}${inr(Math.abs(d))}</span>`}</span>`;
   t.innerHTML = `<tr><th title="Ticked positions count towards the margin"><input type="checkbox" id="posAll" aria-label="Include all positions"${active.length === S.positions.length ? " checked" : ""}></th>
-      <th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num" title="How the total margin changes if you tick or untick that position">If (un)ticked</th><th></th></tr>` +
+      <th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num" title="How the margin required changes if you tick or untick that position">Change</th><th></th></tr>` +
     S.positions.map((p, i) => {
       const ct = posContract(p);
       const q = Math.abs(p.qty);
       return `<tr class="${p.off ? "off" : ""}"><td><input type="checkbox" class="inc" data-i="${i}" aria-label="Include in margin"${p.off ? "" : " checked"}></td>
-        <td>${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
+        <td class="ct">${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
         <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
-        <td class="num nowrap"><input type="number" class="lotin" data-i="${i}" min="1" step="1" value="${p.lot > 1 ? p.lots : q}" aria-label="${p.lot > 1 ? "Lots" : "Quantity"}" title="${p.lot > 1 ? "Lots: type a new number" : "Quantity: type a new number"}">${p.lot > 1 ? ` × ${p.lot}` : ""}</td>
+        <td class="num nowrap"><input type="number" class="lotin" data-i="${i}" min="1" step="1" value="${p.lot > 1 ? p.lots : q}" aria-label="${p.lot > 1 ? "Lots" : "Quantity"}" title="${p.lot > 1 ? "Lots: type a new number" : "Quantity: type a new number"}">${p.lot > 1 ? `<span class="lotsz"> ×${p.lot}</span>` : ""}</td>
         <td class="num">${ct ? num(ct.p) : "–"}</td>
         <td class="num eff">${change(delta[i], p.off ? "ticked" : "unticked")}</td>
         <td><button class="x" data-i="${i}" title="Remove">✕</button></td></tr>`;
@@ -595,49 +613,98 @@ async function shortfallPage() {
       <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
       <td class="num">${lotsTxt(p, Math.abs(p.qty))}</td><td class="num">${posContract(p) ? num(price(p)) : "–"}</td></tr>`).join("");
 
+  const lotOf = (p) => (p.lot > 1 ? p.lot : 1);
+  const unitName = (p) => (p.lot > 1 ? "lots" : "qty");
+  let target = 0, cuts = [], suggested = [], order = [];
+
+  // what a set of cuts (units per active position) does: margin after, released, option cash flow, freed
+  function evalCuts(c) {
+    const after = active.map((p, i) => ({ ...p, qty: Math.sign(p.qty) * (Math.abs(p.qty) - c[i]) })).filter((p) => p.qty);
+    const now = need(portfolioMargin(S.contracts, active, cfg));
+    const end = after.length ? need(portfolioMargin(S.contracts, after, cfg)) : 0;
+    const cashFlow = cashBox.checked ? active.reduce((t, p, i) => t + (p.kind === "F" ? 0 : Math.sign(p.qty) * c[i] * price(p)), 0) : 0;
+    return { now, end, released: now - end, cashFlow, freed: now - end + cashFlow };
+  }
+
   function run() {
-    const target = parseAmount(amt.value);
+    target = parseAmount(amt.value);
     try { localStorage.setItem(AMT_KEY, amt.value); localStorage.setItem(CASH_KEY, cashBox.checked ? "1" : "0"); } catch {}
     $("#sfParsed").textContent = amt.value.trim() ? `Read as ${inr(target)}` : "";
-    const res = $("#sfResult");
-    const now = need(portfolioMargin(S.contracts, active, cfg));
     if (!(target > 0)) {
-      res.innerHTML = `<div class="muted" style="font-size:13px">Margin required now</div><div class="total">${inr(now)}</div>
+      $("#sfResult").innerHTML = `<div class="muted" style="font-size:13px">Margin required now</div><div class="total">${inr(need(portfolioMargin(S.contracts, active, cfg)))}</div>
         <p class="muted">Enter a shortfall to see which positions to cut.</p>`;
       return;
     }
     const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price });
-    const unit = S.positions.some((p) => p.lot > 1) ? "lots" : "qty";
-    res.innerHTML = `
-      <div class="muted" style="font-size:13px">${plan.covered ? "Shortfall covered" : "Can't cover all of it"}</div>
-      <div class="total">${inr(plan.freed)} <span class="muted" style="font-size:15px;font-weight:400">freed of ${inr(target)}</span></div>
-      ${plan.covered ? "" : `<p class="up">Cutting every allowed position that frees funds frees only ${inr(plan.freed)}, ${inr(target - plan.freed)} short. Allow more positions, or add funds.</p>`}
-      <div class="kv">
-        <div>Margin required now</div><div class="v">${inr(plan.start)}</div>
-        <div>After the cuts</div><div class="v">${inr(plan.end)}</div>
-        <div>Margin released</div><div class="v">${inr(plan.released)}</div>
-        ${cashBox.checked ? `<div>Option cash flow</div><div class="v">${plan.cashFlow < 0 ? "−" : "+"}${inr(Math.abs(plan.cashFlow))}</div>` : ""}
+    suggested = active.map(() => 0);
+    for (const x of plan.rows) suggested[x.i] = x.cut;
+    cuts = [...suggested];
+    // suggested cuts first (most freed first), then every other position that may be cut
+    const freedBy = Object.fromEntries(plan.rows.map((x) => [x.i, x.released + x.cash]));
+    order = active.map((p, i) => i).filter((i) => !active[i].keep)
+      .sort((x, y) => (suggested[y] > 0) - (suggested[x] > 0) || (freedBy[y] || 0) - (freedBy[x] || 0) || x - y);
+    render();
+  }
+
+  function render() {
+    const tot = evalCuts(cuts);
+    const short = target - tot.freed;
+    // each row: what the plan frees less without that row's cut (cuts interact through hedges)
+    const rowFreed = cuts.map((c, i) => {
+      if (!c) return 0;
+      const without = [...cuts]; without[i] = 0;
+      return tot.freed - evalCuts(without).freed;
+    });
+    const edited = cuts.some((c, i) => c !== suggested[i]);
+    $("#sfResult").innerHTML = `
+      <div class="muted" style="font-size:13px">${short <= 0.5 ? "Shortfall covered" : "Not covered yet"}${edited ? " · your edits" : " · suggested cuts"}</div>
+      <div class="total">${inr(tot.freed)} <span class="muted" style="font-size:15px;font-weight:400">freed of ${inr(target)}</span></div>
+      ${short > 0.5 ? `<p class="up" style="margin:4px 0 0">${inr(short)} still short.${edited ? "" : " Cutting every allowed position that frees funds isn't enough: allow more positions, or add funds."}</p>`
+        : `<p class="down" style="margin:4px 0 0">${inr(-short)} to spare.</p>`}
+      <div class="kv" style="margin-top:10px">
+        <div>Margin required now</div><div class="v">${inr(tot.now)}</div>
+        <div>After the cuts</div><div class="v">${inr(tot.end)}</div>
+        <div>Margin released</div><div class="v">${inr(tot.released)}</div>
+        ${cashBox.checked ? `<div>Option cash flow</div><div class="v">${tot.cashFlow < 0 ? "−" : "+"}${inr(Math.abs(tot.cashFlow))}</div>` : ""}
       </div>
-      ${plan.rows.length ? `<div class="scroll" style="margin-top:14px"><table>
-        <tr><th>Contract</th><th>Action</th><th class="num">Cut (${unit})</th><th class="num">Left</th><th class="num">Margin released</th>${cashBox.checked ? '<th class="num">Cash flow</th>' : ""}<th class="num">Freed</th></tr>
-        ${plan.rows.map((x) => `<tr><td>${posLabel(x.p)}${x.p.pe === today ? ' <span class="up">· today</span>' : ""}</td>
-          <td><span class="tag ${x.p.qty > 0 ? "s" : "b"}">${x.p.qty > 0 ? "SELL" : "BUY"}</span></td>
-          <td class="num">${lotsTxt(x.p, x.cut)}</td><td class="num">${lotsTxt(x.p, x.left)}</td>
-          <td class="num">${inr(x.released)}</td>${cashBox.checked ? `<td class="num">${x.cash < 0 ? "−" : "+"}${inr(Math.abs(x.cash))}</td>` : ""}
-          <td class="num"><b>${inr(x.released + x.cash)}</b></td></tr>`).join("")}
+      <div class="scroll" style="margin-top:14px"><table id="sfPlan">
+        <tr><th>Contract</th><th>Action</th><th class="num" title="Lots to cut; type any number up to what you hold">Cut / held</th><th class="num">Left</th><th class="num" title="How much less the plan frees without this row's cut">Frees</th></tr>
+        ${order.map((i) => {
+          const p = active[i], lot = lotOf(p), held = Math.abs(p.qty) / lot, c = cuts[i] / lot;
+          return `<tr class="${c ? "" : "off"}"><td class="ct">${posLabel(p)}${p.pe === today ? ' <span class="up">· today</span>' : ""}</td>
+          <td>${c ? `<span class="tag ${p.qty > 0 ? "s" : "b"}">${p.qty > 0 ? "SELL" : "BUY"}</span>` : '<span class="muted">–</span>'}</td>
+          <td class="num nowrap"><input type="number" class="cutin" data-i="${i}" min="0" max="${held}" step="1" value="${c}" aria-label="${unitName(p)} to cut"><span class="muted"> / ${num(held, 0)}</span>${lot > 1 && c ? `<div class="muted" style="font-size:11px">${num(cuts[i], 0)} qty</div>` : ""}</td>
+          <td class="num">${num(held - c, 0)}</td>
+          <td class="num">${c ? `<b>${rowFreed[i] < 0 ? "−" : ""}${inr(Math.abs(rowFreed[i]))}</b>` : ""}</td></tr>`;
+        }).join("")}
       </table></div>
-      <div class="toolbar" style="margin-top:14px"><button class="primary" id="sfApply">Apply to calculator positions</button></div>` : ""}
-      <p class="hint" style="margin-top:14px">Each line's figures are what it freed at the point it was chosen, in that order; cuts
-        interact through hedges and the portfolio's option value. Prices are from the SPAN file, not live quotes.
+      <div class="toolbar" style="margin-top:14px;gap:8px">
+        <button class="primary" id="sfApply"${cuts.some((c) => c) ? "" : " disabled"}>Apply to calculator positions</button>
+        ${edited ? '<button id="sfReset">Back to suggested cuts</button>' : ""}
+        <button id="sfClear">Clear all cuts</button>
+      </div>
+      <p class="hint" style="margin-top:14px">Cut = lots to close (${active.some((p) => p.lot > 1) ? "a lot is the contract's lot size" : "quantities in units"}).
+        Edit any row, up to the lots you hold, and the totals update. "Frees" is how much less the plan frees without that
+        row's cut, so rows don't add up exactly when cuts hedge each other. Prices are from the SPAN file, not live quotes.
         Brokers may require more (their own buffers), so leave some room.</p>`;
-    const btn = $("#sfApply");
-    if (btn) btn.onclick = () => {
-      for (const x of plan.rows) {
-        const p = x.p;
-        if (x.left <= 0) { S.positions.splice(S.positions.indexOf(p), 1); continue; }
-        p.qty = Math.sign(p.qty) * x.left;
-        if (p.lot > 1) p.lots = x.left / p.lot;
-      }
+    $("#sfPlan").querySelectorAll(".cutin").forEach((b) => (b.onchange = () => {
+      const i = +b.dataset.i, p = active[i], lot = lotOf(p), held = Math.abs(p.qty) / lot;
+      const n = Math.min(held, Math.max(0, Math.round(Number(b.value) || 0)));
+      cuts[i] = n * lot;
+      render();
+      const again = $(`#sfPlan .cutin[data-i="${i}"]`);
+      if (again) again.focus();
+    }));
+    if ($("#sfReset")) $("#sfReset").onclick = () => { cuts = [...suggested]; render(); };
+    $("#sfClear").onclick = () => { cuts = active.map(() => 0); render(); };
+    $("#sfApply").onclick = () => {
+      active.forEach((p, i) => {
+        if (!cuts[i]) return;
+        const left = Math.abs(p.qty) - cuts[i];
+        if (left <= 0) { S.positions.splice(S.positions.indexOf(p), 1); return; }
+        p.qty = Math.sign(p.qty) * left;
+        if (p.lot > 1) p.lots = left / p.lot;
+      });
       savePositions();
       location.hash = "#/calculator";
     };
