@@ -60,7 +60,9 @@ def mcx_config(cfg: dict) -> dict:
             "exposure_index_pct": elm, "exposure_stock_pct": elm,
             "exposure_overrides_pct": dict(cfg.get("mcx_elm_overrides_pct", {})),
             # NSE's % of far-month calendar spread rule doesn't apply: MCX's SPAN file rates are used
-            "calendar_spread_index_pct": None, "calendar_spread_stock_pct": None}
+            "calendar_spread_index_pct": None, "calendar_spread_stock_pct": None,
+            # NSE nets long option value across underlyings; the MCX engine keeps each underlying apart
+            "portfolio_option_value": False}
 
 
 # Physical units, in a common base per kind (grams for weights); others only convert to themselves.
@@ -949,7 +951,8 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
                                      and not any(k.isdigit() for k in lots.get(sym, {}))),
         "config": {**{k: cfg[k] for k in ("index_underlyings", "exposure_index_pct", "exposure_stock_pct",
                                             "exposure_overrides_pct", "calendar_spread_index_pct",
-                                            "calendar_spread_stock_pct") if cfg.get(k) is not None},
+                                            "calendar_spread_stock_pct", "portfolio_option_value")
+                      if cfg.get(k) is not None},
                    "as_of": latest["date"].replace("-", "")},
         "exposureFile": exposure_file,
         "contractElmFile": contract_elm_file,

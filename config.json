@@ -15,6 +15,7 @@
   "exposure_overrides_pct": {},
   "calendar_spread_index_pct": 1.75,
   "calendar_spread_stock_pct": 2.2,
+  "portfolio_option_value": true,
   "history_days": 25,
   "mcx_elm_pct": 1.0,
   "mcx_elm_overrides_pct": {},

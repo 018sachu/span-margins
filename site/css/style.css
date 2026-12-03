@@ -73,6 +73,7 @@ tr:last-child td { border-bottom: none; }
 .x { border: none; background: none; color: var(--dim); padding: 2px 6px; }
 #posTable input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 #posTable tr.off td:not(:first-child):not(.eff):not(:last-child) { opacity: .45; }
+#posTable .lotin { width: 64px; padding: 4px 6px; text-align: right; font: inherit; }
 #posTable td.eff { font-size: 12.5px; white-space: nowrap; }
 #posTable th, #posTable td { padding-left: 7px; padding-right: 7px; }
 #posTable th:first-child, #posTable td:first-child { padding-left: 2px; }

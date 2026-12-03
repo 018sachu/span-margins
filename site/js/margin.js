@@ -14,6 +14,9 @@ export const DEFAULT_CONFIG = {
   calendar_spread_index_pct: null, // NSE: 1.75 (config.json); null = the SPAN file's flat rate (MCX)
   calendar_spread_stock_pct: null, // NSE: 2.2
   as_of: null, // YYYYMMDD of the SPAN file: legs expiring that day form no calendar spread (NSE)
+  // NSE: SPAN margin = SPAN risk requirement less the net option value of the whole portfolio, so a long
+  // option's value in one underlying offsets risk in another. false = floor each underlying at zero (MCX).
+  portfolio_option_value: false,
 };
 
 // NSE calendar spread charge, as a fraction of the far-month leg's value; null when not configured
@@ -231,13 +234,14 @@ export function underlyingMargin(sym, under, positions, cfg) {
   const scan = Math.max(0, ...scen);
   const [spread, spreadsUsed] = spreadCharge(under, deltas, pct, asOf);
   const som = shortOpts * (under.som || 0);
-  const span = Math.max(0, Math.max(scan + spread, som) + premiumRecv - longOptValue);
+  const spanRaw = Math.max(scan + spread, som) + premiumRecv - longOptValue; // below zero: spare long option value
+  const span = Math.max(0, spanRaw);
   let worst = 0;
   for (let i = 1; i < 16; i++) if (scen[i] > scen[worst]) worst = i;
   const otherMargins = other.additional + other.special + other.tender + other.delivery;
   return {
     underlying: sym, scan, worstScenario: worst + 1, scenarios: scen, spread, spreadsUsed, calendarFutures, som,
-    longOptionValue: longOptValue, span, exposure, exposureRatePct: notional ? (exposure / notional) * 100 : rate * 100,
+    longOptionValue: longOptValue, span, spanRaw, exposure, exposureRatePct: notional ? (exposure / notional) * 100 : rate * 100,
     ...other, otherMargins,
     premiumPaid, premiumReceived: premiumRecv, total: span + exposure + otherMargins + premiumPaid, missing,
   };
@@ -261,12 +265,19 @@ export function portfolioMargin(unders, positions, cfg) {
     return r;
   });
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
+  let span = sum("span"), total = sum("total"), optionValueOffset = 0;
+  if (cfg.portfolio_option_value && rows.length) {
+    const net = Math.max(0, sum("spanRaw"));
+    optionValueOffset = span - net;
+    total -= optionValueOffset;
+    span = net;
+  }
   return {
     byUnderlying: rows,
-    span: sum("span"), exposure: sum("exposure"), premiumPaid: sum("premiumPaid"),
+    span, exposure: sum("exposure"), premiumPaid: sum("premiumPaid"),
     additional: sum("additional"), special: sum("special"), tender: sum("tender"), delivery: sum("delivery"),
     otherMargins: sum("otherMargins"),
-    premiumReceived: sum("premiumReceived"), total: sum("total"),
+    premiumReceived: sum("premiumReceived"), total, optionValueOffset,
   };
 }
 

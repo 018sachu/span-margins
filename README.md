@@ -65,7 +65,7 @@ end-of-day (`s`). Each one gives, for every contract, the profit or loss of one 
 
 1. **Scan risk.** Add up qty × risk array across all positions, then take the worst of the 16 scenarios. Hedges offset here.
 2. **Calendar spread charge.** For futures across expiries, at the flat rate in the file.
-3. **SPAN** = max(scan risk + spread charge, short-option minimum) + value of short options − value of long options (floored at 0).
+3. **SPAN** = max(scan risk + spread charge, short-option minimum) + value of short options − value of long options (floored at 0) per underlying. NSE (`portfolio_option_value: true`) nets this across the whole portfolio: total SPAN = max(0, Σ underlyings before the floor), so spare long option value in one underlying cuts the SPAN of others. MCX floors each underlying.
 4. **Exposure margin.** Rate × notional on futures and short options. Stocks use NSE's daily exposure file
    (`ael_DDMMYYYY.csv`, including additional ELM); indices use `exposure_index_pct` (2%). Without the file,
    stocks fall back to `exposure_stock_pct` (3.5%).

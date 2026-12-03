@@ -43,6 +43,9 @@ DEFAULT_CONFIG = {
     "calendar_spread_index_pct": None,  # NSE: 1.75 (config.json); None = the SPAN file's flat rate (MCX)
     "calendar_spread_stock_pct": None,  # NSE: 2.2
     "as_of": None,  # YYYYMMDD of the SPAN file: legs expiring that day form no calendar spread (NSE)
+    # NSE: SPAN margin = SPAN risk requirement less the net option value of the whole portfolio, so a long
+    # option's value in one underlying offsets risk in another. False = floor each underlying at zero (MCX).
+    "portfolio_option_value": False,
 }
 
 
@@ -270,7 +273,8 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
     scan = max(0.0, max(scen))
     spread, spreads_used = spread_charge(under, deltas, pct, as_of)
     som = short_opts * under.get("som", 0.0)
-    span = max(0.0, max(scan + spread, som) + premium_recv - long_opt_value)
+    span_raw = max(scan + spread, som) + premium_recv - long_opt_value  # below zero: spare long option value
+    span = max(0.0, span_raw)
     worst = max(range(16), key=lambda i: scen[i])
     return {
         "underlying": sym,
@@ -283,6 +287,7 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
         "som": som,
         "longOptionValue": long_opt_value,
         "span": span,
+        "spanRaw": span_raw,
         "exposure": exposure,
         "exposureRatePct": exposure / notional * 100 if notional else rate * 100,
         **other,
@@ -313,4 +318,10 @@ def portfolio_margin(snapshot: dict, positions: list[dict], cfg: dict | None = N
         rows.append(r)
     tot = {k: sum(r[k] for r in rows) for k in ("span", "exposure", "additional", "special", "tender", "delivery",
                                                "otherMargins", "premiumPaid", "premiumReceived", "total")}
+    tot["optionValueOffset"] = 0.0
+    if cfg.get("portfolio_option_value") and rows:
+        span = max(0.0, sum(r["spanRaw"] for r in rows))
+        tot["optionValueOffset"] = tot["span"] - span
+        tot["total"] -= tot["optionValueOffset"]
+        tot["span"] = span
     return {"byUnderlying": rows, **tot}

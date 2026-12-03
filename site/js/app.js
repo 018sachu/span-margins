@@ -1,4 +1,5 @@
 import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS } from "./margin.js";
+import { planReduction } from "./shortfall.js";
 import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
 
 // Exchange: ?ex=mcx in the address, else the last one picked (NSE by default). MCX data is in api/v1/mcx/.
@@ -87,10 +88,19 @@ function loadPositions() {
 function savePositions() {
   try { localStorage.setItem(POS_KEY, JSON.stringify(S.positions)); } catch {}
 }
+// margin the broker blocks: premium on bought options is paid already, so it's shown apart, not in this
+const need = (r) => r.total - r.premiumPaid;
+const posLabel = (p) => `${esc(p.u)} ${pe2date(p.pe)}${isBse(p.u, p.pe) ? " (BSE)" : ""} ${p.kind === "F" ? "FUT" : strk(p.k) + (p.kind === "C" ? " CE" : " PE")}`;
+// NSE nets long option value across underlyings (also before the data's meta carries the setting)
+const marginCfg = () => ({ portfolio_option_value: !MCX, ...S.meta.config });
+const posContract = (p) => {
+  const c = S.contracts[p.u];
+  return c && (p.kind === "F" ? c.futures.find((f) => f.pe === p.pe) : c.options.find((o) => o.pe === p.pe && o.o === p.kind && o.k === p.k));
+};
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 // ------------------------------------------------------------------ router
-const routes = { calculator: calculatorPage, changes: changesPage, bod: bodPage, history: historyPage, data: dataPage };
+const routes = { calculator: calculatorPage, shortfall: shortfallPage, changes: changesPage, bod: bodPage, history: historyPage, data: dataPage };
 async function route() {
   const [name, arg] = location.hash.replace(/^#\/?/, "").split("/");
   const page = routes[name] ? name : "calculator";
@@ -445,53 +455,59 @@ async function renderPositions() {
     return;
   }
   await Promise.all([...new Set(S.positions.map((p) => p.u))].map(contracts));
-  const label = (p) => `${esc(p.u)} ${pe2date(p.pe)}${isBse(p.u, p.pe) ? " (BSE)" : ""} ${p.kind === "F" ? "FUT" : strk(p.k) + (p.kind === "C" ? " CE" : " PE")}`;
-  const cfg = S.meta.config;
+  const label = posLabel;
+  const cfg = marginCfg();
   // Ticked positions count towards the margin; unticked ones (p.off) stay in the list for what-if checks.
   const active = S.positions.filter((p) => !p.off);
-  const marginOf = (list) => (list.length ? portfolioMargin(S.contracts, list, cfg).total : 0);
+  const marginOf = (list) => (list.length ? need(portfolioMargin(S.contracts, list, cfg)) : 0);
   const r = portfolioMargin(S.contracts, active, cfg);
   // what ticking or unticking each row would do to the total: removing a hedge leg can raise it
-  const delta = S.positions.map((p) => (p.off ? marginOf([...active, p]) : marginOf(active.filter((x) => x !== p))) - r.total);
-  const change = (d, verb) => `<span title="Total margin ${Math.abs(d) < 0.5 ? "doesn't change" : `${d > 0 ? "rises" : "falls"} by ${inr(Math.abs(d))}`} if this position is ${verb}">${
+  const req = need(r);
+  const delta = S.positions.map((p) => (p.off ? marginOf([...active, p]) : marginOf(active.filter((x) => x !== p))) - req);
+  const change = (d, verb) => `<span title="Margin required ${Math.abs(d) < 0.5 ? "doesn't change" : `${d > 0 ? "rises" : "falls"} by ${inr(Math.abs(d))}`} if this position is ${verb}">${
     Math.abs(d) < 0.5 ? '<span class="muted">no change</span>' : `<span class="${d > 0 ? "up" : "down"}">${d > 0 ? "▲ +" : "▼ −"}${inr(Math.abs(d))}</span>`}</span>`;
   t.innerHTML = `<tr><th title="Ticked positions count towards the margin"><input type="checkbox" id="posAll" aria-label="Include all positions"${active.length === S.positions.length ? " checked" : ""}></th>
       <th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num" title="How the total margin changes if you tick or untick that position">If (un)ticked</th><th></th></tr>` +
     S.positions.map((p, i) => {
-      const c = S.contracts[p.u];
-      const ct = p.kind === "F" ? c.futures.find((f) => f.pe === p.pe) : c.options.find((o) => o.pe === p.pe && o.o === p.kind && o.k === p.k);
+      const ct = posContract(p);
       const q = Math.abs(p.qty);
       return `<tr class="${p.off ? "off" : ""}"><td><input type="checkbox" class="inc" data-i="${i}" aria-label="Include in margin"${p.off ? "" : " checked"}></td>
         <td>${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
         <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
-        <td class="num">${p.lot > 1 ? `${p.lots} × ${p.lot}` : num(q, 0)}</td>
+        <td class="num nowrap"><input type="number" class="lotin" data-i="${i}" min="1" step="1" value="${p.lot > 1 ? p.lots : q}" aria-label="${p.lot > 1 ? "Lots" : "Quantity"}" title="${p.lot > 1 ? "Lots: type a new number" : "Quantity: type a new number"}">${p.lot > 1 ? ` × ${p.lot}` : ""}</td>
         <td class="num">${ct ? num(ct.p) : "–"}</td>
         <td class="num eff">${change(delta[i], p.off ? "ticked" : "unticked")}</td>
         <td><button class="x" data-i="${i}" title="Remove">✕</button></td></tr>`;
     }).join("");
-  const redraw = () => { S.prevTotal = r.total; savePositions(); renderPositions(); };
+  const redraw = () => { S.prevTotal = req; savePositions(); renderPositions(); };
   t.querySelectorAll(".x").forEach((b) => (b.onclick = () => { S.positions.splice(+b.dataset.i, 1); redraw(); }));
   t.querySelectorAll(".inc").forEach((b) => (b.onchange = () => { S.positions[+b.dataset.i].off = !b.checked; redraw(); }));
+  t.querySelectorAll(".lotin").forEach((b) => (b.onchange = () => {
+    const p = S.positions[+b.dataset.i], n = Math.max(1, Math.round(Number(b.value) || 1));
+    if (p.lot > 1) p.lots = n;
+    p.qty = Math.sign(p.qty) * n * (p.lot > 1 ? p.lot : 1);
+    redraw();
+  }));
   $("#posAll").onchange = (e) => { S.positions.forEach((p) => (p.off = !e.target.checked)); redraw(); };
   // the total's change from the last tick, untick or removal
-  const moved = S.prevTotal != null ? r.total - S.prevTotal : 0;
+  const moved = S.prevTotal != null ? req - S.prevTotal : 0;
   S.prevTotal = null;
 
   if (!active.length) {
-    $("#result").innerHTML = `<div class="muted" style="font-size:13px">Total margin required</div><div class="total">${inr(0)}</div>
+    $("#result").innerHTML = `<div class="muted" style="font-size:13px">Margin required</div><div class="total">${inr(0)}</div>
       <p class="muted">No positions ticked. Tick a position to include it in the margin.</p>`;
     return;
   }
   // a spread's charge as a share of its far leg's price, for the label (NSE: 1.75% index, 2.2% stock)
   const legPriceOf = (u, x) => legPrice(S.contracts[u.underlying], [...x.legs].sort().at(-1));
-  const solo = active.reduce((s, p) => s + portfolioMargin(S.contracts, [p], cfg).total, 0);
-  const benefit = solo - r.total;
+  const solo = active.reduce((s, p) => s + need(portfolioMargin(S.contracts, [p], cfg)), 0);
+  const benefit = solo - req;
   // MCX: margins MCX adds on top of SPAN and ELM (from its daily margin file), shown only when non-zero
   const OTHER = [["tender", "Tender margin"], ["additional", "Additional margin"], ["special", "Special margin"], ["delivery", "Delivery margin"]];
   const otherLines = (x, cls = "") => OTHER.filter(([k]) => x[k] > 0.005)
     .map(([k, label]) => `<div class="${cls}">${label}</div><div class="v ${cls}">${inr(x[k])}</div>`).join("");
   const rows = r.byUnderlying.map((u) => `
-    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b>${u.expiringToday ? ` <span class="muted" title="SEBI: on expiry day, contracts expiring that day get no margin benefit from positions in other expiries">· expiring today, no benefit from other expiries</span>` : ""}</div><div class="v"><b>${inr(u.total)}</b></div>
+    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b>${u.expiringToday ? ` <span class="muted" title="SEBI: on expiry day, contracts expiring that day get no margin benefit from positions in other expiries">· expiring today, no benefit from other expiries</span>` : ""}</div><div class="v"><b>${inr(u.total - u.premiumPaid)}</b></div>
       <div class="sub">Scan risk (worst of 16 scenarios)</div><div class="v sub">${inr(u.scan)}</div>
       <div class="sub" colspan="2" style="grid-column:span 2;padding-left:24px;font-size:12px">Worst case: ${SCENARIOS[u.worstScenario - 1]}</div>
       ${u.spread ? `<div class="sub">Calendar spread charge${MCX ? "" : ` (${u.spreadsUsed.map((x) => `${num(x.rate / legPriceOf(u, x) * 100, 2)}% of far month`).filter((v, i, a) => a.indexOf(v) === i).join(", ")})`}</div><div class="v sub">${inr(u.spread)}</div>` : ""}
@@ -500,17 +516,18 @@ async function renderPositions() {
       ${u.longOptionValue ? `<div class="sub">Less long option value</div><div class="v sub">−${inr(u.longOptionValue)}</div>` : ""}
       <div class="sub">${EXPO} @ ${num(u.exposureRatePct, 2)}%</div><div class="v sub">${inr(u.exposure)}</div>
       ${otherLines(u, "sub")}
-      ${u.premiumPaid ? `<div class="sub">Premium payable</div><div class="v sub">${inr(u.premiumPaid)}</div>` : ""}
+      ${u.premiumPaid ? `<div class="sub muted">Premium on buys (paid, not in margin)</div><div class="v sub muted">${inr(u.premiumPaid)}</div>` : ""}
     </div>`).join("");
   $("#result").innerHTML = `
-    <div class="muted" style="font-size:13px">Total margin required${active.length < S.positions.length ? ` · ${active.length} of ${S.positions.length} positions ticked` : ""}</div>
-    <div class="total">${inr(r.total)}</div>
-    ${Math.abs(moved) >= 0.5 ? `<div class="moved"><span class="${moved > 0 ? "up" : "down"}">${moved > 0 ? "▲ Up" : "▼ Down"} ${inr(Math.abs(moved))}</span> <span class="muted">from ${inr(r.total - moved)} before your last change</span></div>` : ""}
+    <div class="muted" style="font-size:13px">Margin required${active.length < S.positions.length ? ` · ${active.length} of ${S.positions.length} positions ticked` : ""}</div>
+    <div class="total">${inr(req)}</div>
+    ${Math.abs(moved) >= 0.5 ? `<div class="moved"><span class="${moved > 0 ? "up" : "down"}">${moved > 0 ? "▲ Up" : "▼ Down"} ${inr(Math.abs(moved))}</span> <span class="muted">from ${inr(req - moved)} before your last change</span></div>` : ""}
     <div class="kv">
       <div>${MCX ? "Initial margin (SPAN)" : "SPAN margin"}</div><div class="v">${inr(r.span)}</div>
+      ${r.optionValueOffset > 0.5 ? `<div class="sub" title="NSE: total SPAN margin is the SPAN risk requirement less the net option value of the whole portfolio, so spare long option value in one underlying (its SPAN below zero) cuts the SPAN margin of the others, down to zero at most">Long option value used across underlyings</div><div class="v sub">−${inr(r.optionValueOffset)}</div>` : ""}
       <div>${MCX ? "Extreme loss margin" : "Exposure margin"}</div><div class="v">${inr(r.exposure)}</div>
       ${MCX ? OTHER.map(([key, label]) => `<div>${label}</div><div class="v">${inr(r[key])}</div>`).join("") : otherLines(r)}
-      <div>Premium payable (buys)</div><div class="v">${inr(r.premiumPaid)}</div>
+      <div class="muted" title="Bought options are paid for in full when bought, so their premium isn't blocked as margin">Premium on buys (paid already, not in margin)</div><div class="v muted">${inr(r.premiumPaid)}</div>
       <div class="muted">Premium receivable (sells, cash flow)</div><div class="v muted">${inr(r.premiumReceived)}</div>
     </div>
     ${benefit > 1 ? `<div class="benefit">Hedge benefit: <b>${inr(benefit)}</b> less than placing each leg on its own (${inr(solo)}).</div>` : ""}
@@ -520,6 +537,121 @@ async function renderPositions() {
         ? `Estimate from MCX's SPAN file, with ELM, tender, additional, special${S.meta.includeDelivery ? " and delivery" : ""} margins from MCX's daily margin file (<code>${esc(S.meta.marginFile)}</code>). Not included: credits between related commodities (e.g. GOLD vs GOLDM). Brokers may add their own buffers.`
         : "Estimate from MCX's SPAN file. MCX's daily margin file wasn't loaded, so ELM is a flat rate and tender, additional, special and delivery margins are missing. Brokers may add their own buffers.")
       : `Estimate from NSE's SPAN file${S.meta.contractElmFile ? ", with each contract's ELM from NSE's contract-wise ELM file (higher for far out-of-the-money options and on expiry day)" : ""}. Brokers may add extra margin (peak-margin buffers, their own risk add-ons).`}</p>`;
+}
+
+// ------------------------------------------------------------------ shortfall: which positions to cut
+// "2,50,000", "₹2.5L", "-250000.00", "1.2 cr" → rupees (a broker's shortfall may come with a minus sign)
+function parseAmount(s) {
+  const t = String(s || "").toLowerCase().replace(/[₹,\s]|rs\.?|inr/g, "");
+  const m = t.match(/(\d*\.?\d+)(cr|crore|crores|l|lac|lacs|lakh|lakhs|k)?/);
+  if (!m) return 0;
+  const mult = { cr: 1e7, crore: 1e7, crores: 1e7, l: 1e5, lac: 1e5, lacs: 1e5, lakh: 1e5, lakhs: 1e5, k: 1e3 }[m[2]] || 1;
+  return Number(m[1]) * mult;
+}
+
+async function shortfallPage() {
+  const AMT_KEY = `span-shortfall-${EX}`, CASH_KEY = `span-shortfall-cash-${EX}`;
+  const today = S.meta.latest.date.replace(/-/g, "");
+  app.innerHTML = `
+    <h1>Cover a margin shortfall</h1>
+    <p class="lede">Enter the shortfall your broker shows. This finds the smallest cuts to your calculator positions that free
+      that much, one lot at a time, choosing each time the cut that frees the most. Positions expiring today
+      (${iso2date(S.meta.latest.date)}) are cut first. Uses ${XN}'s ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file.</p>
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h2>Shortfall</h2>
+          <label for="sfAmt" class="hint" style="display:block;margin:0 0 6px">Amount to free (type or paste: 2,50,000 · 2.5L · -250000)</label>
+          <input id="sfAmt" inputmode="decimal" autocomplete="off" style="width:100%;font-size:18px" placeholder="₹ shortfall">
+          <div id="sfParsed" class="hint"></div>
+          <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
+            <input type="checkbox" id="sfCash" style="margin-top:3px">
+            <span>Count option cash flow: selling a bought option brings its premium in; buying back a sold option pays its premium out.</span></label>
+        </div>
+        <div class="card">
+          <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions that may be cut</h2>
+            <a href="#/calculator" style="font-size:13px">Edit positions</a></div>
+          <p class="hint" style="margin-top:0">The ticked positions from the calculator. Untick any you want to keep whole.</p>
+          <div class="scroll"><table id="sfPos"></table></div>
+        </div>
+      </div>
+      <div class="card" id="sfResult"></div>
+    </div>`;
+  const active = S.positions.filter((p) => !p.off);
+  if (!active.length) {
+    $("#sfPos").innerHTML = `<tr><td class="empty">No positions. <a href="#/calculator">Add or upload them in the calculator</a> first.</td></tr>`;
+    $("#sfResult").innerHTML = `<div class="muted">The plan appears here.</div>`;
+    return;
+  }
+  await Promise.all([...new Set(active.map((p) => p.u))].map(contracts));
+  const cfg = marginCfg();
+  const amt = $("#sfAmt"), cashBox = $("#sfCash");
+  try { amt.value = localStorage.getItem(AMT_KEY) || ""; cashBox.checked = localStorage.getItem(CASH_KEY) !== "0"; } catch { cashBox.checked = true; }
+  const price = (p) => posContract(p)?.p || 0;
+  const lotsTxt = (p, units) => (p.lot > 1 ? `${num(units / p.lot, 0)}` : num(units, 0));
+  $("#sfPos").innerHTML = `<tr><th></th><th>Contract</th><th>Side</th><th class="num">${S.positions.some((p) => p.lot > 1) ? "Lots" : "Qty"}</th><th class="num">Price</th></tr>` +
+    active.map((p, i) => `<tr class="${p.keep ? "off" : ""}"><td><input type="checkbox" class="sfOk" data-i="${i}"${p.keep ? "" : " checked"} aria-label="May be cut"></td>
+      <td>${posLabel(p)}${p.pe === today ? ' <span class="up">· expires today</span>' : ""}</td>
+      <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
+      <td class="num">${lotsTxt(p, Math.abs(p.qty))}</td><td class="num">${posContract(p) ? num(price(p)) : "–"}</td></tr>`).join("");
+
+  function run() {
+    const target = parseAmount(amt.value);
+    try { localStorage.setItem(AMT_KEY, amt.value); localStorage.setItem(CASH_KEY, cashBox.checked ? "1" : "0"); } catch {}
+    $("#sfParsed").textContent = amt.value.trim() ? `Read as ${inr(target)}` : "";
+    const res = $("#sfResult");
+    const now = need(portfolioMargin(S.contracts, active, cfg));
+    if (!(target > 0)) {
+      res.innerHTML = `<div class="muted" style="font-size:13px">Margin required now</div><div class="total">${inr(now)}</div>
+        <p class="muted">Enter a shortfall to see which positions to cut.</p>`;
+      return;
+    }
+    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price });
+    const unit = S.positions.some((p) => p.lot > 1) ? "lots" : "qty";
+    res.innerHTML = `
+      <div class="muted" style="font-size:13px">${plan.covered ? "Shortfall covered" : "Can't cover all of it"}</div>
+      <div class="total">${inr(plan.freed)} <span class="muted" style="font-size:15px;font-weight:400">freed of ${inr(target)}</span></div>
+      ${plan.covered ? "" : `<p class="up">Cutting every allowed position that frees funds frees only ${inr(plan.freed)}, ${inr(target - plan.freed)} short. Allow more positions, or add funds.</p>`}
+      <div class="kv">
+        <div>Margin required now</div><div class="v">${inr(plan.start)}</div>
+        <div>After the cuts</div><div class="v">${inr(plan.end)}</div>
+        <div>Margin released</div><div class="v">${inr(plan.released)}</div>
+        ${cashBox.checked ? `<div>Option cash flow</div><div class="v">${plan.cashFlow < 0 ? "−" : "+"}${inr(Math.abs(plan.cashFlow))}</div>` : ""}
+      </div>
+      ${plan.rows.length ? `<div class="scroll" style="margin-top:14px"><table>
+        <tr><th>Contract</th><th>Action</th><th class="num">Cut (${unit})</th><th class="num">Left</th><th class="num">Margin released</th>${cashBox.checked ? '<th class="num">Cash flow</th>' : ""}<th class="num">Freed</th></tr>
+        ${plan.rows.map((x) => `<tr><td>${posLabel(x.p)}${x.p.pe === today ? ' <span class="up">· today</span>' : ""}</td>
+          <td><span class="tag ${x.p.qty > 0 ? "s" : "b"}">${x.p.qty > 0 ? "SELL" : "BUY"}</span></td>
+          <td class="num">${lotsTxt(x.p, x.cut)}</td><td class="num">${lotsTxt(x.p, x.left)}</td>
+          <td class="num">${inr(x.released)}</td>${cashBox.checked ? `<td class="num">${x.cash < 0 ? "−" : "+"}${inr(Math.abs(x.cash))}</td>` : ""}
+          <td class="num"><b>${inr(x.released + x.cash)}</b></td></tr>`).join("")}
+      </table></div>
+      <div class="toolbar" style="margin-top:14px"><button class="primary" id="sfApply">Apply to calculator positions</button></div>` : ""}
+      <p class="hint" style="margin-top:14px">Each line's figures are what it freed at the point it was chosen, in that order; cuts
+        interact through hedges and the portfolio's option value. Prices are from the SPAN file, not live quotes.
+        Brokers may require more (their own buffers), so leave some room.</p>`;
+    const btn = $("#sfApply");
+    if (btn) btn.onclick = () => {
+      for (const x of plan.rows) {
+        const p = x.p;
+        if (x.left <= 0) { S.positions.splice(S.positions.indexOf(p), 1); continue; }
+        p.qty = Math.sign(p.qty) * x.left;
+        if (p.lot > 1) p.lots = x.left / p.lot;
+      }
+      savePositions();
+      location.hash = "#/calculator";
+    };
+  }
+  amt.addEventListener("input", run);
+  cashBox.addEventListener("change", run);
+  $("#sfPos").querySelectorAll(".sfOk").forEach((b) => (b.onchange = () => {
+    const p = active[+b.dataset.i];
+    p.keep = !b.checked;
+    b.closest("tr").classList.toggle("off", p.keep);
+    savePositions();
+    run();
+  }));
+  run();
 }
 
 // ------------------------------------------------------------------ changes
@@ -933,7 +1065,7 @@ async function dataPage() {
       ⅓, ⅔ and the full price-scan range, volatility up or down, plus two extreme moves.</p>
       <p>For a portfolio, each scenario's losses are added across all positions in the same underlying, and the worst
       scenario is the <b>scan risk</b>. That's why hedges cut the margin: a long put gains in the same scenarios where a
-      short future loses. A <b>calendar spread charge</b> is added for futures across expiries${MCX ? "" : ` (${num(S.meta.config.calendar_spread_index_pct ?? 1.75, 2)}% of the far month contract for index derivatives, ${num(S.meta.config.calendar_spread_stock_pct ?? 2.2, 2)}% for stock derivatives; on expiry day, contracts expiring that day are margined on their own, with no benefit from other expiries; exposure margin on only a third of the far month future)`}, and SPAN adds the short option value and credits the long option value. ${MCX
+      short future loses. A <b>calendar spread charge</b> is added for futures across expiries${MCX ? "" : ` (${num(S.meta.config.calendar_spread_index_pct ?? 1.75, 2)}% of the far month contract for index derivatives, ${num(S.meta.config.calendar_spread_stock_pct ?? 2.2, 2)}% for stock derivatives; on expiry day, contracts expiring that day are margined on their own, with no benefit from other expiries; exposure margin on only a third of the far month future)`}, and SPAN adds the short option value and credits the long option value.${MCX ? "" : ` The long option value is netted across the whole portfolio: where an underlying's long options are worth more than its risk, the rest reduces the SPAN margin of the other underlyings (total SPAN can't go below zero).`} ${MCX
         ? `MCX options are on futures, so an option's delta counts in its future's month, and calendar spreads are formed
       between long and short positions within the expiry ranges the file names. <b>Extreme loss margin</b> is added on futures
       and short options at ${num(S.meta.config.exposure_stock_pct ?? 1, 2)}% (MCX's minimum), charged on the futures price.

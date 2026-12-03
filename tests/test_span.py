@@ -118,6 +118,27 @@ class MarginTests(unittest.TestCase):
         self.assertEqual(r["exposure"], 0)
         self.assertGreater(r["premiumPaid"], 0)
 
+    def test_portfolio_option_value(self):
+        """NSE: SPAN margin = SPAN risk requirement less the whole portfolio's net option value."""
+        n = self.snap["underlyings"]["NIFTY"]
+        deep = min(o["k"] for o in n["options"] if o["pe"] == self.pe and o["o"] == "C")
+        rel = self.snap["underlyings"]["RELIANCE"]["futures"][0]["pe"]
+        legs = [{"u": "NIFTY", "kind": "C", "pe": self.pe, "k": deep, "qty": LOT},
+                {"u": "RELIANCE", "kind": "F", "pe": rel, "qty": -500}]
+        apart = portfolio_margin(self.snap, legs)
+        net = portfolio_margin(self.snap, legs, {"portfolio_option_value": True})
+        raw = sum(r["spanRaw"] for r in net["byUnderlying"])
+        self.assertLess(apart["byUnderlying"][0]["spanRaw"], 0)  # spare long option value in NIFTY
+        self.assertEqual(apart["optionValueOffset"], 0)
+        self.assertAlmostEqual(net["span"], max(0.0, raw), places=2)
+        self.assertAlmostEqual(net["optionValueOffset"], apart["span"] - net["span"], places=2)
+        self.assertAlmostEqual(net["total"], apart["total"] - net["optionValueOffset"], places=2)
+        self.assertGreater(net["optionValueOffset"], 0)
+        # a long option alone still never makes the margin negative
+        alone = portfolio_margin(self.snap, legs[:1], {"portfolio_option_value": True})
+        self.assertEqual(alone["span"], 0)
+        self.assertAlmostEqual(alone["total"], alone["premiumPaid"], places=2)
+
 
 MCX_FIXTURE = ROOT / "tests" / "fixtures" / "MCXRPF-20261130-0300-01-I.spn"  # GOLD + CRUDEOIL, a few strikes
 MCX_MARGINS = ROOT / "tests" / "fixtures" / "DailyMargin_20261130140456.csv"  # MCX's daily margin file, FileIDs 1-3
@@ -525,6 +546,58 @@ class ContractElmTests(unittest.TestCase):
         self.assertAlmostEqual(float(out.stdout), py, places=2)
 
 
+class ShortfallTests(unittest.TestCase):
+    """site/js/shortfall.js: cuts free at least the shortfall, contracts expiring today go first."""
+
+    def test_plan_cuts_today_first_and_covers(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        from build import compact_contracts
+        n = parse_span(FIXTURE)["underlyings"]["NIFTY"]
+        pes = sorted({o["pe"] for o in n["options"]})
+        today, later = pes[0], pes[1]
+        k = lambda pe: min((o["k"] for o in n["options"] if o["pe"] == pe), key=lambda x: abs(x - n["spot"]))
+        legs = [{"u": "NIFTY", "kind": "C", "pe": later, "k": k(later), "qty": -650, "lot": 65, "lots": 10},
+                {"u": "NIFTY", "kind": "P", "pe": today, "k": k(today), "qty": -130, "lot": 65, "lots": 2}]
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "NIFTY.json").write_text(json.dumps(compact_contracts(n)))
+            js = f"""
+              import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+              import {{ planReduction }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+              import fs from "fs";
+              const u = {{ NIFTY: expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(tmp / "NIFTY.json"))}))) }};
+              const legs = {json.dumps(legs)}, cfg = {{ as_of: {json.dumps(today)}, calendar_spread_index_pct: 1.75 }};
+              const need = (l) => {{ const r = portfolioMargin(u, l, cfg); return r.total - r.premiumPaid; }};
+              const oneToday = need(legs) - need([legs[0], {{ ...legs[1], qty: -65 }}]);
+              const out = {{ oneToday, total: need(legs) }};
+              for (const t of [oneToday * 0.5, oneToday * 1.5, need(legs) * 0.6, need(legs) * 2])
+                out[t] = planReduction(u, legs, t, cfg, {{ today: {json.dumps(today)}, cash: false }});
+              console.log(JSON.stringify(out));
+            """
+            out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                            text=True, check=True).stdout)
+        finally:
+            shutil.rmtree(tmp)
+        one, total = out.pop("oneToday"), out.pop("total")
+        plans = list(out.values())
+        # half a lot's worth: one lot of today's contract, nothing else
+        self.assertTrue(plans[0]["covered"])
+        self.assertEqual([(r["i"], r["cut"]) for r in plans[0]["rows"]], [(1, 65)])
+        # 1.5 lots' worth: today's position goes first (both lots), the later one only if still needed
+        self.assertTrue(plans[1]["covered"])
+        self.assertEqual(plans[1]["rows"][0]["i"], 1)
+        today_row = next(r for r in plans[1]["rows"] if r["i"] == 1)
+        self.assertEqual(today_row["cut"], 130)
+        for plan, target in zip(plans[:3], [one * 0.5, one * 1.5, total * 0.6]):
+            self.assertGreaterEqual(plan["freed"] + 0.5, target)
+            self.assertAlmostEqual(plan["start"] - plan["end"], plan["released"], places=2)
+        # more than everything: closes all of it and says it falls short
+        self.assertFalse(plans[3]["covered"])
+        self.assertAlmostEqual(plans[3]["end"], 0, places=2)
+        self.assertAlmostEqual(plans[3]["freed"], total, places=2)
+
+
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
         tmp = Path(tempfile.mkdtemp())
@@ -545,6 +618,7 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(meta["latest"]["date"], "2026-11-27")
             self.assertEqual(meta["exposureFile"], "ael_27112026.csv")
             self.assertEqual(meta["config"]["exposure_overrides_pct"]["RELIANCE"], 18.5)  # OTH total, not OTM
+            self.assertIs(meta["config"]["portfolio_option_value"], True)  # NSE nets option value across underlyings
             # history carries that day's exposure rate: the file for the SPAN file's own date (27 Nov), not 26 Nov
             rel = json.loads((api / "history" / "RELIANCE.json").read_text())[-1]
             self.assertEqual(rel["expPct"], 18.5)
@@ -570,6 +644,9 @@ class BuildTests(unittest.TestCase):
             [{"u": "NIFTY", "kind": "C", "pe": pe, "k": k, "qty": -65},
              {"u": "NIFTY", "kind": "P", "pe": pe, "k": k, "qty": 130},
              {"u": "RELIANCE", "kind": "F", "pe": "20261229", "qty": 500}],
+            # deep in-the-money long call: its spare value nets against RELIANCE's SPAN
+            [{"u": "NIFTY", "kind": "C", "pe": pe, "k": min(o["k"] for o in n["options"] if o["pe"] == pe), "qty": 65},
+             {"u": "RELIANCE", "kind": "F", "pe": "20261229", "qty": -500}],
         ]
         js = f"""
           import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
@@ -585,7 +662,7 @@ class BuildTests(unittest.TestCase):
         self.assertAlmostEqual(rel["exposureRatePct"], 18.5)  # browser uses the exposure-file rate
         for case, j in zip(cases, results):
             p = portfolio_margin(snap, case, cfg)
-            for key in ("span", "exposure", "premiumPaid", "total"):
+            for key in ("span", "exposure", "premiumPaid", "total", "optionValueOffset"):
                 self.assertAlmostEqual(p[key], j[key], places=2, msg=f"{key} for {case}")
 
 
