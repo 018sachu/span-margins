@@ -82,8 +82,20 @@ function isBse(sym, pe) {
   if (!nseDates.length) return S.meta.bse?.includes(sym) ?? false;
   return !nseDates.includes(pe);
 }
+// One row per contract: quantities of the same contract are added up (a sell nets against a buy);
+// a contract that nets to zero is dropped. The first row's settings (ticked, kept) stay.
+function mergePositions(list) {
+  const out = [], at = new Map();
+  for (const p of list) {
+    const key = `${p.u}|${p.kind}|${p.pe}|${p.kind === "F" ? "" : Number(p.k)}`;
+    const q = at.get(key);
+    if (q) q.qty += p.qty;
+    else { const c = { ...p }; at.set(key, c); out.push(c); }
+  }
+  return out.filter((p) => p.qty).map((p) => (p.lot > 1 ? { ...p, lots: Math.abs(p.qty) / p.lot } : p));
+}
 function loadPositions() {
-  try { return JSON.parse(localStorage.getItem(POS_KEY) || "[]"); } catch { return []; }
+  try { return mergePositions(JSON.parse(localStorage.getItem(POS_KEY) || "[]")); } catch { return []; }
 }
 function savePositions() {
   try { localStorage.setItem(POS_KEY, JSON.stringify(S.positions)); } catch {}
@@ -240,8 +252,8 @@ async function calculatorPage() {
     if (!S.contracts[sym] || !fPe.value) return;
     const n = Math.max(1, Math.round(Number(fQty.value) || 1));
     const lot = lotFor(sym, fPe.value) || 1;
-    S.positions.push({ u: sym, kind: fKind.value, pe: fPe.value, k: fKind.value === "F" ? null : Number(fK.value),
-      qty: side * n * lot, lots: n, lot });
+    S.positions = mergePositions([...S.positions, { u: sym, kind: fKind.value, pe: fPe.value,
+      k: fKind.value === "F" ? null : Number(fK.value), qty: side * n * lot, lots: n, lot }]);
     savePositions();
     renderPositions();
   };
@@ -451,7 +463,7 @@ async function showReview(cands, fileName) {
   const commit = (replace) => {
     const add = toPositions();
     if (!add.length) { impStatus("Nothing selected to add. Tick the rows and fill in any missing quantities."); return; }
-    S.positions = replace ? add : S.positions.concat(add);
+    S.positions = mergePositions(replace ? add : S.positions.concat(add));
     savePositions();
     $("#impReview").innerHTML = "";
     impStatus(`Added ${add.length} position${add.length === 1 ? "" : "s"}${replace ? ", replacing the previous ones" : ""}.`);
