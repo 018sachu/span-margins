@@ -7,6 +7,11 @@ MCX file uploader: copies MCX Clearing files you download in your browser to the
     python mcx_upload.py install     run "once" every 5 minutes in the background (Windows Task Scheduler)
     python mcx_upload.py uninstall   stop the background task
     python mcx_upload.py status      show settings, the last uploads and the log
+    python mcx_upload.py download    download today's new MCX files now, then upload them (normally automatic)
+
+It also downloads MCX's files by itself (on this PC's own internet connection; MCX blocks cloud servers), every
+15 minutes on weekdays: new SPAN zips from mcxccl.com's Daily Span Risk Parameter File page, and the Daily Margin
+table as the same CSV the page's "CSV" button saves. Turn that off with "auto_download": false in config.json.
 
 Picked up from your Downloads folder (change "watch" in %USERPROFILE%\\.mcx_uploader\\config.json):
     mcxrpf-YYYYMMDD-HHMM-NN-i.zip / -e.zip   MCX SPAN risk-parameter files
@@ -42,6 +47,14 @@ CONFIG = HOME / "config.json"
 STATE = HOME / "uploaded.json"
 LOG = HOME / "upload.log"
 CLONE = HOME / "repo"
+FETCHED = HOME / "downloads"  # files this script downloaded from MCX itself
+
+MCX = "https://www.mcxccl.com"
+SPAN_PAGE = MCX + "/risk-management/daily-span-risk-parameter-file"
+MARGIN_API = MCX + "/DailyMargin/GetDailyMargin"  # what the Daily Margin page's "Show" button reads
+SPAN_LINK_RE = re.compile(r"""href=["']([^"']*?(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\.zip))["']""", re.IGNORECASE)
+# say who we are; MCX can see it's this uploader on a member of the public's own connection
+UA = "span-margins MCX uploader (personal use; github.com/018sachu/span-margins)"
 
 NAME_RE = re.compile(r"^(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\.zip|dailymargin_(\d{8})\d{6}\.csv)$", re.IGNORECASE)
 MAX_AGE_DAYS = 10
@@ -92,7 +105,8 @@ def load_json(path: Path, default):
 
 
 def config() -> dict:
-    cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH}
+    cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH,
+           "auto_download": True, "download_every_min": 15}
     cfg.update(load_json(CONFIG, {}))
     return cfg
 
@@ -113,6 +127,102 @@ def cmd_setup() -> None:
     print("\nThey add it in GitHub: span-margins-inputs > Settings > Deploy keys > Add deploy key,")
     print("tick 'Allow write access'. Then run:  python mcx_upload.py once")
     print(f"\nWatching: {config()['watch']}  (change it in {CONFIG})")
+
+
+# ------------------------------------------------------------------ downloading from MCX
+def http_get(url: str, accept: str = "*/*", ajax: bool = False) -> bytes:
+    import urllib.request
+    headers = {"User-Agent": UA, "Accept": accept, "Cache-Control": "no-cache"}
+    if ajax:
+        headers["X-Requested-With"] = "XMLHttpRequest"  # the Daily Margin page's own data request sends this
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:
+        return r.read()
+
+
+def margin_csv(rows: list[dict]) -> str:
+    """The Daily Margin table as the same CSV the MCX page's CSV button saves (same columns and formatting)."""
+    def pct(x):
+        return f"{float(x or 0):.2f}"
+
+    def raw(x):  # MCX writes ELM as the plain number (1.25, 1)
+        return "0.00" if x is None else (str(int(x)) if float(x).is_integer() else str(x))
+
+    def when(s):
+        m = re.search(r"/Date\((\d+)\)/", s or "")
+        if not m:
+            return ""
+        d = dt.datetime.fromtimestamp(int(m.group(1)) / 1000)
+        return f"{d.month}/{d.day}/{d.year} {d.hour % 12 or 12}:{d.minute:02d}:{d.second:02d} {'AM' if d.hour < 12 else 'PM'}"
+
+    head = ["Date", "FileID", "InstrumentID", "Symbol", "Expiry Date", "Initial Margin(%)", "Tender Margin(%)",
+            "Total Margin(%)", "Additional Long Margin(%)", "Additional Short Margin(%)", "Special Long Margin(%)",
+            "Special Short Margin(%)", "ELM Long (%)", "ELM Short (%)", "Delivery Margin(%)", "Daily Volatility",
+            "Annualized Volatility"]
+    out = [",".join(head)]
+    for r in rows:
+        vals = [when(r.get("date")), r.get("fileID") or "", r.get("instrumentID") or "", r.get("symbol") or "",
+                r.get("expiryDate") or "", pct(r.get("initialMargin")), pct(r.get("tenderMargin")),
+                pct(r.get("totalMargin")), pct(r.get("additionalLongMargin")), pct(r.get("additionalShortMargin")),
+                pct(r.get("specialLongMargin")), pct(r.get("specialShortMargin")), raw(r.get("elmLong")),
+                raw(r.get("elmShort")), pct(r.get("deliveryMargin")), f"{float(r.get('dailyVolatility') or 0):.6f}",
+                f"{float(r.get('annualizedVolatility') or 0):.6f}"]
+        out.append(",".join('"' + str(v).replace('"', '""') + '"' for v in vals))
+    return "\n".join(out)
+
+
+def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
+    """
+    Fetch today's new MCX files into FETCHED, where the upload step picks them up. Runs at most every
+    download_every_min minutes, on weekdays. Returns how many new files it saved.
+    """
+    if not cfg.get("auto_download", True):
+        return 0
+    now = dt.datetime.now()
+    last = float(state.get("_last_download", 0))
+    if not force and (now.weekday() >= 5 or time.time() - last < 60 * float(cfg.get("download_every_min", 15)) - 30):
+        return 0
+    state["_last_download"] = time.time()
+    FETCHED.mkdir(parents=True, exist_ok=True)
+    saved = 0
+    ymd = now.strftime("%Y%m%d")
+
+    # 1. SPAN zips: plain links on the Daily Span Risk Parameter File page
+    try:
+        page = http_get(SPAN_PAGE, "text/html").decode("utf-8", "ignore")
+        links = {m.group(2).lower(): m.group(1) for m in SPAN_LINK_RE.finditer(page) if m.group(3) == ymd}
+        for name, href in sorted(links.items()):
+            if (FETCHED / name).exists() or name in state:
+                continue
+            data = http_get(href if href.startswith("http") else MCX + href, "application/zip,*/*")
+            tmp = FETCHED / (name + ".part")
+            tmp.write_bytes(data)
+            tmp.replace(FETCHED / name)
+            os.utime(FETCHED / name, (time.time() - 60, time.time() - 60))  # complete: no need to wait a run
+            saved += 1
+            log(f"downloaded {name} ({len(data) / 1e6:.1f} MB)")
+            time.sleep(1)  # be polite to MCX
+        if not links:
+            log("MCX SPAN page: no files for today yet")
+    except Exception as e:  # noqa: BLE001 - logged; the next run tries again
+        log(f"MCX SPAN page: couldn't download ({e})")
+
+    # 2. Daily Margin: the page's data, saved as its CSV when MCX has issued a new FileID
+    try:
+        js = json.loads(http_get(f"{MARGIN_API}?fromDate={now:%d/%m/%Y}&_={int(time.time() * 1000)}",
+                                 "application/json", ajax=True))
+        rows = js.get("Data") or []
+        ids = sorted({int(r.get("fileID") or 0) for r in rows})
+        sig = f"{ymd}:{len(rows)}:{ids}"
+        if rows and state.get("_margin_sig") != sig:
+            name = f"DailyMargin_{now:%Y%m%d%H%M%S}.csv"
+            (FETCHED / name).write_text(margin_csv(rows), encoding="utf-8")
+            os.utime(FETCHED / name, (time.time() - 60, time.time() - 60))
+            state["_margin_sig"] = sig
+            saved += 1
+            log(f"downloaded {name} ({len(rows)} rows, FileID {ids[0]}-{ids[-1]})")
+    except Exception as e:  # noqa: BLE001
+        log(f"MCX Daily Margin: couldn't download ({e})")
+    return saved
 
 
 def candidates(watch: Path) -> list[Path]:
@@ -171,11 +281,13 @@ def ensure_clone(repo: str) -> None:
     git("config", "user.email", f"mcx-uploader@{os.environ.get('COMPUTERNAME', 'pc').lower()}.invalid", cwd=CLONE)
 
 
-def cmd_once() -> int:
+def cmd_once(force_download: bool = False) -> int:
     cfg = config()
     state = load_json(STATE, {})
+    download_from_mcx(cfg, state, force=force_download)
+    STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     todo = []
-    for p in candidates(Path(cfg["watch"])):
+    for p in candidates(Path(cfg["watch"])) + candidates(FETCHED):
         digest = hashlib.sha256(p.read_bytes()).hexdigest()
         if state.get(p.name) == digest:
             continue
@@ -250,7 +362,9 @@ def cmd_status() -> None:
     cfg = config()
     print(f"Watching: {cfg['watch']}\nRepo:     {cfg['repo']}\nKey:      {'ready' if KEY.exists() else 'missing - run setup'}")
     state = load_json(STATE, {})
-    done = sorted(k for k, v in state.items() if not str(v).startswith("skipped:"))
+    done = sorted(k for k, v in state.items() if not str(v).startswith("skipped:") and not k.startswith("_"))
+    print(f"Auto-download from MCX: {'on, every ' + str(cfg['download_every_min']) + ' min on weekdays' if cfg.get('auto_download', True) else 'off'}"
+          f" -> {FETCHED}")
     print(f"Uploaded so far: {len(done)}" + (f" (latest: {done[-1]})" if done else ""))
     if LOG.exists():
         print("\nLast log lines:\n" + "\n".join(LOG.read_text(encoding="utf-8").splitlines()[-10:]))
@@ -260,7 +374,7 @@ def main() -> None:
     cmd = (sys.argv[1:] or ["once"])[0]
     try:
         {"setup": cmd_setup, "once": cmd_once, "install": cmd_install, "uninstall": cmd_uninstall,
-         "status": cmd_status}[cmd]()
+         "status": cmd_status, "download": lambda: cmd_once(force_download=True)}[cmd]()
     except KeyError:
         sys.exit(__doc__)
     except Exception as e:  # noqa: BLE001 - logged for the background task, which has no window
