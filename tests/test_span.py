@@ -314,12 +314,20 @@ class PortfolioFileTests(unittest.TestCase):
         from span.portfolio import load_market
         cls.m = load_market(FIXTURE)
 
-    def _read(self, text, **kw):
+    def _read(self, text, name="pos.csv", **kw):
         from span.portfolio import read_positions
         with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / "pos.csv"
-            p.write_text(text, encoding="utf-8")
+            p = Path(d) / name
+            if name.endswith(".gz"):
+                import gzip
+                with gzip.open(p, "wt", encoding="utf-8", newline="") as fh:
+                    fh.write(text)
+            else:
+                p.write_text(text, encoding="utf-8")
             return read_positions(p, self.m, **kw)
+
+    def _direct(self, legs):
+        return portfolio_margin(self.m["snapshot"], legs, self.m["cfg"])
 
     def test_broker_export(self):
         from span.portfolio import compute
@@ -330,20 +338,17 @@ class PortfolioFileTests(unittest.TestCase):
                           '"NRML","RELIANCE26DECFUT",500,1,1\n'
                           '"NRML","TCS26DECFUT",100,1,1\n'
                           '"NRML","NIFTY26DEC99000CE",65,1,1\n')
-        ok = [r for r in book["rows"] if r["status"] == "ok"]
-        # RELIANCE monthly: 29 Dec (NSE, Tuesday), not the BSE 31 Dec in the same file
-        self.assertEqual([(r["u"], r["kind"], r["pe"]) for r in ok],
-                         [("NIFTY", "F", "20261229"), ("NIFTY", "P", "20261201"), ("RELIANCE", "F", "20261229"),
-                          ("RELIANCE", "F", "20261229")])
-        self.assertEqual(sorted(r["status"] for r in book["rows"] if r["status"] != "ok"),
+        # RELIANCE monthly is 29 Dec (NSE, Tuesday), not the BSE 31 Dec in the same file; its two rows net to zero
+        self.assertEqual(book["groups"], {"": {("NIFTY", "F", "20261229", None): 65,
+                                               ("NIFTY", "P", "20261201", 25000.0): -65}})
+        self.assertEqual(sorted(r["status"] for r in book["skipped"]),
                          ["Contract not recognised (or not in this SPAN file)", "Strike not in this SPAN file"])
         res = compute(self.m, book)
-        legs = res["clients"][0]["legs"]
-        self.assertEqual(len(legs), 2)  # the two RELIANCE rows net to zero
-        direct = portfolio_margin(self.m["snapshot"], [{k: v for k, v in l.items() if k in ("u", "kind", "pe", "k", "qty")}
-                                                       for l in legs], self.m["cfg"])
+        direct = self._direct([{"u": "NIFTY", "kind": "F", "pe": "20261229", "qty": 65},
+                               {"u": "NIFTY", "kind": "P", "pe": "20261201", "k": 25000, "qty": -65}])
         self.assertAlmostEqual(res["total"]["total"], direct["total"], places=6)
         self.assertAlmostEqual(res["total"]["need"], direct["total"] - direct["premiumPaid"], places=6)
+        self.assertFalse(res["multi"])
 
     def test_exchange_file_with_clients(self):
         from span.portfolio import compute
@@ -353,20 +358,71 @@ class PortfolioFileTests(unittest.TestCase):
                           "A1,OPTIDX,NIFTY,01-DEC-2026,25000,PE,0,0,0,65\n"
                           "B2,FUTSTK,RELIANCE,29-DEC-2026,0,XX,500,0,0,500\n")
         self.assertEqual(book["clients"], ["A1", "B2"])
-        rows = {(r["client"], r["kind"]): r["qty"] for r in book["rows"] if r["status"] == "ok"}
-        self.assertEqual(rows, {("A1", "F"): 130, ("A1", "P"): -65, ("B2", "F"): -500})
+        self.assertEqual(book["groups"], {"A1": {("NIFTY", "F", "20261229", None): 130,
+                                                 ("NIFTY", "P", "20261201", 25000.0): -65},
+                                          "B2": {("RELIANCE", "F", "20261229", None): -500}})
         res = compute(self.m, book)
-        a1 = portfolio_margin(self.m["snapshot"], [{"u": "NIFTY", "kind": "F", "pe": "20261229", "qty": 130},
-                                                   {"u": "NIFTY", "kind": "P", "pe": "20261201", "k": 25000, "qty": -65}],
-                              self.m["cfg"])
-        b2 = portfolio_margin(self.m["snapshot"], [{"u": "RELIANCE", "kind": "F", "pe": "20261229", "qty": -500}],
-                              self.m["cfg"])
+        a1 = self._direct([{"u": "NIFTY", "kind": "F", "pe": "20261229", "qty": 130},
+                           {"u": "NIFTY", "kind": "P", "pe": "20261201", "k": 25000, "qty": -65}])
+        b2 = self._direct([{"u": "RELIANCE", "kind": "F", "pe": "20261229", "qty": -500}])
         self.assertAlmostEqual(res["total"]["total"], a1["total"] + b2["total"], places=6)  # no offset across clients
+
+    def test_ncl_position_file(self):
+        """NSE Clearing's UDiFF position file: net = PstExrcAssgndLngQty - PstExrcAssgndShrtQty, per client."""
+        from span.portfolio import NCL_COLS, client_detail, compute, export_xlsx
+        h = ("Sgmt,Src,RptgDt,BizDt,TradRegnOrgn,ClrMmbId,BrkrOrCtdnPtcptId,ClntTp,ClntId,FinInstrmTp,ISIN,TckrSymb,"
+             "XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,NewBrdLotQty,OpngLngQty,OpngLngVal,OpngShrtQty,OpngShrtVal,"
+             "OpnBuyTradgQty,OpnBuyTradgVal,OpnSellTradgQty,OpnSellTradgVal,PreExrcAssgndLngQty,PreExrcAssgndLngVal,"
+             "PreExrcAssgndShrtQty,PreExrcAssgndShrtVal,ExrcdQty,AssgndQty,PstExrcAssgndLngQty,PstExrcAssgndLngVal,"
+             "PstExrcAssgndShrtQty,PstExrcAssgndShrtVal,SttlmPric,RefRate,PrmAmt,DalyMrkToMktSettlmVal,"
+             "FutrsFnlSttlmVal,ExrcAssgndVal,Rmks,Rsvd1,Rsvd2,Rsvd3,Rsvd4")
+        self.assertTrue(all(c in h for c in NCL_COLS))
+
+        def row(client, tp, sym, xp, k, opt, lng, sht, lot=65):
+            c = dict.fromkeys(h.split(","), "0")
+            c.update(Sgmt="FO", Src="NCL", RptgDt="2026-11-27", BizDt="2026-11-27", ClntTp="C", ClntId=client,
+                     FinInstrmTp=tp, TckrSymb=sym, XpryDt=xp, FininstrmActlXpryDt=xp, StrkPric=f" {k:.2f}",
+                     OptnTp=opt, NewBrdLotQty=str(lot), PstExrcAssgndLngQty=str(lng), PstExrcAssgndShrtQty=str(sht))
+            return ",".join(c[x] for x in h.split(","))
+        text = "\n".join([h,
+                          row("C1", "IDF", "NIFTY", "2026-12-29", 0, "", 130, 0),
+                          row("C1", "IDO", "NIFTY", "2026-12-01", 25000, "PE", 0, 65),
+                          row("C1", "IDO", "NIFTY", "2026-12-01", 25050, "PE", 65, 65),       # flat: ignored
+                          row("C2", "STF", "RELIANCE", "2026-12-29", 0, "", 0, 500, 500),
+                          row("C2", "IDO", "NIFTY", "2026-11-27", 25000, "CE", 0, 65),       # expired that day
+                          row("C3", "STO", "NOSUCH", "2026-12-29", 100, "CE", 10, 0)]) + "\n"
+        book = self._read(text, name="Position_NCL_FO_0_TM_1_20261127_F_0000.csv.gz")
+        self.assertEqual(book["format"], "ncl")
+        self.assertEqual(book["groups"], {"C1": {("NIFTY", "F", "20261229", None): 130.0,
+                                                 ("NIFTY", "P", "20261201", 25000.0): -65.0},
+                                          "C2": {("RELIANCE", "F", "20261229", None): -500.0}})
+        self.assertEqual(book["contracts"][("RELIANCE", "F", "20261229", None)][1], 500)  # lot from NewBrdLotQty
+        self.assertEqual(sorted(r["status"][:12] for r in book["skipped"]), ["Expired on 2", "Underlying n"])
+        res = compute(self.m, book)
+        c1 = self._direct([{"u": "NIFTY", "kind": "F", "pe": "20261229", "qty": 130},
+                           {"u": "NIFTY", "kind": "P", "pe": "20261201", "k": 25000, "qty": -65}])
+        c2 = self._direct([{"u": "RELIANCE", "kind": "F", "pe": "20261229", "qty": -500}])
+        self.assertAlmostEqual(res["total"]["total"], c1["total"] + c2["total"], places=6)
+        self.assertEqual([c[0] for c in res["clients"]], sorted(["C1", "C2"], key=lambda c: -{"C1": c1, "C2": c2}[c]["total"]))
+        self.assertAlmostEqual(client_detail(self.m, book, "C1")["res"]["total"], c1["total"], places=6)
+        self.assertEqual({(c["label"], c["net"], c["clients"]) for c in res["contracts"]},
+                         {("NIFTY 29 DEC 2026 FUT", 130, 1), ("NIFTY 1 DEC 2026 25000 PE", -65, 1),
+                          ("RELIANCE 29 DEC 2026 FUT", -500, 1)})
+        try:
+            import openpyxl  # noqa: F401
+        except ImportError:
+            return
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "m.xlsx"
+            export_xlsx(res, self.m, book, out)
+            wb = openpyxl.load_workbook(out, read_only=True)
+            self.assertEqual(wb.sheetnames, ["Summary", "Clients", "By underlying", "Contracts", "Positions", "Not used"])
+            wb.close()
 
     def test_lots_need_a_lot_size(self):
         book = self._read("Symbol,Type,Expiry,Strike,Lots\nNIFTY,FUT,2026-12-29,,2\n")
         self.assertTrue(book["qtyIsLots"])
-        self.assertIn("no lot size", book["rows"][0]["status"])
+        self.assertIn("no lot size", book["skipped"][0]["status"])
 
 
 class HistoryWindowTests(unittest.TestCase):

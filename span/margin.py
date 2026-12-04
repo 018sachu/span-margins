@@ -152,6 +152,8 @@ def spread_charge(under: dict, deltas: dict[str, float], pct: float | None = Non
     rem = dict(deltas)
     total = 0.0
     used = []
+    if sum(1 for x in rem.values() if abs(x) >= 1e-9) < 2:
+        return total, used  # a spread needs deltas in two expiries (shortcut only: same result)
     for sp in under["spreads"]:
         legs = sp["legs"]
         if len(legs) < 2:

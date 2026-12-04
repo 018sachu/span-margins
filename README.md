@@ -58,7 +58,12 @@ python margin_gui.py            # or double-click "SPAN Margin Checker.bat"
    When you pick it, the exposure (`ael_DDMMYYYY.csv`), contract ELM (`F_AEL_OPT_CONTRACTS_DDMMYYYY.csv.gz`) and
    lot size (`NSE_FO_contract_DDMMYYYY.csv.gz` or `fo_mktlots.csv`) files for that date are filled in from the same
    folder. They're optional; without them exposure uses the flat rates in `config.json`.
-2. **Positions file**: CSV, TXT or Excel. Any of:
+2. **Positions file**: CSV (also `.gz` / `.zip`), TXT or Excel. Any of:
+   - NSE Clearing's member position file, `Position_NCL_FO_0_TM_<member>_<date>_F_0000.csv.gz`, as it comes:
+     net quantity = `PstExrcAssgndLngQty` − `PstExrcAssgndShrtQty` (columns AF and AH), per `ClntId`, with the
+     lot size from `NewBrdLotQty`. Contracts that expired on or before the file's `BizDt` are listed as expired and
+     not margined. A file of 1.9 million rows / 200,000 clients takes about 40 s (reading, then every client's
+     margin), and 70 s more to export to Excel.
    - a broker export: an instrument column (`NIFTY26DEC26000CE`, `NIFTY26D0825000PE`) and a quantity column
    - the website's template: Symbol, Type, Expiry, Strike, Qty
    - an exchange / clearing position file: Instrument Type, Symbol, Expiry Date, Strike Price, Option Type with a
@@ -67,7 +72,10 @@ python margin_gui.py            # or double-click "SPAN Margin Checker.bat"
 
    Quantities are in units unless the quantity column says lots (or you choose Lots). The same contract on several
    rows is added up.
-3. **Calculate margin**. Cards show margin required (SPAN + exposure), SPAN, exposure, the long option value netted
+3. **Calculate margin**. With many clients, the Clients tab lists the top 1,000 by margin required (all of them go to
+   the export); double-click one, or type an ID in **Find client**, for that client's own breakdown. For all clients
+   the By underlying and Contracts tabs are summed over clients. For an end-of-day position file, use the next day's
+   begin-of-day SPAN file (`i1`) to see the margin due at the open. Cards show margin required (SPAN + exposure), SPAN, exposure, the long option value netted
    across underlyings (NSE), premium received, and premium paid (shown only: it's already paid). Tabs show clients,
    each underlying (scan risk, calendar spread, short option minimum, option values, exposure rate), each position,
    and rows that couldn't be used with the reason. **Export to Excel** saves all of it.

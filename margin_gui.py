@@ -4,22 +4,28 @@ exposure margin, overall, per client, per underlying and per position.
 
     python margin_gui.py        (or double-click "SPAN Margin Checker.bat")
 
-Uses the same engine as the website (span/margin.py) through span/portfolio.py.
+Positions files: NSE Clearing's member position file (Position_NCL_FO_0_TM_<member>_<date>_F_0000.csv.gz,
+hundreds of thousands of clients), a broker export, or the website's template. Uses the same engine as the
+website (span/margin.py) through span/portfolio.py.
 """
 from __future__ import annotations
 
 import os
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from span.portfolio import companion_files, load_market, read_positions, compute, export_xlsx  # noqa: E402
+from span.portfolio import (companion_files, load_market, read_positions, compute, client_detail,  # noqa: E402
+                            export_xlsx)
 
 APP = "SPAN Margin Checker"
+TOP_CLIENTS = 1000      # rows shown in the Clients tab (all of them go to the export)
+TOP_CONTRACTS = 3000    # rows shown in the Positions tab for all clients
 
 
 def inr(x: float | None, dec: int = 0) -> str:
@@ -41,11 +47,19 @@ def inr(x: float | None, dec: int = 0) -> str:
     return ("-" if neg else "") + whole + ("." + frac if frac else "")
 
 
+def crore(x: float) -> str:
+    return f"₹ {x / 1e7:,.2f} Cr" if abs(x) >= 1e7 else "₹ " + inr(x)
+
+
+def qty_str(q: float) -> str:
+    return inr(q) if float(q).is_integer() else inr(q, 2)
+
+
 FILES = [
     ("span", "SPAN file", "NSE nsccl.YYYYMMDD.*.zip / .spn, or MCX MCXRPF-*.spn",
      [("SPAN files", "*.zip *.spn *.xml"), ("All files", "*.*")], True),
-    ("positions", "Positions file", "Broker or exchange positions: CSV, TXT or Excel",
-     [("Positions", "*.csv *.txt *.xlsx *.xlsm"), ("All files", "*.*")], True),
+    ("positions", "Positions file", "Exchange position file (Position_NCL_FO_*.csv.gz), or a broker CSV / Excel",
+     [("Positions", "*.csv *.gz *.zip *.txt *.xlsx *.xlsm"), ("All files", "*.*")], True),
     ("exposure", "Exposure file", "Optional: ael_DDMMYYYY.csv (stock exposure rates)",
      [("Exposure", "ael_*.csv"), ("CSV", "*.csv"), ("All files", "*.*")], False),
     ("contract_elm", "Contract ELM file", "Optional: F_AEL_OPT_CONTRACTS_DDMMYYYY.csv.gz",
@@ -59,16 +73,19 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP)
-        self.geometry("1280x800")
-        self.minsize(980, 600)
+        self.geometry("1320x840")
+        self.minsize(1000, 620)
         self._market_key = None
         self._market = None
         self._book = None
+        self._book_key = None
         self._result = None
+        self._client = None          # None = all clients
+        self._busy_flag = False
         self.vars = {k: tk.StringVar() for k, *_ in FILES}
         self.netvar = tk.BooleanVar(value=True)
         self.qtyvar = tk.StringVar(value="Auto")
-        self.clientvar = tk.StringVar(value="All clients")
+        self.findvar = tk.StringVar()
         self._style()
         self._build()
 
@@ -80,6 +97,7 @@ class App(tk.Tk):
         st.configure("Big.TLabel", font=("Segoe UI", 15, "bold"))
         st.configure("Cap.TLabel", font=("Segoe UI", 9), foreground="#666")
         st.configure("Hint.TLabel", font=("Segoe UI", 8), foreground="#888")
+        st.configure("Who.TLabel", font=("Segoe UI", 10, "bold"), foreground="#1a4f9c")
         st.configure("Treeview", rowheight=22, font=("Segoe UI", 9))
         st.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
         st.configure("Go.TButton", font=("Segoe UI", 10, "bold"), padding=(14, 6))
@@ -89,35 +107,42 @@ class App(tk.Tk):
         top.pack(fill="x", padx=10, pady=(10, 4))
         for r, (key, label, hint, types, req) in enumerate(FILES):
             ttk.Label(top, text=label + (" *" if req else "")).grid(row=r, column=0, sticky="w", padx=(0, 8), pady=2)
-            e = ttk.Entry(top, textvariable=self.vars[key])
-            e.grid(row=r, column=1, sticky="ew", pady=2)
+            ttk.Entry(top, textvariable=self.vars[key]).grid(row=r, column=1, sticky="ew", pady=2)
             ttk.Button(top, text="Browse…", command=lambda k=key, t=types: self._browse(k, t)).grid(row=r, column=2, padx=4)
             ttk.Button(top, text="✕", width=3, command=lambda k=key: self.vars[k].set("")).grid(row=r, column=3)
             ttk.Label(top, text=hint, style="Hint.TLabel").grid(row=r, column=4, sticky="w", padx=8)
         top.columnconfigure(1, weight=1)
         ttk.Label(top, text="When you pick a SPAN file, the exposure, contract ELM and lot files for that date are "
-                            "filled in from the same folder if they're there.", style="Hint.TLabel"
-                  ).grid(row=len(FILES), column=0, columnspan=5, sticky="w", pady=(4, 0))
+                            "filled in from the same folder if they're there. For an end-of-day position file, use the "
+                            "next day's begin-of-day SPAN file (i1) to see the margin due at the open.",
+                  style="Hint.TLabel").grid(row=len(FILES), column=0, columnspan=5, sticky="w", pady=(4, 0))
 
         bar = ttk.Frame(self, padding=(10, 4))
         bar.pack(fill="x")
-        ttk.Button(bar, text="Calculate margin", style="Go.TButton", command=self.calculate).pack(side="left")
+        self.gobtn = ttk.Button(bar, text="Calculate margin", style="Go.TButton", command=self.calculate)
+        self.gobtn.pack(side="left")
         ttk.Checkbutton(bar, text="Net long option value across underlyings (NSE)", variable=self.netvar,
                         command=self._recompute).pack(side="left", padx=(16, 0))
         ttk.Label(bar, text="Quantity in:").pack(side="left", padx=(16, 4))
         cb = ttk.Combobox(bar, textvariable=self.qtyvar, values=["Auto", "Units", "Lots"], width=7, state="readonly")
         cb.pack(side="left")
         cb.bind("<<ComboboxSelected>>", lambda e: self._book and self.calculate())
-        ttk.Label(bar, text="Client:").pack(side="left", padx=(16, 4))
-        self.clientcb = ttk.Combobox(bar, textvariable=self.clientvar, values=["All clients"], width=18, state="readonly")
-        self.clientcb.pack(side="left")
-        self.clientcb.bind("<<ComboboxSelected>>", lambda e: self._show())
         self.exportbtn = ttk.Button(bar, text="Export to Excel…", command=self.export, state="disabled")
         self.exportbtn.pack(side="right")
 
-        # summary cards
+        who = ttk.Frame(self, padding=(10, 2))
+        who.pack(fill="x")
+        self.whovar = tk.StringVar(value="")
+        ttk.Label(who, textvariable=self.whovar, style="Who.TLabel").pack(side="left")
+        self.allbtn = ttk.Button(who, text="◀ Back to all clients", command=lambda: self.show_client(None))
+        ttk.Button(who, text="Show", command=self._find).pack(side="right", padx=(4, 0))
+        fe = ttk.Entry(who, textvariable=self.findvar, width=18)
+        fe.pack(side="right")
+        fe.bind("<Return>", lambda e: self._find())
+        ttk.Label(who, text="Find client (ID or part of it):").pack(side="right", padx=(0, 4))
+
         self.cards = {}
-        cards = ttk.Frame(self, padding=(10, 6))
+        cards = ttk.Frame(self, padding=(10, 4))
         cards.pack(fill="x")
         for i, (key, cap) in enumerate([("need", "Margin required"), ("span", "SPAN"), ("exposure", "Exposure"),
                                         ("optionValueOffset", "Long option value used"),
@@ -128,36 +153,43 @@ class App(tk.Tk):
             f.grid(row=0, column=i, sticky="nsew", padx=3)
             ttk.Label(f, text=cap, style="Cap.TLabel").pack(anchor="w")
             v = tk.StringVar(value="–")
-            ttk.Label(f, textvariable=v, style="Big.TLabel").pack(anchor="w")
-            self.cards[key] = (v, f)
+            lab = ttk.Label(f, textvariable=v, style="Big.TLabel")
+            lab.pack(anchor="w")
+            self.cards[key] = (v, f, lab)
             cards.columnconfigure(i, weight=1)
         self.info = tk.StringVar()
-        ttk.Label(self, textvariable=self.info, style="Cap.TLabel", padding=(12, 0), wraplength=1200,
+        ttk.Label(self, textvariable=self.info, style="Cap.TLabel", padding=(12, 0), wraplength=1280,
                   justify="left").pack(fill="x")
 
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=10, pady=6)
         self.t_clients = self._table("Clients", [
-            ("client", "Client", 160, "w"), ("n", "Positions", 80, "e"), ("span", "SPAN", 120, "e"),
-            ("exposure", "Exposure", 120, "e"), ("off", "Long option value used", 150, "e"),
-            ("prem", "Premium paid", 120, "e"), ("need", "Margin required", 130, "e")])
+            ("rank", "#", 50, "e"), ("client", "Client", 140, "w"), ("n", "Positions", 75, "e"),
+            ("span", "SPAN", 130, "e"), ("exposure", "Exposure", 130, "e"), ("off", "Long option value used", 150, "e"),
+            ("prem", "Premium paid", 120, "e"), ("recv", "Premium received", 130, "e"),
+            ("need", "Margin required", 140, "e")])
+        self.t_clients.bind("<Double-1>", self._client_clicked)
+        self.t_clients.bind("<Return>", self._client_clicked)
         self.t_under = self._table("By underlying", [
-            ("client", "Client", 90, "w"), ("u", "Underlying", 120, "w"), ("today", "Expiring today", 95, "center"),
-            ("scan", "Scan risk", 105, "e"), ("spread", "Calendar spread", 105, "e"), ("som", "Short opt min", 95, "e"),
-            ("sov", "Short opt value", 105, "e"), ("lov", "Long opt value", 105, "e"),
-            ("span", "SPAN (before netting)", 135, "e"), ("exposure", "Exposure", 105, "e"),
-            ("exprate", "Exp. %", 60, "e"), ("prem", "Premium paid", 105, "e")])
+            ("u", "Underlying", 120, "w"), ("today", "Expiring today", 95, "center"), ("nc", "Clients", 70, "e"),
+            ("scan", "Scan risk", 115, "e"), ("spread", "Calendar spread", 110, "e"), ("som", "Short opt min", 100, "e"),
+            ("sov", "Short opt value", 115, "e"), ("lov", "Long opt value", 115, "e"),
+            ("span", "SPAN (before netting)", 140, "e"), ("exposure", "Exposure", 115, "e"),
+            ("exprate", "Exp. %", 60, "e"), ("prem", "Premium paid", 115, "e")])
         self.t_pos = self._table("Positions", [
-            ("client", "Client", 90, "w"), ("c", "Contract", 230, "w"), ("side", "Side", 50, "center"),
-            ("qty", "Quantity", 90, "e"), ("lots", "Lots", 70, "e"), ("price", "Price", 90, "e"),
-            ("value", "Value", 120, "e")])
-        self.t_skip = self._table("Not used (0)", [("raw", "Row in the file", 760, "w"), ("why", "Why", 380, "w")])
+            ("c", "Contract", 240, "w"), ("a", "", 110, "e"), ("b", "", 110, "e"), ("q", "", 110, "e"),
+            ("lots", "Lots", 80, "e"), ("nc", "", 70, "e"), ("price", "Price", 100, "e"), ("value", "Value", 130, "e")])
+        self.t_skip = self._table("Not used (0)", [("raw", "Row / contract", 700, "w"), ("why", "Why", 420, "w"),
+                                                   ("rows", "Rows", 80, "e")])
         self.t_under.tag_configure("today", background="#fff4d6")
         self.t_pos.tag_configure("buy", foreground="#1b6e2e")
         self.t_pos.tag_configure("sell", foreground="#a3231a")
 
+        sb = ttk.Frame(self, relief="sunken", padding=(8, 2))
+        sb.pack(fill="x", side="bottom")
         self.status = tk.StringVar(value="Pick a SPAN file and a positions file, then Calculate margin.")
-        ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w", padding=(8, 2)).pack(fill="x", side="bottom")
+        ttk.Label(sb, textvariable=self.status, anchor="w").pack(side="left", fill="x", expand=True)
+        self.pbar = ttk.Progressbar(sb, length=260, mode="determinate", maximum=1.0)
 
     def _table(self, title, cols):
         f = ttk.Frame(self.nb)
@@ -179,6 +211,7 @@ class App(tk.Tk):
 
     def _sort(self, tv, key):
         rows = [(tv.set(i, key), i) for i in tv.get_children("")]
+
         def k(v):
             try:
                 return (0, float(v[0].replace(",", "")))
@@ -190,6 +223,54 @@ class App(tk.Tk):
             tv.move(i, "", n)
         tv._desc = {key: not desc}
 
+    # ------------------------------------------------------------ background work with progress
+    def _progress(self, label, frac, n):
+        def ui():
+            if frac is None:
+                self.pbar.config(mode="indeterminate")
+                self.pbar.start(12)
+            else:
+                self.pbar.stop()
+                self.pbar.config(mode="determinate", value=frac)
+            self.status.set(f"{label}… {n:,}")
+        self.after(0, ui)
+
+    def _run(self, msg, work, done):
+        if self._busy_flag:
+            return
+        self._busy_flag = True
+        self.config(cursor="watch")
+        self.gobtn.config(state="disabled")
+        self.exportbtn.config(state="disabled")
+        self.status.set(msg)
+        self.pbar.pack(side="right")
+        self.pbar.config(mode="indeterminate")
+        self.pbar.start(12)
+        t0 = time.time()
+
+        def finish(ok, val):
+            self._busy_flag = False
+            self.pbar.stop()
+            self.pbar.pack_forget()
+            self.config(cursor="")
+            self.gobtn.config(state="normal")
+            self.exportbtn.config(state="normal" if self._result else "disabled")
+            if ok:
+                done(val, time.time() - t0)
+            else:
+                e, tb = val
+                self.status.set("Failed: " + str(e))
+                messagebox.showerror(APP, f"{e}\n\n{tb[-1500:]}")
+
+        def target():
+            try:
+                val = work()
+                self.after(0, lambda: finish(True, val))
+            except Exception as e:  # noqa: BLE001
+                tb = traceback.format_exc()
+                self.after(0, lambda: finish(False, (e, tb)))
+        threading.Thread(target=target, daemon=True).start()
+
     # ------------------------------------------------------------ actions
     def _browse(self, key, types):
         cur = self.vars[key].get() or self.vars["span"].get() or self.vars["positions"].get()
@@ -199,16 +280,9 @@ class App(tk.Tk):
             return
         self.vars[key].set(os.path.normpath(p))
         if key == "span":
-            comp = companion_files(p)
-            for k, v in comp.items():
+            for k, v in companion_files(p).items():
                 if v and not self.vars[k].get():
                     self.vars[k].set(str(v))
-
-    def _busy(self, on: bool, msg: str = ""):
-        self.config(cursor="watch" if on else "")
-        if msg:
-            self.status.set(msg)
-        self.update_idletasks()
 
     def calculate(self):
         span, pos = self.vars["span"].get().strip(), self.vars["positions"].get().strip()
@@ -221,119 +295,188 @@ class App(tk.Tk):
                 messagebox.showerror(APP, f"File not found:\n{v}")
                 return
         extra = tuple(self.vars[k].get().strip() or None for k in ("exposure", "contract_elm", "lots"))
-        key = (span, os.path.getmtime(span), extra)
-        qty = self.qtyvar.get().lower()
-        self._busy(True, "Reading the SPAN file…" if key != self._market_key else "Calculating…")
+        mkey = (span, os.path.getmtime(span), extra)
+        bkey = (mkey, pos, os.path.getmtime(pos), self.qtyvar.get())
+        net = self.netvar.get()
 
         def work():
-            try:
-                if key != self._market_key:
-                    self._market = load_market(span, *extra)
-                    self._market_key = key
-                book = read_positions(pos, self._market, qty)
-                self.after(0, lambda: self._loaded(book))
-            except Exception as e:  # noqa: BLE001
-                tb = traceback.format_exc()
-                self.after(0, lambda: self._failed(e, tb))
-        threading.Thread(target=work, daemon=True).start()
+            if mkey != self._market_key:
+                self._progress("Reading the SPAN file", None, 0)
+                self._market, self._market_key, self._book_key = load_market(span, *extra), mkey, None
+            if bkey != self._book_key:
+                self._book = read_positions(pos, self._market, self.qtyvar.get().lower(), progress=self._progress)
+                self._book_key = bkey
+            return compute(self._market, self._book, net, progress=self._progress)
 
-    def _failed(self, e, tb):
-        self._busy(False, "Failed: " + str(e))
-        messagebox.showerror(APP, f"{e}\n\n{tb[-1500:]}")
-
-    def _loaded(self, book):
-        self._book = book
-        clients = book["clients"]
-        self.clientcb["values"] = ["All clients"] + clients if any(clients) else ["All clients"]
-        if self.clientvar.get() not in self.clientcb["values"]:
-            self.clientvar.set("All clients")
-        self._recompute()
-        self._busy(False)
+        def done(res, secs):
+            self._result = res
+            self._client = None
+            self._show()
+            self.status.set(self.status.get() + f"   ({secs:.0f} s)")
+        self._run("Working…", work, done)
 
     def _recompute(self):
-        if not self._book:
+        if not self._book or self._busy_flag:
             return
-        self._result = compute(self._market, self._book, self.netvar.get())
-        self._show()
+        net = self.netvar.get()
 
-    def _show(self):
+        def done(res, secs):
+            self._result = res
+            self._show()
+        self._run("Recalculating…", lambda: compute(self._market, self._book, net, progress=self._progress), done)
+
+    def _find(self):
+        if not self._result:
+            return
+        q = self.findvar.get().strip()
+        if not q:
+            return self.show_client(None)
+        if q in self._book["groups"]:
+            return self.show_client(q)
+        ql = q.lower()
+        hits = [c for c in self._result["clients"] if ql in c[0].lower()]
+        if len(hits) == 1:
+            return self.show_client(hits[0][0])
+        self._client = None
+        self._show(filter_text=ql)
+        self.nb.select(self.t_clients._frame)
+        self.status.set(f"{len(hits):,} clients match “{q}”" + (" (double-click one)" if hits else ""))
+
+    def _client_clicked(self, _e=None):
+        sel = self.t_clients.selection()
+        if sel:
+            self.show_client(self.t_clients.set(sel[0], "client"))
+
+    def show_client(self, client):
+        self._client = client
+        self._show()
+        if client:
+            self.nb.select(self.t_under._frame)
+
+    # ------------------------------------------------------------ display
+    def _cards(self, tot):
+        for k, (v, f, lab) in self.cards.items():
+            v.set(crore(tot.get(k, 0.0)))
+        mcx = self._market["exchange"] == "mcx"
+        self.cards["otherMargins"][1].grid() if mcx else self.cards["otherMargins"][1].grid_remove()
+
+    def _show(self, filter_text: str | None = None):
         res, m, book = self._result, self._market, self._book
         if res is None:
             return
-        sel = self.clientvar.get()
-        clients = [c for c in res["clients"] if sel == "All clients" or c["client"] == sel]
-        if sel == "All clients":
-            tot = res["total"]
-        else:
-            r = clients[0]["res"] if clients else {}
-            tot = {k: r.get(k, 0.0) for k in res["total"]}
-            tot["need"] = clients[0]["need"] if clients else 0.0
-        for k, (v, f) in self.cards.items():
-            v.set("₹ " + inr(tot.get(k, 0.0)))
-        multi = any(c["client"] for c in res["clients"])
-        self.cards["otherMargins"][1].grid() if m["exchange"] == "mcx" else self.cards["otherMargins"][1].grid_remove()
-
-        nlegs = sum(len(c["legs"]) for c in res["clients"])
+        for tv in (self.t_clients, self.t_under, self.t_pos, self.t_skip):
+            tv.delete(*tv.get_children())
+        multi = res["multi"]
         sn = res["snapshot"] or ""
         snap = {"s": "end of day", "i1": "begin of day"}.get(sn, f"intraday {sn[1:]}" if sn[:1] == "i" else sn)
+        skipped_rows = sum(r.get("rows", 1) for r in res["skipped"])
         self.info.set(
-            f"{m['exchange'].upper()} SPAN {res['date']} ({snap}), {m['file']}   •   {book['file']}: {nlegs} positions"
-            + (f" across {len(res['clients'])} clients (clients don't offset each other)" if multi else "")
-            + f", quantity in {'lots' if book['qtyIsLots'] else 'units'}"
-            + (f"   •   {len(res['skipped'])} rows not used" if res["skipped"] else "")
+            f"{m['exchange'].upper()} SPAN {res['date']} ({snap}), {m['file']}   •   {book['file']}: "
+            f"{book['rowsRead']:,} rows, {book['legs']:,} open positions"
+            + (f" of {len(res['clients']):,} clients (each margined on its own; the total is their sum)" if multi else "")
+            + ("" if book["format"] == "ncl" else f", quantity in {'lots' if book['qtyIsLots'] else 'units'}")
+            + (f"   •   {skipped_rows:,} rows not used" if skipped_rows else "")
             + "\n" + "   •   ".join(m["notes"])
             + "\nMargin required = SPAN + exposure (+ MCX other margins). Premium on bought options is already paid, "
               "so it's shown but not added.")
 
-        for tv in (self.t_clients, self.t_under, self.t_pos, self.t_skip):
-            tv.delete(*tv.get_children())
-        for c in res["clients"]:
-            r = c["res"]
-            self.t_clients.insert("", "end", values=(c["client"] or "(all)", len(c["legs"]), inr(r["span"]),
-                                                     inr(r["exposure"]), inr(r["optionValueOffset"]),
-                                                     inr(r["premiumPaid"]), inr(c["need"])))
+        # clients
         if multi:
             self.nb.tab(self.t_clients._frame, state="normal")
+            rows = res["clients"] if not filter_text else [c for c in res["clients"] if filter_text in c[0].lower()]
+            for i, c in enumerate(rows[:TOP_CLIENTS], 1):
+                self.t_clients.insert("", "end", values=(i, c[0], c[1], inr(c[2]), inr(c[3]), inr(c[4]), inr(c[5]),
+                                                         inr(c[6]), inr(c[9])))
+            shown = min(len(rows), TOP_CLIENTS)
+            self.nb.tab(self.t_clients._frame, text=f"Clients ({shown:,} of {len(res['clients']):,} shown)"
+                        if len(res["clients"]) > shown else f"Clients ({len(res['clients']):,})")
         else:
             self.nb.tab(self.t_clients._frame, state="hidden")
-        for c in clients:
-            for u in sorted(c["res"]["byUnderlying"], key=lambda u: -(u["spanRaw"] + u["exposure"])):
-                self.t_under.insert("", "end", tags=("today",) if u.get("expiringToday") else (), values=(
-                    c["client"], u["underlying"], "yes" if u.get("expiringToday") else "", inr(u["scan"]),
-                    inr(u["spread"]), inr(u["som"]), inr(u["premiumReceived"]), inr(u["longOptionValue"]),
-                    inr(u["spanRaw"]), inr(u["exposure"]), f"{u['exposureRatePct']:.2f}", inr(u["premiumPaid"])))
-            for lg in c["legs"]:
-                q = lg["qty"]
-                self.t_pos.insert("", "end", tags=("buy" if q > 0 else "sell",), values=(
-                    c["client"], lg["label"], "Buy" if q > 0 else "Sell", inr(q),
-                    inr(q / lg["lot"], 2).rstrip("0").rstrip(".") if lg.get("lot") else "",
-                    inr(lg["price"], 2), inr(lg["value"])))
+
+        if self._client is None:
+            self.whovar.set("All clients" if multi else "")
+            self.allbtn.pack_forget()
+            self._cards(res["total"])
+            self._show_all()
+            msg = f"Done. Margin required {crore(res['total']['need'])}"
+            if multi:
+                msg += f" across {len(res['clients']):,} clients. Double-click a client (or Find client) for their breakdown."
+        else:
+            d = client_detail(m, book, self._client, self.netvar.get())
+            r = d["res"]
+            self.whovar.set(f"Client {self._client}: {len(d['legs'])} positions")
+            self.allbtn.pack(side="left", padx=12)
+            self._cards({**{k: r[k] for k in ("span", "exposure", "optionValueOffset", "premiumReceived",
+                                              "premiumPaid", "otherMargins")}, "need": d["need"]})
+            self._show_one(d)
+            rank = next((i for i, c in enumerate(res["clients"], 1) if c[0] == self._client), None)
+            msg = f"Client {self._client}: margin required ₹ {inr(d['need'])}" + (
+                f" (#{rank:,} of {len(res['clients']):,} by margin)" if rank else "")
         for r in res["skipped"]:
-            self.t_skip.insert("", "end", values=(r["raw"], r["status"]))
-        self.nb.tab(self.t_skip._frame, text=f"Not used ({len(res['skipped'])})")
+            self.t_skip.insert("", "end", values=(r["raw"], r["status"], f"{r.get('rows', 1):,}"))
+        self.nb.tab(self.t_skip._frame, text=f"Not used ({skipped_rows:,} rows)")
         self.exportbtn.config(state="normal")
-        for tv in (self.t_under, self.t_pos):
-            cols = list(tv["columns"])
-            tv["displaycolumns"] = cols if multi else cols[1:]
-        self.status.set(f"Done. Margin required ₹ {inr(tot['need'])}"
-                        + (f" for {sel}" if sel != "All clients" else ""))
+        self.status.set(msg)
+
+    def _pos_headers(self, all_clients: bool):
+        heads = (("Long qty", "Short qty", "Net qty", "Clients") if all_clients else ("Side", "", "Quantity", ""))
+        for col, h in zip(("a", "b", "q", "nc"), heads):
+            self.t_pos.heading(col, text=h)
+        self.t_pos["displaycolumns"] = (["c", "a", "b", "q", "lots", "nc", "price"] if all_clients
+                                        else ["c", "a", "q", "lots", "price", "value"])
+
+    def _show_all(self):
+        res = self._result
+        for u in sorted(res["byUnderlying"], key=lambda u: -(u["spanRaw"] + u["exposure"])):
+            self.t_under.insert("", "end", tags=("today",) if u["expiringToday"] else (), values=(
+                u["underlying"], "yes" if u["expiringToday"] else "", f"{u['clients']:,}", inr(u["scan"]),
+                inr(u["spread"]), inr(u["som"]), inr(u["premiumReceived"]), inr(u["longOptionValue"]),
+                inr(u["spanRaw"]), inr(u["exposure"]), "", inr(u["premiumPaid"])))
+        self.t_under["displaycolumns"] = [c for c in self.t_under["columns"] if c != "exprate"]
+        self._pos_headers(True)
+        cons = sorted(res["contracts"], key=lambda c: -c["clients"])
+        for c in cons[:TOP_CONTRACTS]:
+            lot = c["lot"]
+            self.t_pos.insert("", "end", tags=("buy" if c["net"] > 0 else "sell",), values=(
+                c["label"], qty_str(c["long"]), qty_str(c["short"]), qty_str(c["net"]),
+                qty_str(c["net"] / lot) if lot else "", f"{c['clients']:,}", inr(c["price"], 2), ""))
+        n = len(cons)
+        self.nb.tab(self.t_pos._frame, text=f"Contracts ({min(n, TOP_CONTRACTS):,} of {n:,} shown)"
+                    if n > TOP_CONTRACTS else f"Contracts ({n:,})")
+
+    def _show_one(self, d):
+        for u in sorted(d["res"]["byUnderlying"], key=lambda u: -(u["spanRaw"] + u["exposure"])):
+            self.t_under.insert("", "end", tags=("today",) if u.get("expiringToday") else (), values=(
+                u["underlying"], "yes" if u.get("expiringToday") else "", "", inr(u["scan"]), inr(u["spread"]),
+                inr(u["som"]), inr(u["premiumReceived"]), inr(u["longOptionValue"]), inr(u["spanRaw"]),
+                inr(u["exposure"]), f"{u['exposureRatePct']:.2f}", inr(u["premiumPaid"])))
+        self.t_under["displaycolumns"] = [c for c in self.t_under["columns"] if c != "nc"]
+        self._pos_headers(False)
+        for lg in d["legs"]:
+            q = lg["qty"]
+            self.t_pos.insert("", "end", tags=("buy" if q > 0 else "sell",), values=(
+                lg["label"], "Buy" if q > 0 else "Sell", "", qty_str(q),
+                qty_str(q / lg["lot"]) if lg.get("lot") else "", "", inr(lg["price"], 2), inr(lg["value"])))
+        self.nb.tab(self.t_pos._frame, text=f"Positions ({len(d['legs'])})")
 
     def export(self):
-        if not self._result:
+        if not self._result or self._busy_flag:
             return
         d = self._result["date"] or ""
         p = filedialog.asksaveasfilename(title="Export to Excel", defaultextension=".xlsx",
                                          initialfile=f"margin_{d}.xlsx", filetypes=[("Excel", "*.xlsx")])
         if not p:
             return
-        try:
-            export_xlsx(self._result, self._market, self._book, p)
-        except PermissionError:
-            messagebox.showerror(APP, "Couldn't save: is that file open in Excel?")
-            return
-        self.status.set(f"Saved {p}")
-        if messagebox.askyesno(APP, "Saved. Open it now?"):
-            os.startfile(p)
+
+        def work():
+            export_xlsx(self._result, self._market, self._book, p, progress=self._progress)
+            return p
+
+        def done(path, secs):
+            self.status.set(f"Saved {path} ({secs:.0f} s)")
+            if messagebox.askyesno(APP, "Saved. Open it now?"):
+                os.startfile(path)
+        self._run("Writing Excel…", work, done)
 
 
 def main():

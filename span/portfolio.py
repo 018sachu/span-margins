@@ -236,8 +236,8 @@ def _rows_from_file(path: Path) -> list[list[str]]:
         out = [["" if v is None else str(v).strip() for v in r] for r in ws.iter_rows(values_only=True)]
         wb.close()
         return [r for r in out if any(r)]
-    raw = path.read_bytes()
-    text = raw.decode("utf-8-sig", errors="ignore") if raw[:3] == b"\xef\xbb\xbf" else raw.decode("utf-8", errors="ignore")
+    with _open_text(path) as fh:
+        text = fh.read()
     first = next((ln for ln in text.splitlines() if ln.strip()), "")
     delim = max([",", ";", "\t", "|"], key=first.count)
     return [[c.strip() for c in r] for r in csv.reader(io.StringIO(text), delimiter=delim) if any(c.strip() for c in r)]
@@ -269,13 +269,15 @@ def _pick_pair(h: list[str]) -> tuple[int, int] | None:
     return None
 
 
-def read_positions(path, market: dict, qty_mode: str = "auto") -> dict:
+def read_positions(path, market: dict, qty_mode: str = "auto", progress=None) -> dict:
     """
     qty_mode: "auto" (lots when the quantity column's name says so), "units" or "lots".
     Returns {"rows": [...], "clients": [...], "qtyIsLots": bool, "columns": {...}}; each row has
     raw, client, contract fields, units (signed), status ("ok" or why it's not used).
     """
     path = Path(path)
+    if is_ncl_file(path):
+        return read_ncl_positions(path, market, progress)
     snap = market["snapshot"]
     unders = snap["underlyings"]
     syms = list(unders)
@@ -369,76 +371,320 @@ def read_positions(path, market: dict, qty_mode: str = "auto") -> dict:
             out.append({**row, **leg, "status": "Strike not in this SPAN file"})
             continue
         out.append({**row, **leg, "lot": lot, "price": hit["p"], "status": "ok"})
-    clients = sorted({r["client"] for r in out if r["status"] == "ok"})
-    return {"rows": out, "clients": clients, "qtyIsLots": lots_in, "columns": used_cols, "file": path.name}
+    groups: dict[str, dict] = {}
+    contracts: dict[tuple, tuple] = {}
+    for r in out:
+        if r["status"] == "ok":
+            key = (r["u"], r["kind"], r["pe"], r.get("k"))
+            g = groups.setdefault(r["client"], {})
+            g[key] = g.get(key, 0.0) + r["qty"]
+            contracts[key] = (r["price"], r.get("lot"))
+    skipped = [{"raw": r["raw"], "status": r["status"], "rows": 1} for r in out if r["status"] != "ok"]
+    return _book(groups, contracts, skipped, path.name, "generic", lots_in, used_cols, len(out))
+
+
+# ---------------------------------------------------------------- NSE Clearing position file (UDiFF)
+NCL_COLS = ("TckrSymb", "FinInstrmTp", "XpryDt", "StrkPric", "OptnTp", "PstExrcAssgndLngQty", "PstExrcAssgndShrtQty")
+
+
+def _open_text(path: Path):
+    """Text handle for .csv / .txt, .gz or a .zip holding one file."""
+    import gzip
+    import zipfile
+    suf = path.suffix.lower()
+    if suf == ".gz":
+        return gzip.open(path, "rt", encoding="utf-8-sig", errors="ignore", newline="")
+    if suf == ".zip":
+        zf = zipfile.ZipFile(path)
+        name = next(n for n in zf.namelist() if not n.endswith("/"))
+        return io.TextIOWrapper(zf.open(name), encoding="utf-8-sig", errors="ignore", newline="")
+    return open(path, encoding="utf-8-sig", errors="ignore", newline="")
+
+
+def is_ncl_file(path) -> bool:
+    path = Path(path)
+    if path.suffix.lower() in (".xlsx", ".xlsm"):
+        return False
+    with _open_text(path) as fh:
+        head = fh.readline()
+    return all(c in head for c in NCL_COLS)
+
+
+def _iso_ymd(s: str) -> str | None:
+    """'2026-12-29' / '29-Dec-2026' / '29-DEC-2026' / '20261229' -> '20261229'."""
+    s = s.strip()
+    if len(s) == 10 and s[4] == "-":
+        return s[:4] + s[5:7] + s[8:]
+    if len(s) == 8 and s.isdigit():
+        return s
+    m = re.fullmatch(r"(\d{1,2})[-/ ]([A-Za-z]{3})[-/ ](\d{4})", s)
+    if m and m[2].upper() in MONTHS:
+        return f"{m[3]}{MONTHS.index(m[2].upper()) + 1:02d}{int(m[1]):02d}"
+    return None
+
+
+def read_ncl_positions(path, market: dict, progress=None) -> dict:
+    """
+    NSE Clearing's F&O position file (Position_NCL_FO_0_TM_<member>_<date>_F_0000.csv.gz): one row per
+    client and contract. Net quantity = PstExrcAssgndLngQty - PstExrcAssgndShrtQty (post exercise and
+    assignment, in units); lot size from NewBrdLotQty. Contracts that expired on or before the file's
+    business date are closed by then, so they're listed as expired and not margined.
+    """
+    path = Path(path)
+    unders = market["snapshot"]["underlyings"]
+    idx: dict[str, tuple[dict, dict]] = {}
+
+    def index(u):
+        if u not in idx:
+            d = unders.get(u)
+            idx[u] = (None, None) if d is None else (
+                {f["pe"]: f["p"] for f in d["futures"]},
+                {(o["pe"], o["o"], round(o["k"], 2)): o["p"] for o in d["options"]})
+        return idx[u]
+
+    cache: dict[tuple, str | None] = {}    # contract -> None (ok) or why it's not used
+    contracts: dict[tuple, tuple] = {}     # contract -> (price, lot)
+    groups: dict[str, dict] = {}
+    skipped: dict[tuple, list] = {}        # (contract text, why) -> [rows, net qty]
+    total = 0
+    size = path.stat().st_size
+    with _open_text(path) as fh:
+        rdr = csv.reader(fh)
+        h = [c.strip() for c in next(rdr)]
+        ix = {c: i for i, c in enumerate(h)}
+        iS, iT, iX, iK, iO, iL, iSh = (ix[c] for c in NCL_COLS)
+        iAX = ix.get("FininstrmActlXpryDt")
+        iC, iCT = ix.get("ClntId"), ix.get("ClntTp")
+        iBiz, iLot = ix.get("BizDt"), ix.get("NewBrdLotQty")
+        raw_fh = getattr(fh, "buffer", None)
+        for n, r in enumerate(rdr, 1):
+            if progress and n % 100000 == 0:
+                try:
+                    progress("Reading positions", min(0.99, (raw_fh.fileobj.tell() if hasattr(raw_fh, "fileobj")
+                                                             else raw_fh.tell()) / size), n)
+                except Exception:  # noqa: BLE001
+                    progress("Reading positions", None, n)
+            if len(r) <= iSh:
+                continue
+            total += 1
+            lq, sq = r[iL], r[iSh]
+            if lq == sq:
+                continue
+            try:
+                q = float(lq or 0) - float(sq or 0)
+            except ValueError:
+                continue
+            if q == 0:
+                continue
+            u = r[iS].strip().upper()
+            tp = r[iT].strip().upper()
+            kind = "F" if tp.endswith("F") else ("C" if r[iO].strip().upper() in ("CE", "CA") else "P")
+            pe = _iso_ymd(r[iX]) or ""
+            k = None if kind == "F" else round(float(r[iK] or 0), 2)
+            key = (u, kind, pe, k)
+            why = cache.get(key, 0)
+            if why == 0:
+                biz = _iso_ymd(r[iBiz]) if iBiz is not None else None
+                fut, opt = index(u)
+                if biz and pe and pe <= biz:
+                    why = f"Expired on {pe[6:]}-{pe[4:6]}-{pe[:4]} (closed by the file's date)"
+                elif fut is None:
+                    why = "Underlying not in this SPAN file"
+                else:
+                    price = fut.get(pe) if kind == "F" else opt.get((pe, kind, k))
+                    if price is None and iAX is not None:  # holiday-shifted expiry
+                        ape = _iso_ymd(r[iAX]) or ""
+                        price = fut.get(ape) if kind == "F" else opt.get((ape, kind, k))
+                        if price is not None:
+                            key2 = (u, kind, ape, k)
+                            cache[key] = ("alias", key2)
+                            contracts[key2] = (price, int(float(r[iLot] or 0)) if iLot is not None else None)
+                    if price is None:
+                        has_exp = pe in fut if kind == "F" else any(x[0] == pe and x[1] == kind for x in opt)
+                        why = "Strike not in this SPAN file" if has_exp else "Expiry not in this SPAN file"
+                    elif cache.get(key) is None:
+                        why = None
+                        contracts[key] = (price, int(float(r[iLot] or 0)) if iLot is not None else None)
+                if why is None or isinstance(why, str):
+                    cache[key] = why
+                why = cache[key]
+            if isinstance(why, tuple):
+                key, why = why[1], None
+            if why is not None:
+                sk = skipped.setdefault((contract_label({"u": u, "kind": kind, "pe": pe or "00000000", "k": k}), why), [0, 0.0])
+                sk[0] += 1
+                sk[1] += q
+                continue
+            client = (r[iC].strip() if iC is not None else "") or (r[iCT].strip() if iCT is not None else "")
+            g = groups.get(client)
+            if g is None:
+                g = groups[client] = {}
+            g[key] = g.get(key, 0.0) + q
+    skip = [{"raw": f"{label}  (net {_fmt_qty(qty)} over {rows:,} rows)", "status": why, "rows": rows}
+            for (label, why), (rows, qty) in sorted(skipped.items(), key=lambda kv: -kv[1][0])]
+    cols = {"instrument": ["TckrSymb", "FinInstrmTp", "XpryDt", "StrkPric", "OptnTp"],
+            "quantity": ["PstExrcAssgndLngQty", "PstExrcAssgndShrtQty"], "client": "ClntId", "lots": "NewBrdLotQty"}
+    return _book(groups, contracts, skip, path.name, "ncl", False, cols, total)
+
+
+def _fmt_qty(q: float) -> str:
+    return f"{q:+,.0f}" if float(q).is_integer() else f"{q:+,.2f}"
+
+
+def _book(groups, contracts, skipped, name, fmt, lots_in, cols, total_rows) -> dict:
+    groups = {c: {k: q for k, q in g.items() if abs(q) > 1e-9} for c, g in groups.items()}
+    groups = {c: g for c, g in groups.items() if g}
+    return {"groups": groups, "contracts": contracts, "skipped": skipped, "file": name, "format": fmt,
+            "qtyIsLots": lots_in, "columns": cols, "rowsRead": total_rows,
+            "clients": sorted(groups), "legs": sum(len(g) for g in groups.values())}
 
 
 # ---------------------------------------------------------------- margins
 def contract_label(p: dict) -> str:
     pe = p["pe"]
-    d = f"{int(pe[6:])} {MONTHS[int(pe[4:6]) - 1]} {pe[:4]}"
+    try:
+        d = f"{int(pe[6:])} {MONTHS[int(pe[4:6]) - 1]} {pe[:4]}"
+    except (ValueError, IndexError):
+        d = pe or "?"
     if p["kind"] == "F":
         return f"{p['u']} {d} FUT"
     k = p["k"]
     return f"{p['u']} {d} {int(k) if float(k).is_integer() else k} {'CE' if p['kind'] == 'C' else 'PE'}"
 
 
-def merge_legs(rows: list[dict]) -> list[dict]:
-    """Same contract on several rows -> one leg (quantities added); legs that net to zero are dropped."""
-    by: dict[tuple, dict] = {}
-    for r in rows:
-        key = (r["u"], r["kind"], r["pe"], r.get("k"))
-        if key in by:
-            by[key]["qty"] += r["qty"]
-        else:
-            by[key] = {k: r[k] for k in ("u", "kind", "pe", "qty") } | ({"k": r["k"]} if r["kind"] != "F" else {})
-            by[key]["price"] = r["price"]
-            by[key]["lot"] = r.get("lot")
-    return [p for p in by.values() if abs(p["qty"]) > 1e-9]
+def _legs(g: dict) -> list[dict]:
+    return [{"u": u, "kind": kind, "pe": pe, "qty": q, **({} if kind == "F" else {"k": k})}
+            for (u, kind, pe, k), q in g.items()]
 
 
-TOTAL_KEYS = ("span", "exposure", "otherMargins", "premiumPaid", "premiumReceived", "optionValueOffset", "total")
+def _slim(snap: dict, opt_index: dict, g: dict) -> dict:
+    """The snapshot with each underlying's options cut to this client's contracts (find_contract scans the
+    option list, which runs to thousands of strikes for an index): same numbers, much faster."""
+    unders = snap["underlyings"]
+    mine: dict[str, list] = {}
+    for (u, kind, pe, k) in g:
+        if u not in mine:
+            mine[u] = []
+        if kind != "F":
+            o = opt_index.get((u, pe, kind, k))
+            if o is not None:
+                mine[u].append(o)
+    return {"date": snap.get("date"), "underlyings": {u: {**unders[u], "options": ops} for u, ops in mine.items()}}
 
 
-def compute(market: dict, book: dict, net_option_value: bool | None = None) -> dict:
-    """
-    Margin per client (clients never offset each other) and overall. need = total - premium paid: a bought
-    option's premium is already paid, so it's shown but not part of the margin still to be blocked.
-    """
+def _opt_index(snap: dict) -> dict:
+    return {(u, o["pe"], o["o"], round(o["k"], 2)): o for u, d in snap["underlyings"].items() for o in d["options"]}
+
+
+def _cfg(market, net_option_value):
     cfg = dict(market["cfg"])
     if net_option_value is not None and market["exchange"] == "nse":
         cfg["portfolio_option_value"] = net_option_value
-    ok = [r for r in book["rows"] if r["status"] == "ok"]
-    groups: dict[str, list] = {}
-    for r in ok:
-        groups.setdefault(r["client"], []).append(r)
+    return cfg
+
+
+TOTAL_KEYS = ("span", "exposure", "otherMargins", "premiumPaid", "premiumReceived", "optionValueOffset", "total")
+UNDER_KEYS = ("scan", "spread", "som", "premiumReceived", "longOptionValue", "spanRaw", "exposure", "premiumPaid",
+              "otherMargins")
+
+
+def compute(market: dict, book: dict, net_option_value: bool | None = None, progress=None) -> dict:
+    """
+    Margin per client (clients never offset each other) and the sum. need = total - premium paid: a bought
+    option's premium is already paid, so it's shown but not part of the margin still to be blocked.
+    Per client only the totals are kept: clients = [(client, legs, span, exposure, offset, premiumPaid,
+    premiumReceived, otherMargins, total, need)]. Underlyings and contracts are summed over all clients;
+    client_detail() gives one client's full breakdown.
+    """
+    cfg = _cfg(market, net_option_value)
+    snap = market["snapshot"]
     clients = []
-    for name in sorted(groups):
-        legs = merge_legs(groups[name])
-        res = portfolio_margin(market["snapshot"], legs, cfg)
-        for lg in legs:
-            lg["label"] = contract_label(lg)
-            lg["value"] = abs(lg["qty"]) * lg["price"]
-        clients.append({"client": name, "legs": legs, "res": res, "need": res["total"] - res["premiumPaid"]})
-    tot = {k: sum(c["res"].get(k, 0.0) for c in clients) for k in TOTAL_KEYS}
+    tot = dict.fromkeys(TOTAL_KEYS, 0.0)
+    by_u: dict[tuple, list] = {}
+    n = len(book["groups"])
+    oix = market.get("_optIndex")
+    if oix is None:
+        oix = market["_optIndex"] = _opt_index(snap)
+    for i, (name, g) in enumerate(book["groups"].items(), 1):
+        if progress and i % 2000 == 0:
+            progress("Calculating margin", i / n, i)
+        res = portfolio_margin(_slim(snap, oix, g), _legs(g), cfg)
+        for k in TOTAL_KEYS:
+            tot[k] += res[k]
+        need = res["total"] - res["premiumPaid"]
+        clients.append((name, len(g), res["span"], res["exposure"], res["optionValueOffset"], res["premiumPaid"],
+                        res["premiumReceived"], res["otherMargins"], res["total"], need))
+        for u in res["byUnderlying"]:
+            a = by_u.get((u["underlying"], bool(u.get("expiringToday"))))
+            if a is None:
+                a = by_u[(u["underlying"], bool(u.get("expiringToday")))] = [0.0] * (len(UNDER_KEYS) + 1)
+            for j, k in enumerate(UNDER_KEYS):
+                a[j] += u[k]
+            a[-1] += 1
+    clients.sort(key=lambda c: -c[9])
     tot["need"] = tot["total"] - tot["premiumPaid"]
-    return {"clients": clients, "total": tot, "date": market["snapshot"].get("date"),
-            "snapshot": market["snapshot"].get("snapshot"), "skipped": [r for r in book["rows"] if r["status"] != "ok"]}
+    under = [{"underlying": u, "expiringToday": today, **dict(zip(UNDER_KEYS, a)), "clients": int(a[-1])}
+             for (u, today), a in by_u.items()]
+    agg: dict[tuple, list] = {}
+    for g in book["groups"].values():
+        for key, q in g.items():
+            a = agg.get(key)
+            if a is None:
+                a = agg[key] = [0.0, 0.0, 0]
+            a[0 if q > 0 else 1] += abs(q)
+            a[2] += 1
+    contracts = []
+    for key, (lng, sht, nc) in agg.items():
+        price, lot = book["contracts"].get(key, (0.0, None))
+        u, kind, pe, k = key
+        contracts.append({"u": u, "kind": kind, "pe": pe, "k": k, "label": contract_label({"u": u, "kind": kind, "pe": pe, "k": k}),
+                          "long": lng, "short": sht, "net": lng - sht, "clients": nc, "price": price, "lot": lot})
+    return {"clients": clients, "total": tot, "byUnderlying": under, "contracts": contracts,
+            "date": snap.get("date"), "snapshot": snap.get("snapshot"), "skipped": book["skipped"],
+            "multi": any(c[0] for c in clients)}
 
 
-def export_xlsx(result: dict, market: dict, book: dict, out_path) -> None:
+def client_detail(market: dict, book: dict, client: str, net_option_value: bool | None = None) -> dict:
+    """One client's full margin (portfolio_margin's result) and their legs with price, lots and value."""
+    g = book["groups"].get(client, {})
+    res = portfolio_margin(market["snapshot"], _legs(g), _cfg(market, net_option_value))
+    legs = []
+    for key, q in g.items():
+        price, lot = book["contracts"].get(key, (0.0, None))
+        u, kind, pe, k = key
+        legs.append({"u": u, "kind": kind, "pe": pe, "k": k, "qty": q, "price": price, "lot": lot,
+                     "label": contract_label({"u": u, "kind": kind, "pe": pe, "k": k}), "value": abs(q) * price})
+    legs.sort(key=lambda x: (x["u"], x["pe"], x["kind"], x["k"] or 0))
+    return {"res": res, "legs": legs, "need": res["total"] - res["premiumPaid"]}
+
+
+def export_xlsx(result: dict, market: dict, book: dict, out_path, net_option_value=None, progress=None) -> None:
+    """All of it to Excel (write-only, so a member file with hundreds of thousands of clients fits)."""
     from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Font
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Summary"
+    wb = Workbook(write_only=True)
+    bold = Font(bold=True)
+
+    def sheet(title, header, widths):
+        ws = wb.create_sheet(title)
+        for i, w in enumerate(widths):
+            ws.column_dimensions[chr(65 + i)].width = w
+        cells = []
+        for h in header:
+            c = WriteOnlyCell(ws, value=h)
+            c.font = bold
+            cells.append(c)
+        ws.append(cells)
+        return ws
+
     t = result["total"]
-    ws.append(["SPAN file", market["file"]])
-    ws.append(["Positions file", book["file"]])
-    ws.append(["SPAN date", result["date"]])
-    for n in market["notes"]:
-        ws.append(["Note", n])
+    ws = sheet("Summary", ["Item", "Value"], [48, 40])
+    for row in (("SPAN file", market["file"]), ("Positions file", book["file"]), ("SPAN date", result["date"]),
+                ("Rows read", book["rowsRead"]), ("Clients", len(result["clients"])), ("Positions", book["legs"]),
+                *(("Note", n) for n in market["notes"])):
+        ws.append(list(row))
     ws.append([])
     for label, k in (("SPAN", "span"), ("Exposure", "exposure"), ("Other margins (MCX)", "otherMargins"),
                      ("Long option value used across underlyings", "optionValueOffset"),
@@ -446,38 +692,44 @@ def export_xlsx(result: dict, market: dict, book: dict, out_path) -> None:
                      ("Premium paid (bought options, already paid)", "premiumPaid"),
                      ("Margin required (SPAN + exposure)", "need")):
         ws.append([label, round(t[k], 2)])
-    multi = len(result["clients"]) > 1 or (result["clients"] and result["clients"][0]["client"])
-    if multi:
-        wc = wb.create_sheet("Clients")
-        wc.append(["Client", "Positions", "SPAN", "Exposure", "Premium paid", "Margin required"])
+    if result["multi"]:
+        wc = sheet("Clients", ["Client", "Positions", "SPAN", "Exposure", "Long option value used", "Premium paid",
+                               "Premium received", "Margin required"], [18, 10, 16, 16, 16, 16, 16, 18])
         for c in result["clients"]:
-            r = c["res"]
-            wc.append([c["client"], len(c["legs"]), round(r["span"], 2), round(r["exposure"], 2),
-                       round(r["premiumPaid"], 2), round(c["need"], 2)])
-    wu = wb.create_sheet("By underlying")
-    hdr = ["Client", "Underlying", "Expiring today", "Scan risk", "Calendar spread", "Short option min", "Short option value",
-           "Long option value", "SPAN (before netting)", "Exposure", "Premium paid"]
-    wu.append(hdr)
-    for c in result["clients"]:
-        for u in c["res"]["byUnderlying"]:
-            wu.append([c["client"], u["underlying"], "yes" if u.get("expiringToday") else "", round(u["scan"], 2),
-                       round(u["spread"], 2), round(u["som"], 2), round(u["premiumReceived"], 2),
-                       round(u["longOptionValue"], 2), round(u["spanRaw"], 2), round(u["exposure"], 2),
-                       round(u["premiumPaid"], 2)])
-    wp = wb.create_sheet("Positions")
-    wp.append(["Client", "Contract", "Expiry", "Side", "Quantity", "Lots", "Price", "Value"])
-    for c in result["clients"]:
-        for lg in c["legs"]:
-            wp.append([c["client"], lg["label"], lg["pe"], "Buy" if lg["qty"] > 0 else "Sell", lg["qty"],
-                       lg["qty"] / lg["lot"] if lg.get("lot") else None, lg["price"], round(lg["value"], 2)])
+            wc.append([c[0], c[1], round(c[2], 2), round(c[3], 2), round(c[4], 2), round(c[5], 2), round(c[6], 2),
+                       round(c[9], 2)])
+    wu = sheet("By underlying", ["Underlying", "Expiring today", "Clients", "Scan risk", "Calendar spread",
+                                 "Short option min", "Short option value", "Long option value",
+                                 "SPAN (before netting)", "Exposure", "Premium paid"],
+               [16, 10, 10, 16, 16, 16, 16, 16, 18, 16, 16])
+    for u in sorted(result["byUnderlying"], key=lambda u: -(u["spanRaw"] + u["exposure"])):
+        wu.append([u["underlying"], "yes" if u["expiringToday"] else "", u["clients"],
+                   *(round(u[k], 2) for k in ("scan", "spread", "som", "premiumReceived", "longOptionValue", "spanRaw",
+                                              "exposure", "premiumPaid"))])
+    wk = sheet("Contracts", ["Contract", "Expiry", "Long qty", "Short qty", "Net qty", "Lot", "Clients", "Price"],
+               [32, 10, 14, 14, 14, 8, 10, 12])
+    for c in sorted(result["contracts"], key=lambda c: (c["u"], c["pe"], c["kind"], c["k"] or 0)):
+        wk.append([c["label"], c["pe"], c["long"], c["short"], c["net"], c["lot"], c["clients"], c["price"]])
+    wp = sheet("Positions", ["Client", "Contract", "Expiry", "Side", "Quantity", "Lots", "Price", "Value"],
+               [18, 32, 10, 6, 12, 8, 12, 16])
+    n = 0
+    for client in (c[0] for c in result["clients"]):
+        for key, q in book["groups"][client].items():
+            price, lot = book["contracts"].get(key, (0.0, None))
+            u, kind, pe, k = key
+            wp.append([client, contract_label({"u": u, "kind": kind, "pe": pe, "k": k}), pe,
+                       "Buy" if q > 0 else "Sell", q, q / lot if lot else None, price, round(abs(q) * price, 2)])
+            n += 1
+            if n >= 1_048_000:
+                break
+            if progress and n % 50000 == 0:
+                progress("Writing Excel", n / max(1, book["legs"]), n)
+        if n >= 1_048_000:
+            break
     if result["skipped"]:
-        wsk = wb.create_sheet("Not used")
-        wsk.append(["Row", "Why"])
+        wsk = sheet("Not used", ["Row / contract", "Why", "Rows"], [70, 50, 10])
         for r in result["skipped"]:
-            wsk.append([r["raw"], r["status"]])
-    for sh in wb.worksheets:
-        for cell in sh[1]:
-            cell.font = Font(bold=True)
-        for colc in sh.columns:
-            sh.column_dimensions[colc[0].column_letter].width = min(60, max(10, *(len(str(x.value or "")) + 2 for x in colc)))
+            wsk.append([r["raw"], r["status"], r.get("rows", 1)])
+    if progress:
+        progress("Saving Excel", None, n)
     wb.save(out_path)
