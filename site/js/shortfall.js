@@ -2,12 +2,30 @@
 import { portfolioMargin } from "./margin.js";
 
 // Greedy plan: cut one lot at a time, each time the cut that frees the most funds (or, when one cut covers
-// what's left, the smallest cut that does), until the shortfall is covered. Contracts expiring today go first. Freed = margin released (+ option cash flow when counted:
+// what's left, the smallest cut that does), until the shortfall is covered. Contracts expiring today go first;
+// with unhedgedFirst, within each of those, sold options not covered by bought ones go before hedged legs (SPAN
+// often frees more by cutting a spread's short leg, as the spread's loss sets the margin, but that leaves the
+// naked risk on). Freed = margin released (+ option cash flow when counted:
 // selling a bought option brings its premium in, buying back a sold one pays its premium out).
 // bought options are hedges: not sold to cover a shortfall unless sellLongOptions is set
 export const isLongOption = (p) => p.kind !== "F" && p.qty > 0;
 
-export function planReduction(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf, sellLongOptions = false } = {}) {
+// Units of each position that are an unhedged sold option: per underlying and option type (calls, puts), the sold
+// units not covered by bought ones (of any strike or expiry). A sold option shares its type's uncovered units, so
+// a short call in a bull call spread plus a naked short call are both cut-first until the calls are fully covered.
+// rem: units still held per position (default: all of them).
+export function unhedgedUnits(positions, rem = positions.map((p) => Math.abs(p.qty))) {
+  const sold = new Map(), bought = new Map(), key = (p) => `${p.u}|${p.kind}`;
+  positions.forEach((p, i) => {
+    if (p.kind === "F" || !rem[i]) return;
+    const m = p.qty < 0 ? sold : bought;
+    m.set(key(p), (m.get(key(p)) || 0) + rem[i]);
+  });
+  return positions.map((p, i) => (p.kind === "F" || p.qty > 0 ? 0
+    : Math.min(rem[i], Math.max(0, (sold.get(key(p)) || 0) - (bought.get(key(p)) || 0)))));
+}
+
+export function planReduction(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf, sellLongOptions = false, unhedgedFirst = false } = {}) {
   const n = positions.length;
   const step = positions.map((p) => {
     const q = Math.abs(p.qty);
@@ -41,9 +59,14 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
   for (let guard = 0; freed < target - 0.5 && guard < 2000; guard++) {
     const cands = [...Array(n).keys()].filter((i) => rem[i] > 0 && (sellLongOptions || !isLongOption(positions[i])) && allowed(positions[i], i));
     let best = null;
-    for (const pass of [true, false]) {           // today's expiries first, then the rest
+    // today's expiries first, then the rest; within each, unhedged sold options first when asked
+    const passes = [];
+    for (const t of today ? [true, false] : [null]) for (const nk of unhedgedFirst ? [true, false] : [false]) passes.push([t, nk]);
+    for (const [pass, nakedOnly] of passes) {
+      const naked = nakedOnly ? unhedgedUnits(positions, rem) : null;
       for (const i of cands) {
-        if (today && pass !== (positions[i].pe === today)) continue;
+        if (pass !== null && pass !== (positions[i].pe === today)) continue;
+        if (nakedOnly && !(naked[i] > 0)) continue;
         const r2 = Math.max(0, rem[i] - step[i]);
         const g = groupOf(positions[i].u, [i, r2]);
         const gs = new Map(groups).set(positions[i].u, g);
@@ -57,7 +80,7 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
         if (!best || (covers && (!bestCovers || gain < best.gain)) || (!covers && !bestCovers && gain > best.gain))
           best = { i, r2, g, m, cf, gain };
       }
-      if (best || !today) break;
+      if (best) break;
     }
     if (!best) break;
     const { i } = best;

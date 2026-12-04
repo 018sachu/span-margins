@@ -1,5 +1,5 @@
 import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS } from "./margin.js";
-import { isLongOption, planReduction } from "./shortfall.js";
+import { isLongOption, planReduction, unhedgedUnits } from "./shortfall.js";
 import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
 
 // Exchange: ?ex=mcx in the address, else the last one picked (NSE by default). MCX data is in api/v1/mcx/.
@@ -580,13 +580,13 @@ function parseAmount(s) {
 }
 
 async function shortfallPage() {
-  const AMT_KEY = `span-shortfall-${EX}`, CASH_KEY = `span-shortfall-cash-${EX}`, LONG_KEY = `span-shortfall-sell-long-${EX}`;
+  const AMT_KEY = `span-shortfall-${EX}`, CASH_KEY = `span-shortfall-cash-${EX}`, LONG_KEY = `span-shortfall-sell-long-${EX}`, NAKED_KEY = `span-shortfall-unhedged-first-${EX}`;
   const today = S.meta.latest.date.replace(/-/g, "");
   app.innerHTML = `
     <h1>Cover a margin shortfall</h1>
     <p class="lede">Enter the shortfall your broker shows. This finds the smallest cuts to your calculator positions that free
       that much, one lot at a time, choosing each time the cut that frees the most. Positions expiring today
-      (${iso2date(S.meta.latest.date)}) are cut first. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file.</p>
+      (${iso2date(S.meta.latest.date)}) are cut first, then (unless you turn it off) sold options no bought option hedges. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file.</p>
     <div class="grid2">
       <div>
         <div class="card">
@@ -600,6 +600,9 @@ async function shortfallPage() {
           <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px">
             <input type="checkbox" id="sfLong" style="margin-top:3px">
             <span>Allow selling bought options. Off: they're kept as hedges. On: they can be cut too (selling one can raise the margin on what it hedges).</span></label>
+          <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px">
+            <input type="checkbox" id="sfNaked" style="margin-top:3px">
+            <span>Cut unhedged sold options first: sold calls (or puts) beyond the bought calls (or puts) on the same underlying, so spreads stay whole. Off: whichever cut frees the most, which is often a spread's sold leg (its loss sets the margin), leaving the naked risk on.</span></label>
         </div>
         <div class="card">
           <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions that may be cut</h2>
@@ -618,21 +621,26 @@ async function shortfallPage() {
   }
   await Promise.all([...new Set(active.map((p) => p.u))].map(contracts));
   const cfg = marginCfg();
-  const amt = $("#sfAmt"), cashBox = $("#sfCash"), longBox = $("#sfLong");
+  const amt = $("#sfAmt"), cashBox = $("#sfCash"), longBox = $("#sfLong"), nakedBox = $("#sfNaked");
   try {
     amt.value = localStorage.getItem(AMT_KEY) || "";
     cashBox.checked = localStorage.getItem(CASH_KEY) !== "0";
     longBox.checked = localStorage.getItem(LONG_KEY) === "1";
-  } catch { cashBox.checked = true; }
+    nakedBox.checked = localStorage.getItem(NAKED_KEY) !== "0";
+  } catch { cashBox.checked = true; nakedBox.checked = true; }
   const locked = (p) => isLongOption(p) && !longBox.checked;
   const price = (p) => posContract(p)?.p || 0;
   const lotsTxt = (p, units) => (p.lot > 1 ? `${num(units / p.lot, 0)}` : num(units, 0));
+  const naked = unhedgedUnits(active);
+  const hedgeTxt = (p, i) => (p.kind === "F" || p.qty > 0 ? ""
+    : !naked[i] ? ' <span class="muted">· hedged</span>'
+    : naked[i] < Math.abs(p.qty) ? ` <span class="muted">· ${lotsTxt(p, naked[i])} ${p.lot > 1 ? "lots" : "qty"} unhedged</span>` : "");
   const drawPos = () => { $("#sfPos").innerHTML = `<tr><th></th><th>Contract</th><th>Side</th><th class="num">${S.positions.some((p) => p.lot > 1) ? "Lots" : "Qty"}</th><th class="num">Price</th></tr>` +
     active.map((p, i) => locked(p)
       ? `<tr class="off"><td><input type="checkbox" disabled aria-label="Bought options are kept" title="Bought options are kept as hedges; tick 'Allow selling bought options' to cut them"></td>
       <td>${posLabel(p)} <span class="muted">· bought option, kept</span></td>`
       : `<tr class="${p.keep ? "off" : ""}"><td><input type="checkbox" class="sfOk" data-i="${i}"${p.keep ? "" : " checked"} aria-label="May be cut"></td>
-      <td>${posLabel(p)}${p.pe === today ? ' <span class="up">· expires today</span>' : ""}</td>
+      <td>${posLabel(p)}${hedgeTxt(p, i)}${p.pe === today ? ' <span class="up">· expires today</span>' : ""}</td>
       <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
       <td class="num">${lotsTxt(p, Math.abs(p.qty))}</td><td class="num">${posContract(p) ? num(price(p)) : "–"}</td></tr>`).join("");
     $("#sfPos").querySelectorAll(".sfOk").forEach((b) => (b.onchange = () => {
@@ -664,6 +672,7 @@ async function shortfallPage() {
       localStorage.setItem(AMT_KEY, amt.value);
       localStorage.setItem(CASH_KEY, cashBox.checked ? "1" : "0");
       localStorage.setItem(LONG_KEY, longBox.checked ? "1" : "0");
+      localStorage.setItem(NAKED_KEY, nakedBox.checked ? "1" : "0");
     } catch {}
     $("#sfParsed").textContent = amt.value.trim() ? `Read as ${inr(target)}` : "";
     if (!(target > 0)) {
@@ -671,7 +680,7 @@ async function shortfallPage() {
         <p class="muted">Enter a shortfall to see which positions to cut.</p>`;
       return;
     }
-    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price, sellLongOptions: longBox.checked });
+    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked });
     suggested = active.map(() => 0);
     for (const x of plan.rows) suggested[x.i] = x.cut;
     cuts = [...suggested];
@@ -747,6 +756,7 @@ async function shortfallPage() {
   }
   amt.addEventListener("input", run);
   cashBox.addEventListener("change", run);
+  nakedBox.addEventListener("change", run);
   longBox.addEventListener("change", () => { drawPos(); run(); });
   run();
 }

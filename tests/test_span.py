@@ -606,6 +606,51 @@ class ShortfallTests(unittest.TestCase):
         self.assertNotIn(2, [r["i"] for r in plans[3]["rows"]])
         self.assertEqual(sorted(r["i"] for r in plans[3]["rows"]), [0, 1])
 
+    def test_unhedged_first_keeps_spread(self):
+        """Short put spread + naked short call: by margin alone the spread's sold put frees most (the spread's
+        loss sets SPAN); with unhedgedFirst the naked call is cut instead, and the put only once calls run out."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        from build import compact_contracts
+        r = parse_span(FIXTURE)["underlyings"]["RELIANCE"]
+        pe = sorted({o["pe"] for o in r["options"]})[0]
+        ks = sorted({o["k"] for o in r["options"] if o["pe"] == pe})
+        lo, hi = ks[0], ks[-1]
+        legs = [{"u": "RELIANCE", "kind": "P", "pe": pe, "k": lo, "qty": 110 * 500, "lot": 500},
+                {"u": "RELIANCE", "kind": "C", "pe": pe, "k": hi, "qty": -41 * 500, "lot": 500},
+                {"u": "RELIANCE", "kind": "P", "pe": pe, "k": hi, "qty": -110 * 500, "lot": 500}]
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "RELIANCE.json").write_text(json.dumps(compact_contracts(r)))
+            js = f"""
+              import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+              import {{ planReduction, unhedgedUnits }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+              import fs from "fs";
+              const u = {{ RELIANCE: expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(tmp / "RELIANCE.json"))}))) }};
+              const legs = {json.dumps(legs)}, cfg = {{ as_of: {json.dumps(pe)}, portfolio_option_value: true }};
+              const need = (l) => {{ const r = portfolioMargin(u, l, cfg); return r.total - r.premiumPaid; }};
+              const oneCall = need(legs) - need([legs[0], {{ ...legs[1], qty: -40 * 500 }}, legs[2]]);
+              const allCalls = need(legs) - need([legs[0], legs[2]]);
+              const o = {{ cash: false, priceOf: () => 0 }};
+              console.log(JSON.stringify({{ oneCall, allCalls, naked: unhedgedUnits(legs),
+                byMargin: planReduction(u, legs, oneCall * 3, cfg, o),
+                callsFirst: planReduction(u, legs, oneCall * 3, cfg, {{ ...o, unhedgedFirst: true }}),
+                beyond: planReduction(u, legs, allCalls * 1.5, cfg, {{ ...o, unhedgedFirst: true }}) }}));
+            """
+            out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                            text=True, check=True).stdout)
+        finally:
+            shutil.rmtree(tmp)
+        self.assertEqual(out["naked"], [0, 41 * 500, 0])
+        self.assertIn(2, [x["i"] for x in out["byMargin"]["rows"]])          # margin alone: the spread's sold put
+        calls = out["callsFirst"]
+        self.assertTrue(calls["covered"])
+        self.assertEqual([x["i"] for x in calls["rows"]], [1])                # unhedged first: only the naked call
+        beyond = out["beyond"]                                                # more than all calls free: then the put
+        self.assertTrue(beyond["covered"])
+        self.assertEqual(sorted(x["i"] for x in beyond["rows"]), [1, 2])
+        self.assertEqual(next(x for x in beyond["rows"] if x["i"] == 1)["cut"], 41 * 500)
+
 
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
