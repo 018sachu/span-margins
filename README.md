@@ -79,14 +79,23 @@ python margin_gui.py            # or double-click "SPAN Margin Checker.bat"
    each underlying (scan risk, calendar spread, short option minimum, option values, exposure rate), each position,
    and rows that couldn't be used with the reason. **Export to Excel** saves all of it.
 
-4. **MG13 check** (optional). Add NSE Clearing's client margin report, `F_MG13_<member>_DDMMYYYY.lis(.gz)` (it's
-   filled in when it sits next to the position file). The tab compares every client's SPAN and exposure with MG13's,
-   largest differences first. MG13 prices the day's end-of-day positions with that **same day's begin-of-day**
-   SPAN file (`nsccl.YYYYMMDD.i1`); the end-of-day file (`.s`) gives NSE Clearing's margin at end-of-day prices
-   (`SPANMrgn` / `LossMrgn` in its `Margin_NCL_FO_…` file). Checked on 3 and 4 Dec 2026 for a member with
-   ~85,000 margined clients: exposure equal for every client, SPAN within ₹22 for every client, totals equal.
+4. **NCL check** (optional). Add NSE Clearing's client margin file, `Margin_NCL_FO_0_CM_<member>_YYYYMMDD_F_0000.csv(.gz)`
+   (or the older `F_MG13_<member>_DDMMYYYY.lis(.gz)`); it's filled in when it sits next to the position file. The tab
+   compares every client's SPAN and exposure with NSE Clearing's (client rows, `Lvl` = P), largest differences first.
+   Which columns depends on the SPAN file you load:
+   - end-of-day file `nsccl.YYYYMMDD.s` → `SPANMrgn` / `LossMrgn` (margin at actual parameters, what's blocked);
+   - begin-of-day file `nsccl.YYYYMMDD.i1` → `SPANMrgnMin` / `XtrmLossMrgnMin` (the figures MG13 shows: end-of-day
+     positions at that same day's begin-of-day parameters).
+
+   Checked on 4 Dec 2026 for a member with ~85,000 margined clients, on both bases: every client within ₹100
+   (SPAN + exposure), totals equal. The exposure (ael) and contract ELM files must be the same date as the SPAN file.
 
    MG13 columns: date, client, SPAN, 0, exposure, 0, net buy premium, end-of-day requirement, peak margin, client type.
+
+5. **Sharing as a program.** `python tools/build_exe.py` (needs `pip install pyinstaller openpyxl`) builds
+   `dist/SPAN Margin Checker.exe`, one file that runs without Python. It isn't signed, so Windows shows
+   "Windows protected your PC" → **More info → Run anyway**. A `config.json` next to the .exe overrides the bundled one.
+   `"SPAN Margin Checker.exe" --check SPAN POSITIONS [NCL] OUT.txt` runs everything without the window (a self-test).
 
 The calculation is the same engine as the website (`span/margin.py`, via `span/portfolio.py`). Reading Excel
 positions files and exporting to Excel need `pip install openpyxl`; CSV works without it.

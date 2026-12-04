@@ -66,8 +66,9 @@ FILES = [
      [("Contract ELM", "F_AEL_OPT_CONTRACTS_*"), ("All files", "*.*")], False),
     ("lots", "Lot size file", "Optional: NSE_FO_contract_DDMMYYYY.csv.gz or fo_mktlots.csv",
      [("Lot files", "NSE_FO_contract_* fo_mktlots*.csv"), ("All files", "*.*")], False),
-    ("mg13", "MG13 file", "Optional: F_MG13_<member>_DDMMYYYY.lis(.gz), to compare with NSE Clearing's margins",
-     [("MG13", "F_MG13_*"), ("All files", "*.*")], False),
+    ("mg13", "NCL margin file", "Optional: Margin_NCL_FO_0_CM_<member>_YYYYMMDD_F_0000.csv(.gz) (or F_MG13_*.lis), "
+     "to compare with NSE Clearing's margins",
+     [("NCL margin / MG13", "Margin_NCL_* F_MG13_*"), ("All files", "*.*")], False),
 ]
 
 
@@ -115,9 +116,9 @@ class App(tk.Tk):
             ttk.Label(top, text=hint, style="Hint.TLabel").grid(row=r, column=4, sticky="w", padx=8)
         top.columnconfigure(1, weight=1)
         ttk.Label(top, text="Picking a SPAN file fills in that date's exposure, contract ELM and lot files from the same "
-                            "folder; picking a position file fills in its MG13. MG13 prices the day's end-of-day positions "
-                            "with that same day's begin-of-day SPAN file (nsccl.YYYYMMDD.i1); the end-of-day file (.s) "
-                            "gives NSE Clearing's margin at end-of-day prices.",
+                            "folder; picking a position file fills in its NCL margin file. With the end-of-day SPAN file "
+                            "(nsccl.YYYYMMDD.s) the app is checked against SPANMrgn / LossMrgn (margin at actual "
+                            "parameters); with the begin-of-day file (i1) against SPANMrgnMin / XtrmLossMrgnMin (= MG13).",
                   style="Hint.TLabel").grid(row=len(FILES), column=0, columnspan=5, sticky="w", pady=(4, 0))
 
         bar = ttk.Frame(self, padding=(10, 4))
@@ -189,8 +190,8 @@ class App(tk.Tk):
         inner = ttk.Frame(self.mg_frame)
         inner.pack(fill="both", expand=True)
         self.t_mg = ttk.Treeview(inner, columns=("client", "as", "ms", "ae", "me", "d"), show="headings")
-        for key, head, w in (("client", "Client", 140), ("as", "App SPAN", 140), ("ms", "MG13 SPAN", 140),
-                             ("ae", "App exposure", 140), ("me", "MG13 exposure", 140),
+        for key, head, w in (("client", "Client", 140), ("as", "App SPAN", 140), ("ms", "NCL SPAN", 140),
+                             ("ae", "App exposure", 140), ("me", "NCL exposure", 140),
                              ("d", "Difference (SPAN + exposure)", 190)):
             self.t_mg.heading(key, text=head, command=lambda k=key: self._sort(self.t_mg, k))
             self.t_mg.column(key, width=w, anchor="w" if key == "client" else "e", stretch=key == "client")
@@ -200,7 +201,7 @@ class App(tk.Tk):
         ys.pack(side="right", fill="y")
         self.t_mg.bind("<Double-1>", lambda e: self.t_mg.selection() and self.show_client(
             self.t_mg.set(self.t_mg.selection()[0], "client")))
-        self.nb.add(self.mg_frame, text="MG13 check", state="hidden")
+        self.nb.add(self.mg_frame, text="NCL check", state="hidden")
         self.t_skip = self._table("Not used (0)", [("raw", "Row / contract", 700, "w"), ("why", "Why", 420, "w"),
                                                    ("rows", "Rows", 80, "e")])
         self.t_under.tag_configure("today", background="#fff4d6")
@@ -335,7 +336,7 @@ class App(tk.Tk):
                 self._book_key = bkey
             res = compute(self._market, self._book, net, progress=self._progress)
             if mgp:
-                self._progress("Comparing with MG13", None, 0)
+                self._progress("Comparing with NSE Clearing margins", None, 0)
                 res["mg13"] = compare_mg13(res, read_mg13(mgp))
             return res
 
@@ -468,25 +469,26 @@ class App(tk.Tk):
         b = mg["bands"]
         n = len(mg["rows"])
         sn = self._result["snapshot"] or ""
+        lb = mg.get("label", "MG13")
         warn = ""
-        if sn != "i1":
-            warn = (f"\nNote: MG13 uses the begin-of-day SPAN file (i1) of the position date; this run used "
-                    f"'{sn}', so differences are expected. Pick nsccl.YYYYMMDD.i1 to reproduce MG13.")
+        if sn not in (("s", "i1") if mg.get("kind") == "ncl" else ("i1",)):
+            warn = (f"\nNote: NSE Clearing's figures use the end-of-day (.s) or begin-of-day (i1) SPAN file of the "
+                    f"position date; this run used '{sn}', so differences are expected.")
         pct = lambda k: f"{b[k]:,} ({b[k] / n:.1%})" if n else "0"  # noqa: E731
         self.mg_info.set(
-            f"{mg['file']} ({mg['date']}): {n:,} clients with SPAN or exposure on either side.   "
+            f"{mg['file']} ({mg['date']}), compared with {mg.get('basis', 'MG13')}: {n:,} clients with SPAN or exposure on either side.   "
             f"Within ₹1: {pct('within ₹1')}   •   within ₹100: {pct('within ₹100')}   •   within 1%: "
             f"{pct('within 1%')}   •   more than 1%: {pct('more than 1%')}"
-            f"\nSPAN: app ₹ {inr(mg['appSpan'])}  vs  MG13 ₹ {inr(mg['mgSpan'])} (difference ₹ {inr(mg['appSpan'] - mg['mgSpan'])})"
-            f"     Exposure: app ₹ {inr(mg['appExp'])}  vs  MG13 ₹ {inr(mg['mgExp'])} "
+            f"\nSPAN: app ₹ {inr(mg['appSpan'])}  vs  {lb} ₹ {inr(mg['mgSpan'])} (difference ₹ {inr(mg['appSpan'] - mg['mgSpan'])})"
+            f"     Exposure: app ₹ {inr(mg['appExp'])}  vs  {lb} ₹ {inr(mg['mgExp'])} "
             f"(difference ₹ {inr(mg['appExp'] - mg['mgExp'])})"
-            + (f"\nOnly in the app: {mg['onlyApp']:,} clients   •   only in MG13: {mg['onlyMg']:,} clients"
+            + (f"\nOnly in the app: {mg['onlyApp']:,} clients   •   only in {lb}: {mg['onlyMg']:,} clients"
                if mg["onlyApp"] or mg["onlyMg"] else "")
             + warn + "\nLargest differences first (top 1,000); double-click a client for their breakdown.")
         for r in mg["rows"][:1000]:
             self.t_mg.insert("", "end", values=(r[0], inr(r[1]), inr(r[2]), inr(r[3]), inr(r[4]), inr(r[5])))
         far = b["within 1%"] + b["more than 1%"]
-        self.nb.tab(self.mg_frame, text=f"MG13 check ({'all match' if not far else f'{far:,} differ'})")
+        self.nb.tab(self.mg_frame, text=f"{lb} check ({'all match' if not far else f'{far:,} differ'})")
 
     def _pos_headers(self, all_clients: bool):
         heads = (("Long qty", "Short qty", "Net qty", "Clients") if all_clients else ("Side", "", "Quantity", ""))
@@ -549,7 +551,35 @@ class App(tk.Tk):
         self._run("Writing Excel…", work, done)
 
 
+def self_check(argv: list[str]) -> int:
+    """--check SPAN POSITIONS [MG13] OUT.txt: run the whole pipeline without the window (tests the .exe)."""
+    *files, out = argv
+    span, pos, mg13 = files[0], files[1], (files[2] if len(files) > 2 else None)
+    lines = []
+    try:
+        m = load_market(span, *companion_files(span).values())
+        b = read_positions(pos, m)
+        r = compute(m, b)
+        t = r["total"]
+        lines += [f"clients {len(r['clients'])} legs {b['legs']}", f"span {t['span']:.2f}", f"exposure {t['exposure']:.2f}",
+                  f"need {t['need']:.2f}", *m["notes"]]
+        if mg13:
+            r["mg13"] = c = compare_mg13(r, read_mg13(mg13))
+            lines.append(f"mg13 {c['bands']} span diff {c['appSpan'] - c['mgSpan']:.2f} exp diff {c['appExp'] - c['mgExp']:.2f}")
+        xl = str(Path(out).with_suffix(".xlsx"))
+        export_xlsx(r, m, b, xl)
+        lines.append(f"excel {xl} {Path(xl).stat().st_size} bytes")
+        code = 0
+    except Exception:  # noqa: BLE001
+        lines.append(traceback.format_exc())
+        code = 1
+    Path(out).write_text(chr(10).join(lines) + chr(10), encoding="utf-8")
+    return code
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--check":
+        sys.exit(self_check(sys.argv[2:]))
     try:
         from ctypes import windll
         windll.shcore.SetProcessDpiAwareness(1)

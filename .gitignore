@@ -22,3 +22,7 @@ Thumbs.db
 # run logs
 logs/
 .wrangler/
+
+# desktop app build (python tools/build_exe.py)
+dist/
+*.spec

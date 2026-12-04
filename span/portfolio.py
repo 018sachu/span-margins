@@ -728,7 +728,8 @@ def export_xlsx(result: dict, market: dict, book: dict, out_path, net_option_val
             break
     mgc = result.get("mg13")
     if mgc:
-        wm = sheet("MG13 check", ["Client", "App SPAN", "MG13 SPAN", "App exposure", "MG13 exposure",
+        lb = mgc.get("label", "MG13")
+        wm = sheet(f"{lb} check", ["Client", "App SPAN", f"{lb} SPAN", "App exposure", f"{lb} exposure",
                                   "Difference (SPAN + exposure)"], [18, 16, 16, 16, 16, 22])
         for r in mgc["rows"]:
             wm.append([r[0], *(round(x, 2) for x in r[1:])])
@@ -747,58 +748,106 @@ MG13_COLS = ("span", "exposure", "premium", "eod", "peak")
 
 def read_mg13(path) -> dict:
     """
-    F_MG13_<member>_DDMMYYYY.lis(.gz): one line per client, no header:
-      date, client, SPAN, 0, exposure, 0, net buy premium, end-of-day requirement, peak margin, client type.
-    (Checked against NSE Clearing's margin file: SPANMrgnMin, XtrmLossMrgnMin, CnsltdCrstllsdOblgtnMrg,
-    EndOfDayRqrmntRptd, AggtPeakLbltyRptd.) SPAN and exposure are the day's end-of-day positions priced with
-    that day's begin-of-day (i1) SPAN file. Returns {"date": ..., "clients": {client: {span, exposure, ...}}}.
+    NSE Clearing's client margin report, either file:
+
+    * Margin_NCL_FO_<...>_<member>_YYYYMMDD_F_0000.csv(.gz): header row, one client row per Lvl "P".
+      SPANMrgn / LossMrgn = end-of-day positions at the end-of-day (.s) SPAN file (margin at actual parameters);
+      SPANMrgnMin / XtrmLossMrgnMin = the same positions at the begin-of-day (i1) file (the figures MG13 shows).
+    * F_MG13_<member>_DDMMYYYY.lis(.gz): no header: date, client, SPAN, 0, exposure, 0, net buy premium,
+      end-of-day requirement, peak margin, client type. SPAN and exposure are the i1 figures above.
+
+    Returns {"date", "clients": {client: {span, exposure, premium, eod, peak[, spanS, expS]}}, "file", "kind"}:
+    span/exposure are always the i1 (begin-of-day) figures; spanS/expS, the .s ones, only from the Margin_NCL file.
     """
     path = Path(path)
-    out, day = {}, None
+    out, day, kind = {}, None, "mg13"
     with _open_text(path) as fh:
-        for r in csv.reader(fh):
-            if len(r) < 9:
-                continue
-            try:
-                v = [float(r[i]) for i in (2, 4, 6, 7, 8)]
-            except ValueError:
-                continue  # a header line, if any
-            day = day or r[0].strip()
-            out[r[1].strip()] = dict(zip(MG13_COLS, v))
+        rows = csv.reader(fh)
+        first = next(rows, None)
+        if first and "SPANMrgn" in first:
+            kind = "ncl"
+            ix = {h.strip(): i for i, h in enumerate(first)}
+            need = ("Lvl", "ClntId", "BizDt", "SPANMrgn", "LossMrgn", "SPANMrgnMin", "XtrmLossMrgnMin",
+                    "CnsltdCrstllsdOblgtnMrg", "EndOfDayRqrmntRptd", "AggtPeakLbltyRptd")
+            miss = [c for c in need if c not in ix]
+            if miss:
+                raise ValueError(f"{path.name}: missing columns {', '.join(miss)}.")
+            num = lambda r, c: float(r[ix[c]] or 0)  # noqa: E731
+            for r in rows:
+                if len(r) <= ix["AggtPeakLbltyRptd"] or r[ix["Lvl"]].strip() != "P":
+                    continue
+                day = day or r[ix["BizDt"]].strip()
+                out[r[ix["ClntId"]].strip()] = {
+                    "span": num(r, "SPANMrgnMin"), "exposure": num(r, "XtrmLossMrgnMin"),
+                    "spanS": num(r, "SPANMrgn"), "expS": num(r, "LossMrgn"),
+                    "premium": num(r, "CnsltdCrstllsdOblgtnMrg"), "eod": num(r, "EndOfDayRqrmntRptd"),
+                    "peak": num(r, "AggtPeakLbltyRptd")}
+        else:
+            for r in _chain(first, rows):
+                if len(r) < 9:
+                    continue
+                try:
+                    v = [float(r[i]) for i in (2, 4, 6, 7, 8)]
+                except ValueError:
+                    continue  # a header line, if any
+                day = day or r[0].strip()
+                out[r[1].strip()] = dict(zip(MG13_COLS, v))
     if not out:
-        raise ValueError(f"{path.name}: no client lines found (expected date, client, SPAN, ..., peak, type).")
-    return {"date": day, "clients": out, "file": path.name}
+        raise ValueError(f"{path.name}: no client lines found (expected NSE Clearing's Margin_NCL or MG13 file).")
+    return {"date": day, "clients": out, "file": path.name, "kind": kind}
+
+
+def _chain(first, rows):
+    if first:
+        yield first
+    yield from rows
 
 
 def compare_mg13(result: dict, mg: dict) -> dict:
-    """App SPAN and exposure per client against MG13's. rows: (client, app SPAN, MG13 SPAN, app exposure,
-    MG13 exposure, difference in SPAN + exposure), largest differences first."""
+    """App SPAN and exposure per client against NSE Clearing's. rows: (client, app SPAN, NCL SPAN, app exposure,
+    NCL exposure, difference in SPAN + exposure), largest differences first. With the Margin_NCL file the
+    column compared follows the SPAN file used: the end-of-day (.s) file -> SPANMrgn/LossMrgn, otherwise
+    (i1, begin-of-day) -> SPANMrgnMin/XtrmLossMrgnMin."""
     app = {c[0]: (c[2], c[3]) for c in result["clients"]}
-    mgc = mg["clients"]
-    names = {c for c, (s, e) in app.items() if s or e} | {c for c, v in mgc.items() if v["span"] or v["exposure"]}
+    eod = mg.get("kind") == "ncl" and (result.get("snapshot") or "").lower() == "s"
+    ks, ke = ("spanS", "expS") if eod else ("span", "exposure")
+    mgc = {c: (v[ks], v[ke]) for c, v in mg["clients"].items()}
+    names = {c for c, (s, e) in app.items() if s or e} | {c for c, (s, e) in mgc.items() if s or e}
     rows = []
     for c in names:
         s, e = app.get(c, (0.0, 0.0))
-        v = mgc.get(c, {"span": 0.0, "exposure": 0.0})
-        rows.append((c, s, v["span"], e, v["exposure"], (s + e) - (v["span"] + v["exposure"])))
+        ms, me = mgc.get(c, (0.0, 0.0))
+        rows.append((c, s, ms, e, me, (s + e) - (ms + me)))
     rows.sort(key=lambda r: -abs(r[5]))
     bands = {"within ₹1": 0, "within ₹100": 0, "within 1%": 0, "more than 1%": 0}
     for r in rows:
         d, base = abs(r[5]), max(abs(r[2] + r[4]), 1.0)
         k = "within ₹1" if d <= 1 else "within ₹100" if d <= 100 else "within 1%" if d <= 0.01 * base else "more than 1%"
         bands[k] += 1
-    return {"rows": rows, "bands": bands, "file": mg["file"], "date": mg["date"],
+    if mg.get("kind") == "ncl":
+        label = "NCL"
+        basis = ("SPANMrgn / LossMrgn (end-of-day .s file)" if eod
+                 else "SPANMrgnMin / XtrmLossMrgnMin (begin-of-day i1 file)")
+    else:
+        label, basis = "MG13", "MG13 (begin-of-day i1 file)"
+    return {"rows": rows, "bands": bands, "file": mg["file"], "date": mg["date"], "label": label, "basis": basis,
+            "kind": mg.get("kind", "mg13"),
             "appSpan": sum(r[1] for r in rows), "mgSpan": sum(r[2] for r in rows),
             "appExp": sum(r[3] for r in rows), "mgExp": sum(r[4] for r in rows),
             "onlyApp": sum(1 for r in rows if r[0] not in mgc), "onlyMg": sum(1 for r in rows if r[0] not in app)}
 
 
 def find_mg13(positions_file) -> Path | None:
-    """F_MG13_*_DDMMYYYY.lis(.gz) for the position file's date, in the same folder."""
+    """NSE Clearing's margin file for the position file's date, in the same folder: Margin_NCL_*_YYYYMMDD_*
+    first (it has both the .s and i1 figures), else F_MG13_*_DDMMYYYY.lis(.gz)."""
     p = Path(positions_file)
     m = re.search(r"_(\d{4})(\d{2})(\d{2})_", p.name)
     if not m or not p.parent.exists():
         return None
-    ddmmyyyy = m[3] + m[2] + m[1]
-    hits = sorted(f for f in p.parent.iterdir() if re.match(rf"F_MG13_.*_{ddmmyyyy}\.lis(\.gz)?$", f.name, re.I))
-    return hits[-1] if hits else None
+    yyyymmdd, ddmmyyyy = m[1] + m[2] + m[3], m[3] + m[2] + m[1]
+    files = list(p.parent.iterdir())
+    for pat in (rf"Margin_NCL_.*_{yyyymmdd}_.*\.csv(\.gz)?$", rf"F_MG13_.*_{ddmmyyyy}\.lis(\.gz)?$"):
+        hits = sorted(f for f in files if re.match(pat, f.name, re.I))
+        if hits:
+            return hits[-1]
+    return None

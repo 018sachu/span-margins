@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -9,10 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def load_config() -> dict:
     cfg: dict = {}
-    for name in ("config.json", "config.local.json"):
-        p = ROOT / name
-        if p.exists():
-            cfg.update(json.loads(p.read_text(encoding="utf-8")))
+    folders = [ROOT]
+    if getattr(sys, "frozen", False):  # the desktop app's .exe: a config.json beside it overrides the bundled one
+        folders.append(Path(sys.executable).resolve().parent)
+    for d in folders:
+        for name in ("config.json", "config.local.json"):
+            p = d / name
+            if p.exists():
+                cfg.update(json.loads(p.read_text(encoding="utf-8")))
     return cfg
 
 

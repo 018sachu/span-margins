@@ -480,6 +480,31 @@ class PortfolioFileTests(unittest.TestCase):
         self.assertEqual(cmp["bands"], {"within ₹1": 1, "within ₹100": 1, "within 1%": 0, "more than 1%": 0})
         self.assertAlmostEqual(cmp["appSpan"] - cmp["mgSpan"], 19.6, places=6)
 
+    def test_ncl_margin_file(self):
+        """Margin_NCL_FO_0_CM_*: client (Lvl P) rows; .s run -> SPANMrgn/LossMrgn, i1 run -> the Min columns."""
+        import gzip
+        from span.portfolio import compare_mg13, find_mg13, read_mg13
+        head = ("Sgmt,Src,RptgDt,BizDt,Lvl,ClntId,SPANMrgn,LossMrgn,CnsltdCrstllsdOblgtnMrg,SPANMrgnMin,"
+                "XtrmLossMrgnMin,AggtPeakLbltyRptd,EndOfDayRqrmntRptd")
+        body = ["FO,NCL,2026-12-04,2026-12-04,P,A1,1100.00,210.00,0.00,1000.00,200.00,1400.00,1310.00",
+                "FO,NCL,2026-12-04,2026-12-04,C,A1,,205.00,,,,,",  # contract-level row: ignored
+                "FO,NCL,2026-12-04,2026-12-04,P,Z9,0.00,0.00,5.00,0.00,0.00,5.00,5.00"]
+        res = {"clients": [("A1", 2, 1100.0, 210.0, 0, 0, 0, 0, 1310.0, 1310.0)], "snapshot": "s"}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "Margin_NCL_FO_0_CM_1_20261204_F_0000.csv.gz"
+            with gzip.open(p, "wt", encoding="utf-8") as fh:
+                fh.write(chr(10).join([head, *body]) + chr(10))
+            (Path(d) / "F_MG13_1_04122026.lis").write_text("", encoding="utf-8")
+            self.assertEqual(find_mg13(Path(d) / "Position_NCL_FO_0_TM_1_20261204_F_0000.csv.gz").name, p.name)
+            mg = read_mg13(p)
+        self.assertEqual(mg["kind"], "ncl")
+        self.assertEqual(mg["clients"]["A1"]["span"], 1000.0)
+        cmp = compare_mg13(res, mg)
+        self.assertEqual(cmp["rows"], [("A1", 1100.0, 1100.0, 210.0, 210.0, 0.0)])
+        cmp = compare_mg13({**res, "snapshot": "i1"}, mg)
+        self.assertAlmostEqual(cmp["rows"][0][5], 110.0)
+        self.assertIn("SPANMrgnMin", cmp["basis"])
+
     def test_lots_need_a_lot_size(self):
         book = self._read("Symbol,Type,Expiry,Strike,Lots\nNIFTY,FUT,2026-12-29,,2\n")
         self.assertTrue(book["qtyIsLots"])
