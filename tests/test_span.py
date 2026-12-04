@@ -306,6 +306,69 @@ class McxTests(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class PortfolioFileTests(unittest.TestCase):
+    """span/portfolio.py (the desktop app's engine): reading positions files and margining them."""
+
+    @classmethod
+    def setUpClass(cls):
+        from span.portfolio import load_market
+        cls.m = load_market(FIXTURE)
+
+    def _read(self, text, **kw):
+        from span.portfolio import read_positions
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "pos.csv"
+            p.write_text(text, encoding="utf-8")
+            return read_positions(p, self.m, **kw)
+
+    def test_broker_export(self):
+        from span.portfolio import compute
+        book = self._read('"Product","Instrument","Qty.","Avg.","LTP"\n'
+                          '"NRML","NIFTY26DECFUT",65,1,1\n'
+                          '"NRML","NIFTY26D0125000PE",-65,1,1\n'
+                          '"NRML","RELIANCE26DECFUT",-500,1,1\n'
+                          '"NRML","RELIANCE26DECFUT",500,1,1\n'
+                          '"NRML","TCS26DECFUT",100,1,1\n'
+                          '"NRML","NIFTY26DEC99000CE",65,1,1\n')
+        ok = [r for r in book["rows"] if r["status"] == "ok"]
+        # RELIANCE monthly: 29 Dec (NSE, Tuesday), not the BSE 31 Dec in the same file
+        self.assertEqual([(r["u"], r["kind"], r["pe"]) for r in ok],
+                         [("NIFTY", "F", "20261229"), ("NIFTY", "P", "20261201"), ("RELIANCE", "F", "20261229"),
+                          ("RELIANCE", "F", "20261229")])
+        self.assertEqual(sorted(r["status"] for r in book["rows"] if r["status"] != "ok"),
+                         ["Contract not recognised (or not in this SPAN file)", "Strike not in this SPAN file"])
+        res = compute(self.m, book)
+        legs = res["clients"][0]["legs"]
+        self.assertEqual(len(legs), 2)  # the two RELIANCE rows net to zero
+        direct = portfolio_margin(self.m["snapshot"], [{k: v for k, v in l.items() if k in ("u", "kind", "pe", "k", "qty")}
+                                                       for l in legs], self.m["cfg"])
+        self.assertAlmostEqual(res["total"]["total"], direct["total"], places=6)
+        self.assertAlmostEqual(res["total"]["need"], direct["total"] - direct["premiumPaid"], places=6)
+
+    def test_exchange_file_with_clients(self):
+        from span.portfolio import compute
+        book = self._read("Client Code,Instrument Type,Symbol,Expiry Date,Strike Price,Option Type,"
+                          "BF Long Qty,BF Short Qty,Post Ex Asgmnt Long Qty,Post Ex Asgmnt Short Qty\n"
+                          "A1,FUTIDX,NIFTY,29-DEC-2026,0,XX,0,0,130,0\n"
+                          "A1,OPTIDX,NIFTY,01-DEC-2026,25000,PE,0,0,0,65\n"
+                          "B2,FUTSTK,RELIANCE,29-DEC-2026,0,XX,500,0,0,500\n")
+        self.assertEqual(book["clients"], ["A1", "B2"])
+        rows = {(r["client"], r["kind"]): r["qty"] for r in book["rows"] if r["status"] == "ok"}
+        self.assertEqual(rows, {("A1", "F"): 130, ("A1", "P"): -65, ("B2", "F"): -500})
+        res = compute(self.m, book)
+        a1 = portfolio_margin(self.m["snapshot"], [{"u": "NIFTY", "kind": "F", "pe": "20261229", "qty": 130},
+                                                   {"u": "NIFTY", "kind": "P", "pe": "20261201", "k": 25000, "qty": -65}],
+                              self.m["cfg"])
+        b2 = portfolio_margin(self.m["snapshot"], [{"u": "RELIANCE", "kind": "F", "pe": "20261229", "qty": -500}],
+                              self.m["cfg"])
+        self.assertAlmostEqual(res["total"]["total"], a1["total"] + b2["total"], places=6)  # no offset across clients
+
+    def test_lots_need_a_lot_size(self):
+        book = self._read("Symbol,Type,Expiry,Strike,Lots\nNIFTY,FUT,2026-12-29,,2\n")
+        self.assertTrue(book["qtyIsLots"])
+        self.assertIn("no lot size", book["rows"][0]["status"])
+
+
 class HistoryWindowTests(unittest.TestCase):
     def test_prune_keeps_every_file_of_the_window(self):
         tmp = Path(tempfile.mkdtemp())

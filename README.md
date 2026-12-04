@@ -19,6 +19,7 @@
 | **Margin changes** | Which underlyings' margin rose or fell vs the previous file, the start of the day and the previous day. |
 | **BOD vs BOD** | Latest begin-of-day SPAN file vs the previous day's: price, SPAN %, futures SPAN + exposure margin per lot and ATM IV, with the changes. Also as `bod_vs_bod.csv`. |
 | **History** | Charts of each underlying's SPAN %, futures margin per lot and price over the last 25 trading days, from every SPAN file of each day (begin of day, intraday updates, end of day). |
+| **Desktop app** | Load a SPAN file and a positions file (broker or exchange) and see SPAN + exposure margin overall, per client, per underlying and per position. Export to Excel. |
 | **Data & API** | CSV / JSON downloads and static JSON endpoints, CORS open. |
 
 Covers all 229 underlyings in NSE's SPAN file (NSE and BSE contracts), with exact lot sizes per expiry, and the
@@ -44,6 +45,35 @@ Open http://localhost:8000.
 
 Already have SPAN files somewhere else? Copy `config.local.example.json` to `config.local.json` and set
 `raw_dir` to that folder (it's git-ignored, so it stays on your machine).
+
+## Desktop app: SPAN Margin Checker
+
+A Windows window for checking a whole positions file against one SPAN file, offline:
+
+```bash
+python margin_gui.py            # or double-click "SPAN Margin Checker.bat"
+```
+
+1. **SPAN file**: NSE `nsccl.YYYYMMDD.*.zip` / `.spn` (begin of day, intraday or end of day), or MCX `MCXRPF-*.spn`.
+   When you pick it, the exposure (`ael_DDMMYYYY.csv`), contract ELM (`F_AEL_OPT_CONTRACTS_DDMMYYYY.csv.gz`) and
+   lot size (`NSE_FO_contract_DDMMYYYY.csv.gz` or `fo_mktlots.csv`) files for that date are filled in from the same
+   folder. They're optional; without them exposure uses the flat rates in `config.json`.
+2. **Positions file**: CSV, TXT or Excel. Any of:
+   - a broker export: an instrument column (`NIFTY26DEC26000CE`, `NIFTY26D0825000PE`) and a quantity column
+   - the website's template: Symbol, Type, Expiry, Strike, Qty
+   - an exchange / clearing position file: Instrument Type, Symbol, Expiry Date, Strike Price, Option Type with a
+     net quantity or long and short quantity columns (post exercise/assignment ones are used when present), and an
+     optional client code column. Each client is margined on their own and the total is their sum.
+
+   Quantities are in units unless the quantity column says lots (or you choose Lots). The same contract on several
+   rows is added up.
+3. **Calculate margin**. Cards show margin required (SPAN + exposure), SPAN, exposure, the long option value netted
+   across underlyings (NSE), premium received, and premium paid (shown only: it's already paid). Tabs show clients,
+   each underlying (scan risk, calendar spread, short option minimum, option values, exposure rate), each position,
+   and rows that couldn't be used with the reason. **Export to Excel** saves all of it.
+
+The calculation is the same engine as the website (`span/margin.py`, via `span/portfolio.py`). Reading Excel
+positions files and exporting to Excel need `pip install openpyxl`; CSV works without it.
 
 ## How it works
 
@@ -103,11 +133,13 @@ come. For cloud builds, update the supplied SPAN ZIPs and Daily Margin CSVs in `
 span-margins/
 ├── build.py                  raw files -> site data
 ├── fetch_nse.py              downloads SPAN files and lot sizes from NSE
+├── margin_gui.py             desktop app: positions file + SPAN file -> margin
 ├── config.json               exposure rates, index list, raw folder
 ├── config.local.example.json template for your own machine's settings
 ├── span/
 │   ├── parser.py             streaming SPAN XML parser (~3 s per 50 MB file)
 │   ├── margin.py             margin engine
+│   ├── portfolio.py          reads positions files, margins them (desktop app)
 │   └── config.py             settings loader
 ├── site/                     the website: plain HTML/CSS/JS + Lightweight Charts
 │   ├── index.html

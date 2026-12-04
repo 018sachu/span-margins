@@ -431,7 +431,11 @@ def load_contract_elm(folders: list[Path], upto: str) -> tuple[dict, str | None]
     if best is None:
         print("contract ELM: no F_AEL_OPT_CONTRACTS_DDMMYYYY.csv.gz found; options use the stock/index rate")
         return {}, None
-    p = best[1]
+    return contract_elm_from_file(best[1]), best[1].name
+
+
+def contract_elm_from_file(p: Path) -> dict:
+    """One F_AEL_OPT_CONTRACTS file -> {(symbol, YYYYMMDD, "C"|"P"|"F", strike or None): ELM %}."""
     out = {}
     opener = gzip.open if p.suffix.lower() == ".gz" else open
     with opener(p, "rt", newline="", encoding="utf-8", errors="ignore") as fh:
@@ -447,7 +451,7 @@ def load_contract_elm(folders: list[Path], upto: str) -> tuple[dict, str | None]
             kind = {"CE": "C", "PE": "P"}.get(r[4].strip().upper(), "F")
             k = None if kind == "F" else round(float(r[3]), 2)
             out[(r[1].strip().upper(), pe, kind, k)] = elm
-    return out, p.name
+    return out
 
 
 def load_exposure(folders: list[Path]) -> tuple[dict, str | None]:
