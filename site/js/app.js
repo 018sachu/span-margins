@@ -580,13 +580,13 @@ function parseAmount(s) {
 }
 
 async function shortfallPage() {
-  const AMT_KEY = `span-shortfall-${EX}`, CASH_KEY = `span-shortfall-cash-${EX}`;
+  const AMT_KEY = `span-shortfall-${EX}`, CASH_KEY = `span-shortfall-cash-${EX}`, LONG_KEY = `span-shortfall-sell-long-${EX}`;
   const today = S.meta.latest.date.replace(/-/g, "");
   app.innerHTML = `
     <h1>Cover a margin shortfall</h1>
     <p class="lede">Enter the shortfall your broker shows. This finds the smallest cuts to your calculator positions that free
       that much, one lot at a time, choosing each time the cut that frees the most. Positions expiring today
-      (${iso2date(S.meta.latest.date)}) are cut first. Bought options are never sold. Uses ${XN}'s ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file.</p>
+      (${iso2date(S.meta.latest.date)}) are cut first. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file.</p>
     <div class="grid2">
       <div>
         <div class="card">
@@ -596,7 +596,10 @@ async function shortfallPage() {
           <div id="sfParsed" class="hint"></div>
           <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
             <input type="checkbox" id="sfCash" style="margin-top:3px">
-            <span>Count option cash flow: buying back a sold option pays its premium out. Bought options are never sold.</span></label>
+            <span>Count option cash flow: buying back a sold option pays its premium out; selling a bought option brings its premium in.</span></label>
+          <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px">
+            <input type="checkbox" id="sfLong" style="margin-top:3px">
+            <span>Allow selling bought options. Off: they're kept as hedges. On: they can be cut too (selling one can raise the margin on what it hedges).</span></label>
         </div>
         <div class="card">
           <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions that may be cut</h2>
@@ -615,18 +618,32 @@ async function shortfallPage() {
   }
   await Promise.all([...new Set(active.map((p) => p.u))].map(contracts));
   const cfg = marginCfg();
-  const amt = $("#sfAmt"), cashBox = $("#sfCash");
-  try { amt.value = localStorage.getItem(AMT_KEY) || ""; cashBox.checked = localStorage.getItem(CASH_KEY) !== "0"; } catch { cashBox.checked = true; }
+  const amt = $("#sfAmt"), cashBox = $("#sfCash"), longBox = $("#sfLong");
+  try {
+    amt.value = localStorage.getItem(AMT_KEY) || "";
+    cashBox.checked = localStorage.getItem(CASH_KEY) !== "0";
+    longBox.checked = localStorage.getItem(LONG_KEY) === "1";
+  } catch { cashBox.checked = true; }
+  const locked = (p) => isLongOption(p) && !longBox.checked;
   const price = (p) => posContract(p)?.p || 0;
   const lotsTxt = (p, units) => (p.lot > 1 ? `${num(units / p.lot, 0)}` : num(units, 0));
-  $("#sfPos").innerHTML = `<tr><th></th><th>Contract</th><th>Side</th><th class="num">${S.positions.some((p) => p.lot > 1) ? "Lots" : "Qty"}</th><th class="num">Price</th></tr>` +
-    active.map((p, i) => isLongOption(p)
-      ? `<tr class="off"><td><input type="checkbox" disabled aria-label="Bought options are kept" title="Bought options are kept (hedges), never sold"></td>
+  const drawPos = () => { $("#sfPos").innerHTML = `<tr><th></th><th>Contract</th><th>Side</th><th class="num">${S.positions.some((p) => p.lot > 1) ? "Lots" : "Qty"}</th><th class="num">Price</th></tr>` +
+    active.map((p, i) => locked(p)
+      ? `<tr class="off"><td><input type="checkbox" disabled aria-label="Bought options are kept" title="Bought options are kept as hedges; tick 'Allow selling bought options' to cut them"></td>
       <td>${posLabel(p)} <span class="muted">· bought option, kept</span></td>`
       : `<tr class="${p.keep ? "off" : ""}"><td><input type="checkbox" class="sfOk" data-i="${i}"${p.keep ? "" : " checked"} aria-label="May be cut"></td>
       <td>${posLabel(p)}${p.pe === today ? ' <span class="up">· expires today</span>' : ""}</td>
       <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
       <td class="num">${lotsTxt(p, Math.abs(p.qty))}</td><td class="num">${posContract(p) ? num(price(p)) : "–"}</td></tr>`).join("");
+    $("#sfPos").querySelectorAll(".sfOk").forEach((b) => (b.onchange = () => {
+      const p = active[+b.dataset.i];
+      p.keep = !b.checked;
+      b.closest("tr").classList.toggle("off", p.keep);
+      savePositions();
+      run();
+    }));
+  };
+  drawPos();
 
   const lotOf = (p) => (p.lot > 1 ? p.lot : 1);
   const unitName = (p) => (p.lot > 1 ? "lots" : "qty");
@@ -643,20 +660,24 @@ async function shortfallPage() {
 
   function run() {
     target = parseAmount(amt.value);
-    try { localStorage.setItem(AMT_KEY, amt.value); localStorage.setItem(CASH_KEY, cashBox.checked ? "1" : "0"); } catch {}
+    try {
+      localStorage.setItem(AMT_KEY, amt.value);
+      localStorage.setItem(CASH_KEY, cashBox.checked ? "1" : "0");
+      localStorage.setItem(LONG_KEY, longBox.checked ? "1" : "0");
+    } catch {}
     $("#sfParsed").textContent = amt.value.trim() ? `Read as ${inr(target)}` : "";
     if (!(target > 0)) {
       $("#sfResult").innerHTML = `<div class="muted" style="font-size:13px">Margin required now</div><div class="total">${inr(need(portfolioMargin(S.contracts, active, cfg)))}</div>
         <p class="muted">Enter a shortfall to see which positions to cut.</p>`;
       return;
     }
-    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price });
+    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price, sellLongOptions: longBox.checked });
     suggested = active.map(() => 0);
     for (const x of plan.rows) suggested[x.i] = x.cut;
     cuts = [...suggested];
     // suggested cuts first (most freed first), then every other position that may be cut
     const freedBy = Object.fromEntries(plan.rows.map((x) => [x.i, x.released + x.cash]));
-    order = active.map((p, i) => i).filter((i) => !active[i].keep && !isLongOption(active[i]))
+    order = active.map((p, i) => i).filter((i) => !active[i].keep && !locked(active[i]))
       .sort((x, y) => (suggested[y] > 0) - (suggested[x] > 0) || (freedBy[y] || 0) - (freedBy[x] || 0) || x - y);
     render();
   }
@@ -726,13 +747,7 @@ async function shortfallPage() {
   }
   amt.addEventListener("input", run);
   cashBox.addEventListener("change", run);
-  $("#sfPos").querySelectorAll(".sfOk").forEach((b) => (b.onchange = () => {
-    const p = active[+b.dataset.i];
-    p.keep = !b.checked;
-    b.closest("tr").classList.toggle("off", p.keep);
-    savePositions();
-    run();
-  }));
+  longBox.addEventListener("change", () => { drawPos(); run(); });
   run();
 }
 

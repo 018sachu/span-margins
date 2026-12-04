@@ -75,7 +75,7 @@ tr:last-child td { border-bottom: none; }
 #posTable tr.off td:not(:first-child):not(.eff):not(:last-child) { opacity: .45; }
 #posTable .lotin { width: 46px; padding: 3px 4px; text-align: right; font: inherit; }
 #posTable .lotsz { font-size: 12px; color: var(--dim); }
-#sfCash { width: auto; flex: none; }
+#sfCash, #sfLong { width: auto; flex: none; }
 #sfPlan th, #sfPlan td { padding-left: 5px; padding-right: 5px; }
 #sfPlan .cutin { width: 46px; padding: 3px 4px; text-align: right; font: inherit; }
 #sfPlan tr.off td:not(:nth-child(3)) { opacity: .5; }

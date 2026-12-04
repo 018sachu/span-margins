@@ -577,6 +577,7 @@ class ShortfallTests(unittest.TestCase):
               for (const t of [oneToday * 0.5, oneToday * 1.5, need(legs) * 0.6, need(legs) * 2])
                 out.plans.push(planReduction(u, legs, t, cfg, {{ today: {json.dumps(today)}, cash: true, priceOf: () => 0 }}));
               out.cashy = planReduction(u, legs, 1e12, cfg, {{ today: {json.dumps(today)}, cash: true, priceOf: () => 1000 }});
+              out.sellLong = planReduction(u, legs, 1e12, cfg, {{ today: {json.dumps(today)}, cash: true, priceOf: () => 1000, sellLongOptions: true }});
               console.log(JSON.stringify(out));
             """
             out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
@@ -585,7 +586,9 @@ class ShortfallTests(unittest.TestCase):
             shutil.rmtree(tmp)
         one, total = out.pop("oneToday"), out.pop("total")
         cashy = out.pop("cashy")
-        self.assertNotIn(2, [r["i"] for r in cashy["rows"]])  # the bought call is never cut
+        self.assertNotIn(2, [r["i"] for r in cashy["rows"]])  # the bought call is kept by default
+        sell_long = out.pop("sellLong")
+        self.assertIn(2, [r["i"] for r in sell_long["rows"]])  # ...and sold when allowed (its premium comes in)
         plans = out["plans"]
         # half a lot's worth: one lot of today's contract, nothing else
         self.assertTrue(plans[0]["covered"])
