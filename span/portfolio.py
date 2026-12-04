@@ -726,6 +726,12 @@ def export_xlsx(result: dict, market: dict, book: dict, out_path, net_option_val
                 progress("Writing Excel", n / max(1, book["legs"]), n)
         if n >= 1_048_000:
             break
+    mgc = result.get("mg13")
+    if mgc:
+        wm = sheet("MG13 check", ["Client", "App SPAN", "MG13 SPAN", "App exposure", "MG13 exposure",
+                                  "Difference (SPAN + exposure)"], [18, 16, 16, 16, 16, 22])
+        for r in mgc["rows"]:
+            wm.append([r[0], *(round(x, 2) for x in r[1:])])
     if result["skipped"]:
         wsk = sheet("Not used", ["Row / contract", "Why", "Rows"], [70, 50, 10])
         for r in result["skipped"]:
@@ -733,3 +739,66 @@ def export_xlsx(result: dict, market: dict, book: dict, out_path, net_option_val
     if progress:
         progress("Saving Excel", None, n)
     wb.save(out_path)
+
+
+# ---------------------------------------------------------------- NSE Clearing MG13 (client margin report)
+MG13_COLS = ("span", "exposure", "premium", "eod", "peak")
+
+
+def read_mg13(path) -> dict:
+    """
+    F_MG13_<member>_DDMMYYYY.lis(.gz): one line per client, no header:
+      date, client, SPAN, 0, exposure, 0, net buy premium, end-of-day requirement, peak margin, client type.
+    (Checked against NSE Clearing's margin file: SPANMrgnMin, XtrmLossMrgnMin, CnsltdCrstllsdOblgtnMrg,
+    EndOfDayRqrmntRptd, AggtPeakLbltyRptd.) SPAN and exposure are the day's end-of-day positions priced with
+    that day's begin-of-day (i1) SPAN file. Returns {"date": ..., "clients": {client: {span, exposure, ...}}}.
+    """
+    path = Path(path)
+    out, day = {}, None
+    with _open_text(path) as fh:
+        for r in csv.reader(fh):
+            if len(r) < 9:
+                continue
+            try:
+                v = [float(r[i]) for i in (2, 4, 6, 7, 8)]
+            except ValueError:
+                continue  # a header line, if any
+            day = day or r[0].strip()
+            out[r[1].strip()] = dict(zip(MG13_COLS, v))
+    if not out:
+        raise ValueError(f"{path.name}: no client lines found (expected date, client, SPAN, ..., peak, type).")
+    return {"date": day, "clients": out, "file": path.name}
+
+
+def compare_mg13(result: dict, mg: dict) -> dict:
+    """App SPAN and exposure per client against MG13's. rows: (client, app SPAN, MG13 SPAN, app exposure,
+    MG13 exposure, difference in SPAN + exposure), largest differences first."""
+    app = {c[0]: (c[2], c[3]) for c in result["clients"]}
+    mgc = mg["clients"]
+    names = {c for c, (s, e) in app.items() if s or e} | {c for c, v in mgc.items() if v["span"] or v["exposure"]}
+    rows = []
+    for c in names:
+        s, e = app.get(c, (0.0, 0.0))
+        v = mgc.get(c, {"span": 0.0, "exposure": 0.0})
+        rows.append((c, s, v["span"], e, v["exposure"], (s + e) - (v["span"] + v["exposure"])))
+    rows.sort(key=lambda r: -abs(r[5]))
+    bands = {"within ₹1": 0, "within ₹100": 0, "within 1%": 0, "more than 1%": 0}
+    for r in rows:
+        d, base = abs(r[5]), max(abs(r[2] + r[4]), 1.0)
+        k = "within ₹1" if d <= 1 else "within ₹100" if d <= 100 else "within 1%" if d <= 0.01 * base else "more than 1%"
+        bands[k] += 1
+    return {"rows": rows, "bands": bands, "file": mg["file"], "date": mg["date"],
+            "appSpan": sum(r[1] for r in rows), "mgSpan": sum(r[2] for r in rows),
+            "appExp": sum(r[3] for r in rows), "mgExp": sum(r[4] for r in rows),
+            "onlyApp": sum(1 for r in rows if r[0] not in mgc), "onlyMg": sum(1 for r in rows if r[0] not in app)}
+
+
+def find_mg13(positions_file) -> Path | None:
+    """F_MG13_*_DDMMYYYY.lis(.gz) for the position file's date, in the same folder."""
+    p = Path(positions_file)
+    m = re.search(r"_(\d{4})(\d{2})(\d{2})_", p.name)
+    if not m or not p.parent.exists():
+        return None
+    ddmmyyyy = m[3] + m[2] + m[1]
+    hits = sorted(f for f in p.parent.iterdir() if re.match(rf"F_MG13_.*_{ddmmyyyy}\.lis(\.gz)?$", f.name, re.I))
+    return hits[-1] if hits else None

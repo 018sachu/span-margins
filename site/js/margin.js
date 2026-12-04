@@ -13,6 +13,7 @@ export const DEFAULT_CONFIG = {
   exposure_overrides_pct: {},
   calendar_spread_index_pct: null, // NSE: 1.75 (config.json); null = the SPAN file's flat rate (MCX)
   calendar_spread_stock_pct: null, // NSE: 2.2
+  calendar_spread_file_rates: false, // NSE: true = spreads at the SPAN file's rate; the % only switches on NSE's rules
   as_of: null, // YYYYMMDD of the SPAN file: legs expiring that day form no calendar spread (NSE)
   // NSE: SPAN margin = SPAN risk requirement less the net option value of the whole portfolio, so a long
   // option's value in one underlying offsets risk in another. false = floor each underlying at zero (MCX).
@@ -33,21 +34,29 @@ export function legPrice(under, pe) {
 
 // futures calendar spreads: long qty in one expiry paired with short in another, nearest expiries first
 export function pairFutures(net) {
+  // closest expiries first, as NSE Clearing pairs them (long Dec + long Jan + short Feb: Feb pairs with Jan)
   const pes = Object.keys(net).sort();
-  const longs = pes.filter((pe) => net[pe] > 0).map((pe) => [pe, net[pe]]);
-  const shorts = pes.filter((pe) => net[pe] < 0).map((pe) => [pe, -net[pe]]);
+  const left = Object.fromEntries(pes.map((pe) => [pe, net[pe]]));
   const pairs = [];
-  let i = 0, j = 0;
-  while (i < longs.length && j < shorts.length) {
-    const q = Math.min(longs[i][1], shorts[j][1]);
-    const [a, b] = [longs[i][0], shorts[j][0]].sort();
+  for (;;) {
+    let best = null;
+    pes.forEach((a, i) => {
+      if (Math.abs(left[a]) <= 1e-9) return;
+      for (let j = i + 1; j < pes.length; j++) {
+        const b = pes[j];
+        if (Math.abs(left[b]) > 1e-9 && (left[a] > 0) !== (left[b] > 0)) {
+          if (!best || j - i < best[0]) best = [j - i, a, b];
+          break; // the first opposite leg after a is the closest one after it
+        }
+      }
+    });
+    if (!best) return pairs;
+    const [, a, b] = best;
+    const q = Math.min(Math.abs(left[a]), Math.abs(left[b]));
     pairs.push([a, b, q]);
-    longs[i][1] -= q;
-    shorts[j][1] -= q;
-    if (longs[i][1] <= 1e-9) i++;
-    if (shorts[j][1] <= 1e-9) j++;
+    left[a] -= left[a] > 0 ? q : -q;
+    left[b] -= left[b] > 0 ? q : -q;
   }
-  return pairs;
 }
 
 // order of the per-future margin rates in contracts/*.json "extra" (build.py EXTRA_KEYS)
@@ -119,7 +128,7 @@ function rangeSpread(rem, sp) {
   return [n, [`${a.sPe}-${a.ePe}`]];
 }
 
-export function spreadCharge(under, deltas, pct = null, asOf = null) {
+export function spreadCharge(under, deltas, pct = null, asOf = null, fileRates = false) {
   const rem = { ...deltas };
   let total = 0;
   const used = [];
@@ -152,7 +161,7 @@ export function spreadCharge(under, deltas, pct = null, asOf = null) {
       const x = rem[l.pe];
       rem[l.pe] = x - (x > 0 ? n * l.i : -n * l.i);
     }
-    const rate = pct == null ? sp.rate : pct * legPrice(under, legs.map((l) => l.pe).sort().at(-1));
+    const rate = pct == null || fileRates ? sp.rate : pct * legPrice(under, legs.map((l) => l.pe).sort().at(-1));
     const charge = n * rate;
     total += charge;
     used.push({ legs: [...a, ...b].map((l) => l.pe), spreads: n, rate, charge });
@@ -172,6 +181,7 @@ export function underlyingMargin(sym, under, positions, cfg) {
   const pct = calendarPct(sym, cfg);
   const asOf = cfg.as_of;
   const futNet = {}; // NSE futures, net qty per expiry: exposure charged after pairing spreads
+  let hasFut = false;
 
   for (const pos of positions) {
     const c = findContract(under, pos);
@@ -181,6 +191,7 @@ export function underlyingMargin(sym, under, positions, cfg) {
     const period = c.upe || c.pe; // options on futures count in their future's month
     deltas[period] = (deltas[period] || 0) + q * c.d;
     if (pos.kind === "F") {
+      hasFut = true;
       const value = Math.abs(q) * c.p;
       const x = extraRates(c.pe);
       notional += value;
@@ -232,9 +243,11 @@ export function underlyingMargin(sym, under, positions, cfg) {
   }
 
   const scan = Math.max(0, ...scen);
-  const [spread, spreadsUsed] = spreadCharge(under, deltas, pct, asOf);
+  const [spread, spreadsUsed] = spreadCharge(under, deltas, pct, asOf, !!cfg.calendar_spread_file_rates);
   const som = shortOpts * (under.som || 0);
-  const spanRaw = Math.max(scan + spread, som) + premiumRecv - longOptValue; // below zero: spare long option value
+  let risk = scan + spread;
+  if (!hasFut && shortOpts === 0) risk = Math.min(risk, longOptValue); // only bought options: can't lose more than they're worth
+  const spanRaw = Math.max(risk, som) + premiumRecv - longOptValue; // below zero: spare long option value
   const span = Math.max(0, spanRaw);
   let worst = 0;
   for (let i = 1; i < 16; i++) if (scen[i] > scen[worst]) worst = i;

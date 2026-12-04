@@ -18,6 +18,8 @@ Per underlying (SPAN "combined commodity"):
                      Expiry day (NSE): positions in contracts expiring that day are margined as a portfolio
                      of their own, so they get no offset from other expiries in the scan risk either.
   SPAN             = max(scan + spread, short-option-minimum) + short option value - long option value, floored at 0
+                     (an underlying holding only bought options: scan + spread capped at their value, so a
+                     calendar spread charge can't make bought options need margin)
 Exposure margin (not in the SPAN file; set in config.json):
   futures          = |qty| * futures price * rate
                      NSE calendar spread (long one expiry, short another): one third of the far leg's exposure,
@@ -42,6 +44,10 @@ DEFAULT_CONFIG = {
     "exposure_overrides_pct": {},
     "calendar_spread_index_pct": None,  # NSE: 1.75 (config.json); None = the SPAN file's flat rate (MCX)
     "calendar_spread_stock_pct": None,  # NSE: 2.2
+    # NSE Clearing charges each calendar spread at the SPAN file's own rate (checked against its client margin
+    # file): the % settings above then only switch on NSE's calendar rules (one third exposure on futures
+    # spreads, expiry-day separation). False = charge pct of the far leg's value.
+    "calendar_spread_file_rates": False,
     "as_of": None,  # YYYYMMDD of the SPAN file: legs expiring that day form no calendar spread (NSE)
     # NSE: SPAN margin = SPAN risk requirement less the net option value of the whole portfolio, so a long
     # option's value in one underlying offsets risk in another. False = floor each underlying at zero (MCX).
@@ -65,23 +71,30 @@ def leg_price(under: dict, pe: str) -> float:
 
 
 def pair_futures(net: dict[str, float]) -> list[tuple[str, str, float]]:
-    """Calendar spreads in futures: long quantity in one expiry paired with short in another, nearest expiries
-    first. net: expiry -> net qty. Returns (near pe, far pe, qty) pairs."""
-    longs = [[pe, q] for pe, q in sorted(net.items()) if q > 0]
-    shorts = [[pe, -q] for pe, q in sorted(net.items()) if q < 0]
+    """Calendar spreads in futures: long quantity in one expiry paired with short in another, the closest
+    expiries first (as NSE Clearing pairs them: long Dec + long Jan + short Feb pairs Feb with Jan).
+    net: expiry -> net qty. Returns (near pe, far pe, qty) pairs."""
+    pes = sorted(net)
+    left = {pe: net[pe] for pe in pes}
     pairs = []
-    i = j = 0
-    while i < len(longs) and j < len(shorts):
-        q = min(longs[i][1], shorts[j][1])
-        a, b = sorted((longs[i][0], shorts[j][0]))
+    while True:
+        best = None
+        for i, a in enumerate(pes):
+            if abs(left[a]) <= 1e-9:
+                continue
+            for b in pes[i + 1:]:
+                if abs(left[b]) > 1e-9 and (left[a] > 0) != (left[b] > 0):
+                    gap = pes.index(b) - i
+                    if best is None or gap < best[0]:
+                        best = (gap, a, b)
+                    break  # the first opposite leg after a is the closest one after it
+        if best is None:
+            return pairs
+        _, a, b = best
+        q = min(abs(left[a]), abs(left[b]))
         pairs.append((a, b, q))
-        longs[i][1] -= q
-        shorts[j][1] -= q
-        if longs[i][1] <= 1e-9:
-            i += 1
-        if shorts[j][1] <= 1e-9:
-            j += 1
-    return pairs
+        left[a] -= q if left[a] > 0 else -q
+        left[b] -= q if left[b] > 0 else -q
 
 
 def find_contract(under: dict, pos: dict) -> dict | None:
@@ -145,7 +158,7 @@ def _range_spread(rem: dict[str, float], sp: dict) -> tuple[float, list] | None:
 
 
 def spread_charge(under: dict, deltas: dict[str, float], pct: float | None = None,
-                  as_of: str | None = None) -> tuple[float, list]:
+                  as_of: str | None = None, file_rates: bool = False) -> tuple[float, list]:
     """Form calendar spreads in the order the file lists them. deltas: expiry -> net delta (units).
     pct (NSE): charge pct of the far leg's value per spread instead of the file's flat rate, and form no
     spread with a leg expiring on as_of."""
@@ -189,7 +202,7 @@ def spread_charge(under: dict, deltas: dict[str, float], pct: float | None = Non
         for l in a + b:
             x = rem[l["pe"]]
             rem[l["pe"]] = x - (n * l["i"] if x > 0 else -n * l["i"])
-        rate = sp["rate"] if pct is None else pct * leg_price(under, max(l["pe"] for l in legs))
+        rate = sp["rate"] if pct is None or file_rates else pct * leg_price(under, max(l["pe"] for l in legs))
         charge = n * rate
         total += charge
         used.append({"legs": [l["pe"] for l in a + b], "spreads": n, "rate": rate, "charge": charge})
@@ -215,6 +228,7 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
     pct = calendar_pct(sym, cfg)
     as_of = cfg.get("as_of")
     fut_net: dict[str, float] = {}  # NSE futures, net qty per expiry: exposure charged after pairing spreads
+    has_fut = False
 
     for pos in positions:
         c = find_contract(under, pos)
@@ -227,6 +241,7 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
         period = c.get("upe") or c["pe"]  # options on futures count in their future's month
         deltas[period] = deltas.get(period, 0.0) + q * c["d"]
         if pos["kind"] == "F":
+            has_fut = True
             value = abs(q) * c["p"]
             x = _extra_rates(under, c["pe"])
             notional += value
@@ -273,9 +288,12 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
         exposure += (abs(n) - paired[pe]) * f["p"] * contract_rate(f, rate)
 
     scan = max(0.0, max(scen))
-    spread, spreads_used = spread_charge(under, deltas, pct, as_of)
+    spread, spreads_used = spread_charge(under, deltas, pct, as_of, bool(cfg.get("calendar_spread_file_rates")))
     som = short_opts * under.get("som", 0.0)
-    span_raw = max(scan + spread, som) + premium_recv - long_opt_value  # below zero: spare long option value
+    risk = scan + spread
+    if not has_fut and short_opts == 0:
+        risk = min(risk, long_opt_value)  # only bought options: can't lose more than they're worth
+    span_raw = max(risk, som) + premium_recv - long_opt_value  # below zero: spare long option value
     span = max(0.0, span_raw)
     worst = max(range(16), key=lambda i: scen[i])
     return {

@@ -74,11 +74,19 @@ python margin_gui.py            # or double-click "SPAN Margin Checker.bat"
    rows is added up.
 3. **Calculate margin**. With many clients, the Clients tab lists the top 1,000 by margin required (all of them go to
    the export); double-click one, or type an ID in **Find client**, for that client's own breakdown. For all clients
-   the By underlying and Contracts tabs are summed over clients. For an end-of-day position file, use the next day's
-   begin-of-day SPAN file (`i1`) to see the margin due at the open. Cards show margin required (SPAN + exposure), SPAN, exposure, the long option value netted
+   the By underlying and Contracts tabs are summed over clients. Cards show margin required (SPAN + exposure), SPAN, exposure, the long option value netted
    across underlyings (NSE), premium received, and premium paid (shown only: it's already paid). Tabs show clients,
    each underlying (scan risk, calendar spread, short option minimum, option values, exposure rate), each position,
    and rows that couldn't be used with the reason. **Export to Excel** saves all of it.
+
+4. **MG13 check** (optional). Add NSE Clearing's client margin report, `F_MG13_<member>_DDMMYYYY.lis(.gz)` (it's
+   filled in when it sits next to the position file). The tab compares every client's SPAN and exposure with MG13's,
+   largest differences first. MG13 prices the day's end-of-day positions with that **same day's begin-of-day**
+   SPAN file (`nsccl.YYYYMMDD.i1`); the end-of-day file (`.s`) gives NSE Clearing's margin at end-of-day prices
+   (`SPANMrgn` / `LossMrgn` in its `Margin_NCL_FO_…` file). Checked on 3 and 4 Dec 2026 for a member with
+   ~85,000 margined clients: exposure equal for every client, SPAN within ₹22 for every client, totals equal.
+
+   MG13 columns: date, client, SPAN, 0, exposure, 0, net buy premium, end-of-day requirement, peak margin, client type.
 
 The calculation is the same engine as the website (`span/margin.py`, via `span/portfolio.py`). Reading Excel
 positions files and exporting to Excel need `pip install openpyxl`; CSV works without it.
@@ -102,8 +110,11 @@ end-of-day (`s`). Each one gives, for every contract, the profit or loss of one 
 **Margin per underlying:**
 
 1. **Scan risk.** Add up qty × risk array across all positions, then take the worst of the 16 scenarios. Hedges offset here.
-2. **Calendar spread charge.** For futures across expiries, at the flat rate in the file.
-3. **SPAN** = max(scan risk + spread charge, short-option minimum) + value of short options − value of long options (floored at 0) per underlying. NSE (`portfolio_option_value: true`) nets this across the whole portfolio: total SPAN = max(0, Σ underlyings before the floor), so spare long option value in one underlying cuts the SPAN of others. MCX floors each underlying.
+2. **Calendar spread charge.** For futures across expiries, at the flat rate in the file (NSE Clearing uses the
+   file's rates too: `calendar_spread_file_rates: true`). The `calendar_spread_*_pct` settings switch on NSE's
+   calendar rules: futures calendar spreads pay a third of the far leg's exposure and none on the near leg (legs
+   paired closest expiry first), and on expiry day the expiring contracts get no offset from other expiries.
+3. **SPAN** = max(scan risk + spread charge, short-option minimum) + value of short options − value of long options (floored at 0) per underlying. An underlying holding only bought options has scan risk + spread charge capped at their value, so they never need margin. NSE (`portfolio_option_value: true`) nets this across the whole portfolio: total SPAN = max(0, Σ underlyings before the floor), so spare long option value in one underlying cuts the SPAN of others. MCX floors each underlying.
 4. **Exposure margin.** Rate × notional on futures and short options. Stocks use NSE's daily exposure file
    (`ael_DDMMYYYY.csv`, including additional ELM); indices use `exposure_index_pct` (2%). Without the file,
    stocks fall back to `exposure_stock_pct` (3.5%).

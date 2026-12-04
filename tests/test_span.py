@@ -140,6 +140,49 @@ class MarginTests(unittest.TestCase):
         self.assertAlmostEqual(alone["total"], alone["premiumPaid"], places=2)
 
 
+class NclRulesTests(unittest.TestCase):
+    """Rules checked against NSE Clearing's client margin file (every client within Rs 22 on SPAN, exposure exact)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.snap = parse_span(FIXTURE)
+        cls.cfg = {"calendar_spread_index_pct": 1.75, "calendar_spread_stock_pct": 2.2}
+
+    def test_futures_pair_closest_expiries(self):
+        from span.margin import pair_futures
+        # long Dec + long Jan, short Feb: Feb pairs with Jan (not Dec)
+        self.assertEqual(pair_futures({"20261229": 195, "20270125": 130, "20270223": -65}),
+                         [("20270125", "20270223", 65)])
+        self.assertEqual(pair_futures({"20261229": 100, "20270125": -150, "20270223": 100}),
+                         [("20261229", "20270125", 100), ("20270125", "20270223", 50)])
+        self.assertEqual(pair_futures({"20261229": 10, "20270125": 5}), [])
+
+    def test_calendar_spread_file_rate(self):
+        legs = [{"u": "NIFTY", "kind": "F", "pe": "20261229", "qty": 65},
+                {"u": "NIFTY", "kind": "F", "pe": "20270125", "qty": -65}]
+        pct = portfolio_margin(self.snap, legs, self.cfg)["byUnderlying"][0]
+        filer = portfolio_margin(self.snap, legs, {**self.cfg, "calendar_spread_file_rates": True})["byUnderlying"][0]
+        nifty = self.snap["underlyings"]["NIFTY"]
+        rates = [sp["rate"] for sp in nifty["spreads"]
+                 if {l["pe"] for l in sp["legs"]} == {"20261229", "20270125"}]
+        self.assertTrue(rates)
+        self.assertAlmostEqual(filer["spread"], filer["spreadsUsed"][0]["spreads"] * rates[0], places=6)
+        self.assertNotAlmostEqual(filer["spread"], pct["spread"], places=2)
+        self.assertAlmostEqual(filer["exposure"], pct["exposure"], places=6)  # NSE's 1/3 futures exposure stays
+
+    def test_bought_options_only_need_no_margin(self):
+        opts = sorted({(o["pe"], o["k"]) for o in self.snap["underlyings"]["NIFTY"]["options"] if o["o"] == "C"})
+        pes = sorted({pe for pe, _ in opts})
+        legs = []
+        for pe, kind in ((pes[0], "C"), (pes[-1], "P")):
+            ks = sorted(k for e, k in opts if e == pe)
+            legs.append({"u": "NIFTY", "kind": kind, "pe": pe, "k": ks[len(ks) // 2], "qty": 650})
+        for cfg in (self.cfg, {**self.cfg, "calendar_spread_file_rates": True}):
+            r = portfolio_margin(self.snap, legs, cfg)
+            self.assertEqual(r["span"], 0.0)
+            self.assertEqual(r["exposure"], 0.0)
+
+
 MCX_FIXTURE = ROOT / "tests" / "fixtures" / "MCXRPF-20261130-0300-01-I.spn"  # GOLD + CRUDEOIL, a few strikes
 MCX_MARGINS = ROOT / "tests" / "fixtures" / "DailyMargin_20261130140456.csv"  # MCX's daily margin file, FileIDs 1-3
 
@@ -418,6 +461,24 @@ class PortfolioFileTests(unittest.TestCase):
             wb = openpyxl.load_workbook(out, read_only=True)
             self.assertEqual(wb.sheetnames, ["Summary", "Clients", "By underlying", "Contracts", "Positions", "Not used"])
             wb.close()
+
+    def test_mg13_compare(self):
+        from span.portfolio import compare_mg13, read_mg13
+        res = {"clients": [("A1", 2, 1000.0, 200.0, 0, 0, 0, 0, 1200.0, 1200.0),
+                           ("B2", 1, 500.0, 50.0, 0, 0, 0, 0, 550.0, 550.0),
+                           ("C3", 1, 0.0, 0.0, 0, 0, 0, 0, 10.0, 0.0)]}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "F_MG13_1_04122026.lis"
+            p.write_text("04-DEC-2026,A1,1000.40,0.00,200.00,0.00,0.00,1200.40,1300.00,C\n"
+                         "04-DEC-2026,B2,480.00,0.00,50.00,0.00,25.00,555.00,560.00,C\n"
+                         "04-DEC-2026,Z9,0.00,0.00,0.00,0.00,0.00,0.00,99.00,C\n", encoding="utf-8")
+            mg = read_mg13(p)
+        self.assertEqual(mg["clients"]["B2"], {"span": 480.0, "exposure": 50.0, "premium": 25.0, "eod": 555.0,
+                                               "peak": 560.0})
+        cmp = compare_mg13(res, mg)
+        self.assertEqual([r[0] for r in cmp["rows"]], ["B2", "A1"])  # largest difference first; no-margin clients out
+        self.assertEqual(cmp["bands"], {"within ₹1": 1, "within ₹100": 1, "within 1%": 0, "more than 1%": 0})
+        self.assertAlmostEqual(cmp["appSpan"] - cmp["mgSpan"], 19.6, places=6)
 
     def test_lots_need_a_lot_size(self):
         book = self._read("Symbol,Type,Expiry,Strike,Lots\nNIFTY,FUT,2026-12-29,,2\n")

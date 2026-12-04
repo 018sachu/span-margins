@@ -21,7 +21,7 @@ from tkinter import ttk, filedialog, messagebox
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from span.portfolio import (companion_files, load_market, read_positions, compute, client_detail,  # noqa: E402
-                            export_xlsx)
+                            export_xlsx, read_mg13, compare_mg13, find_mg13)
 
 APP = "SPAN Margin Checker"
 TOP_CLIENTS = 1000      # rows shown in the Clients tab (all of them go to the export)
@@ -66,6 +66,8 @@ FILES = [
      [("Contract ELM", "F_AEL_OPT_CONTRACTS_*"), ("All files", "*.*")], False),
     ("lots", "Lot size file", "Optional: NSE_FO_contract_DDMMYYYY.csv.gz or fo_mktlots.csv",
      [("Lot files", "NSE_FO_contract_* fo_mktlots*.csv"), ("All files", "*.*")], False),
+    ("mg13", "MG13 file", "Optional: F_MG13_<member>_DDMMYYYY.lis(.gz), to compare with NSE Clearing's margins",
+     [("MG13", "F_MG13_*"), ("All files", "*.*")], False),
 ]
 
 
@@ -112,9 +114,10 @@ class App(tk.Tk):
             ttk.Button(top, text="✕", width=3, command=lambda k=key: self.vars[k].set("")).grid(row=r, column=3)
             ttk.Label(top, text=hint, style="Hint.TLabel").grid(row=r, column=4, sticky="w", padx=8)
         top.columnconfigure(1, weight=1)
-        ttk.Label(top, text="When you pick a SPAN file, the exposure, contract ELM and lot files for that date are "
-                            "filled in from the same folder if they're there. For an end-of-day position file, use the "
-                            "next day's begin-of-day SPAN file (i1) to see the margin due at the open.",
+        ttk.Label(top, text="Picking a SPAN file fills in that date's exposure, contract ELM and lot files from the same "
+                            "folder; picking a position file fills in its MG13. MG13 prices the day's end-of-day positions "
+                            "with that same day's begin-of-day SPAN file (nsccl.YYYYMMDD.i1); the end-of-day file (.s) "
+                            "gives NSE Clearing's margin at end-of-day prices.",
                   style="Hint.TLabel").grid(row=len(FILES), column=0, columnspan=5, sticky="w", pady=(4, 0))
 
         bar = ttk.Frame(self, padding=(10, 4))
@@ -179,6 +182,25 @@ class App(tk.Tk):
         self.t_pos = self._table("Positions", [
             ("c", "Contract", 240, "w"), ("a", "", 110, "e"), ("b", "", 110, "e"), ("q", "", 110, "e"),
             ("lots", "Lots", 80, "e"), ("nc", "", 70, "e"), ("price", "Price", 100, "e"), ("value", "Value", 130, "e")])
+        self.mg_frame = ttk.Frame(self.nb)
+        self.mg_info = tk.StringVar()
+        ttk.Label(self.mg_frame, textvariable=self.mg_info, justify="left", padding=(8, 6),
+                  wraplength=1250).pack(fill="x")
+        inner = ttk.Frame(self.mg_frame)
+        inner.pack(fill="both", expand=True)
+        self.t_mg = ttk.Treeview(inner, columns=("client", "as", "ms", "ae", "me", "d"), show="headings")
+        for key, head, w in (("client", "Client", 140), ("as", "App SPAN", 140), ("ms", "MG13 SPAN", 140),
+                             ("ae", "App exposure", 140), ("me", "MG13 exposure", 140),
+                             ("d", "Difference (SPAN + exposure)", 190)):
+            self.t_mg.heading(key, text=head, command=lambda k=key: self._sort(self.t_mg, k))
+            self.t_mg.column(key, width=w, anchor="w" if key == "client" else "e", stretch=key == "client")
+        ys = ttk.Scrollbar(inner, orient="vertical", command=self.t_mg.yview)
+        self.t_mg.configure(yscrollcommand=ys.set)
+        self.t_mg.pack(side="left", fill="both", expand=True)
+        ys.pack(side="right", fill="y")
+        self.t_mg.bind("<Double-1>", lambda e: self.t_mg.selection() and self.show_client(
+            self.t_mg.set(self.t_mg.selection()[0], "client")))
+        self.nb.add(self.mg_frame, text="MG13 check", state="hidden")
         self.t_skip = self._table("Not used (0)", [("raw", "Row / contract", 700, "w"), ("why", "Why", 420, "w"),
                                                    ("rows", "Rows", 80, "e")])
         self.t_under.tag_configure("today", background="#fff4d6")
@@ -283,6 +305,10 @@ class App(tk.Tk):
             for k, v in companion_files(p).items():
                 if v and not self.vars[k].get():
                     self.vars[k].set(str(v))
+        if key == "positions" and not self.vars["mg13"].get():
+            mg = find_mg13(p)
+            if mg:
+                self.vars["mg13"].set(str(mg))
 
     def calculate(self):
         span, pos = self.vars["span"].get().strip(), self.vars["positions"].get().strip()
@@ -295,6 +321,7 @@ class App(tk.Tk):
                 messagebox.showerror(APP, f"File not found:\n{v}")
                 return
         extra = tuple(self.vars[k].get().strip() or None for k in ("exposure", "contract_elm", "lots"))
+        mgp = self.vars["mg13"].get().strip() or None
         mkey = (span, os.path.getmtime(span), extra)
         bkey = (mkey, pos, os.path.getmtime(pos), self.qtyvar.get())
         net = self.netvar.get()
@@ -306,7 +333,11 @@ class App(tk.Tk):
             if bkey != self._book_key:
                 self._book = read_positions(pos, self._market, self.qtyvar.get().lower(), progress=self._progress)
                 self._book_key = bkey
-            return compute(self._market, self._book, net, progress=self._progress)
+            res = compute(self._market, self._book, net, progress=self._progress)
+            if mgp:
+                self._progress("Comparing with MG13", None, 0)
+                res["mg13"] = compare_mg13(res, read_mg13(mgp))
+            return res
 
         def done(res, secs):
             self._result = res
@@ -320,10 +351,18 @@ class App(tk.Tk):
             return
         net = self.netvar.get()
 
+        mgp = self.vars["mg13"].get().strip() or None
+
+        def work():
+            res = compute(self._market, self._book, net, progress=self._progress)
+            if mgp:
+                res["mg13"] = compare_mg13(res, read_mg13(mgp))
+            return res
+
         def done(res, secs):
             self._result = res
             self._show()
-        self._run("Recalculating…", lambda: compute(self._market, self._book, net, progress=self._progress), done)
+        self._run("Recalculating…", work, done)
 
     def _find(self):
         if not self._result:
@@ -412,11 +451,42 @@ class App(tk.Tk):
             rank = next((i for i, c in enumerate(res["clients"], 1) if c[0] == self._client), None)
             msg = f"Client {self._client}: margin required ₹ {inr(d['need'])}" + (
                 f" (#{rank:,} of {len(res['clients']):,} by margin)" if rank else "")
+        self._show_mg13()
         for r in res["skipped"]:
             self.t_skip.insert("", "end", values=(r["raw"], r["status"], f"{r.get('rows', 1):,}"))
         self.nb.tab(self.t_skip._frame, text=f"Not used ({skipped_rows:,} rows)")
         self.exportbtn.config(state="normal")
         self.status.set(msg)
+
+    def _show_mg13(self):
+        mg = self._result.get("mg13")
+        self.t_mg.delete(*self.t_mg.get_children())
+        if not mg:
+            self.nb.tab(self.mg_frame, state="hidden")
+            return
+        self.nb.tab(self.mg_frame, state="normal")
+        b = mg["bands"]
+        n = len(mg["rows"])
+        sn = self._result["snapshot"] or ""
+        warn = ""
+        if sn != "i1":
+            warn = (f"\nNote: MG13 uses the begin-of-day SPAN file (i1) of the position date; this run used "
+                    f"'{sn}', so differences are expected. Pick nsccl.YYYYMMDD.i1 to reproduce MG13.")
+        pct = lambda k: f"{b[k]:,} ({b[k] / n:.1%})" if n else "0"  # noqa: E731
+        self.mg_info.set(
+            f"{mg['file']} ({mg['date']}): {n:,} clients with SPAN or exposure on either side.   "
+            f"Within ₹1: {pct('within ₹1')}   •   within ₹100: {pct('within ₹100')}   •   within 1%: "
+            f"{pct('within 1%')}   •   more than 1%: {pct('more than 1%')}"
+            f"\nSPAN: app ₹ {inr(mg['appSpan'])}  vs  MG13 ₹ {inr(mg['mgSpan'])} (difference ₹ {inr(mg['appSpan'] - mg['mgSpan'])})"
+            f"     Exposure: app ₹ {inr(mg['appExp'])}  vs  MG13 ₹ {inr(mg['mgExp'])} "
+            f"(difference ₹ {inr(mg['appExp'] - mg['mgExp'])})"
+            + (f"\nOnly in the app: {mg['onlyApp']:,} clients   •   only in MG13: {mg['onlyMg']:,} clients"
+               if mg["onlyApp"] or mg["onlyMg"] else "")
+            + warn + "\nLargest differences first (top 1,000); double-click a client for their breakdown.")
+        for r in mg["rows"][:1000]:
+            self.t_mg.insert("", "end", values=(r[0], inr(r[1]), inr(r[2]), inr(r[3]), inr(r[4]), inr(r[5])))
+        far = b["within 1%"] + b["more than 1%"]
+        self.nb.tab(self.mg_frame, text=f"MG13 check ({'all match' if not far else f'{far:,} differ'})")
 
     def _pos_headers(self, all_clients: bool):
         heads = (("Long qty", "Short qty", "Net qty", "Clients") if all_clients else ("Side", "", "Quantity", ""))
