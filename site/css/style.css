@@ -128,3 +128,7 @@ table.compact .tags { font-size: 11px; margin-top: 2px; white-space: nowrap; }
 table.pin1 th:first-child, table.pin1 td:first-child { position: sticky; left: 0; z-index: 1; background: var(--panel); }
 .scroll.more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
                mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent); }
+
+/* calculator: BOD / Latest SPAN file switch */
+.basis { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -6px 0 18px; font-size: 13px; }
+.basis .chips button:disabled { opacity: .45; cursor: not-allowed; }

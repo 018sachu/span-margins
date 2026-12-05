@@ -15,7 +15,7 @@
 
 | | |
 |---|---|
-| **Margin calculator** | SPAN + exposure margin for any mix of futures and options, with the hedge benefit NSE gives. Runs entirely in the browser. |
+| **Margin calculator** | SPAN + exposure margin for any mix of futures and options, with the hedge benefit NSE gives. Runs entirely in the browser. A **BOD / Latest** switch picks the day's begin-of-day SPAN file or the latest one. |
 | **Margin changes** | Which underlyings' margin rose or fell vs the previous file, the start of the day and the previous day. |
 | **BOD vs BOD** | Latest begin-of-day SPAN file vs the previous day's: price, SPAN %, futures SPAN + exposure margin per lot and ATM IV, with the changes. Also as `bod_vs_bod.csv`. |
 | **History** | Charts of each underlying's SPAN %, futures margin per lot and price over the last 25 trading days, from every SPAN file of each day (begin of day, intraday updates, end of day). |

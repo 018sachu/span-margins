@@ -785,38 +785,63 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
                 shutil.rmtree(p) if p.is_dir() else p.unlink()
     api.mkdir(parents=True, exist_ok=True)
 
+    # ---- the day's begin-of-day file (first snapshot of the latest date), for the calculator's BOD / Latest
+    # switch. None when the latest file is itself the first of its day.
+    day = latest["date"].replace("-", "")  # file names carry YYYYMMDD
+    bod_file = min((p for p in files if snapshot_from_name(p.name)[0] == day), key=fkey, default=None)
+    bod_snap = None
+    if bod_file is not None and fkey(bod_file) != (day, SNAP_ORDER.get(latest["snapshot"], 0)):
+        try:
+            bod_snap = parse_span(bod_file)
+            if not bod_snap["underlyings"]:
+                raise ValueError("no contracts found")
+        except (ParseError, zipfile.BadZipFile, EOFError, IndexError, ValueError) as e:
+            print(f"::warning::Begin-of-day file {bod_file.name} unreadable, calculator shows the latest file only: {e}")
+            bod_snap = None
+    bod_summary = bod_snap and next((s for s in summaries if snap_key(s["date"], s["snap"])
+                                == snap_key(bod_snap["date"], bod_snap["snapshot"])), None)
+
     # ---- MCX: margins on top of SPAN for each future, from the day's DailyMargin file
     margin_file = None
     if mcx:
         margin_file = find_mcx_margin_file(margin_folders, cur["date"].replace("-", ""))
         if margin_file:
-            snap_no = int(cur["snap"][1:]) if cur["snap"][1:].isdigit() else 99
-            mm = load_mcx_margins(margin_file, snap_no, bool(cfg.get("mcx_include_delivery_margin", True)))
-            for sym, u in latest["underlyings"].items():
-                ex = {f["pe"]: mm[sym][f["pe"]] for f in u["futures"] if f["pe"] in mm.get(sym, {})}
-                if ex:
-                    u["extra"] = ex
-            print(f"mcx margins: {sum(len(v) for v in mm.values())} futures from {margin_file.name}")
+            incl = bool(cfg.get("mcx_include_delivery_margin", True))
+            for snap in filter(None, (latest, bod_snap)):
+                sn = snap["snapshot"]
+                mm = load_mcx_margins(margin_file, int(sn[1:]) if sn[1:].isdigit() else 99, incl)
+                for sym, u in snap["underlyings"].items():
+                    ex = {f["pe"]: mm[sym][f["pe"]] for f in u["futures"] if f["pe"] in mm.get(sym, {})}
+                    if ex:
+                        u["extra"] = ex
+                if snap is latest:
+                    print(f"mcx margins: {sum(len(v) for v in mm.values())} futures from {margin_file.name}")
         else:
             print("mcx margins: no DailyMargin_YYYYMMDD*.csv for this day; ELM from config.json, no tender/"
                   "additional/special/delivery margins")
 
-    # ---- calculator contracts (latest snapshot only), with NSE's contract-wise ELM % where available
+    # ---- calculator contracts (latest snapshot, and the day's begin-of-day one in contracts_bod/), with NSE's
+    # contract-wise ELM % where available (one file a day, so the same for both)
     contract_elm_file = None
     if not mcx:
         elm_map, contract_elm_file = load_contract_elm([raw_dir, ROOT / "raw", ROOT], cur["date"])
-        hits = 0
-        for sym, u in latest["underlyings"].items():
-            for f in u["futures"]:
-                if (e := elm_map.get((sym, f["pe"], "F", None))) is not None:
-                    f["elm"] = e; hits += 1
-            for o in u["options"]:
-                if (e := elm_map.get((sym, o["pe"], o["o"], round(float(o["k"]), 2)))) is not None:
-                    o["elm"] = e; hits += 1
-        if contract_elm_file:
-            print(f"contract ELM: {hits:,} contracts from {contract_elm_file}")
+        for snap in filter(None, (latest, bod_snap)):
+            hits = 0
+            for sym, u in snap["underlyings"].items():
+                for f in u["futures"]:
+                    if (e := elm_map.get((sym, f["pe"], "F", None))) is not None:
+                        f["elm"] = e; hits += 1
+                for o in u["options"]:
+                    if (e := elm_map.get((sym, o["pe"], o["o"], round(float(o["k"]), 2)))) is not None:
+                        o["elm"] = e; hits += 1
+            if contract_elm_file and snap is latest:
+                print(f"contract ELM: {hits:,} contracts from {contract_elm_file}")
     for sym, u in latest["underlyings"].items():
         write_json(api / "contracts" / f"{sym}.json", compact_contracts(u))
+    if bod_snap:
+        for sym, u in bod_snap["underlyings"].items():
+            write_json(api / "contracts_bod" / f"{sym}.json", compact_contracts(u))
+        print(f"calculator: begin-of-day contracts from {bod_file.name}")
 
     # ---- lot sizes
     if mcx:
@@ -940,6 +965,11 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "latest": {"date": cur["date"], "snap": cur["snap"], "label": SNAP_LABEL.get(cur["snap"], cur["snap"]),
                    "created": cur["created"], "source": cur["source"]},
+        # the day's first file, for the calculator's BOD / Latest switch (contracts_bod/{SYMBOL}.json)
+        "bod": bod_snap and {"date": bod_snap["date"], "snap": bod_snap["snapshot"],
+                        "label": SNAP_LABEL.get(bod_snap["snapshot"], bod_snap["snapshot"]),
+                        "created": (bod_summary or {}).get("created"), "source": bod_file.name,
+                        "underlyings": sorted(bod_snap["underlyings"])},
         "snapshots": [{"date": s["date"], "snap": s["snap"]} for s in summaries],
         "historyExpiries": sorted({pe for rows in hist.values() for r in rows
                                    for pe in (r.get("futExpiry"), *r.get("futuresByExpiry", {})) if pe}),

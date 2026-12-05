@@ -59,9 +59,36 @@ async function getJSON(path) {
   if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
   return r.json();
 }
+// Calculator and shortfall: the day's begin-of-day (BOD) SPAN file or the latest one, as the user picks.
+const BASIS_KEY = `span-basis-${EX}`;
+const useBod = () => S.basis === "bod" && !!S.meta?.bod;
+const spanFile = () => (useBod() ? S.meta.bod : S.meta.latest);
 async function contracts(sym) {
-  if (!S.contracts[sym]) S.contracts[sym] = expandUnderlying(await getJSON(`contracts/${encodeURIComponent(sym)}.json`));
+  // an underlying missing from the BOD file (rare: listed during the day) comes from the latest file
+  const dir = useBod() && S.meta.bod.underlyings?.includes(sym) ? "contracts_bod" : "contracts";
+  if (!S.contracts[sym]) S.contracts[sym] = expandUnderlying(await getJSON(`${dir}/${encodeURIComponent(sym)}.json`));
   return S.contracts[sym];
+}
+function basisToggle() {
+  const b = S.meta.bod, L = S.meta.latest;
+  const t = (f) => `${iso2date(f.date)} · ${esc(f.label || SNAP[f.snap] || f.snap)}${f.created ? ` · created ${esc(f.created)}` : ""} · ${esc(f.source || "")}`;
+  return `<div class="basis"><span class="muted">SPAN file</span>
+    <div class="chips" id="basisSw" role="group" aria-label="SPAN file">
+      <button data-b="bod"${b ? ` title="${t(b)}"` : ' disabled title="The latest file is the day\'s first file: no separate begin-of-day file"'}${useBod() ? ' class="on"' : ""}>BOD${b ? ` · ${esc(b.label)}` : ""}</button>
+      <button data-b="latest" title="${t(L)}"${useBod() ? "" : ' class="on"'}>Latest · ${esc(L.label)}</button>
+    </div>
+    <span class="muted">${useBod() ? `<code>${esc(b.source)}</code>` : `<code>${esc(L.source)}</code>`}</span></div>`;
+}
+function wireBasis() {
+  document.querySelectorAll("#basisSw button").forEach((btn) => {
+    btn.onclick = () => {
+      if (btn.disabled || (btn.dataset.b === "bod") === useBod()) return;
+      S.basis = btn.dataset.b;
+      try { localStorage.setItem(BASIS_KEY, S.basis); } catch {}
+      S.contracts = {}; // prices and risk arrays differ between the two files
+      route();
+    };
+  });
 }
 // Lot size for one expiry: exact date (NSE contract file) > same month (fo_mktlots.csv or another
 // expiry that month) > null, which makes the calculator work in units.
@@ -132,8 +159,9 @@ async function calculatorPage() {
   app.innerHTML = `
     <h1>${MCX ? "MCX commodity margin calculator" : "F&amp;O margin calculator"}</h1>
     <p class="lede">SPAN and ${MCX ? "extreme loss margin (ELM), plus MCX's tender, additional, special and delivery margins," : "exposure margin"} for any mix of ${XN} futures and options, calculated in your browser from
-      ${XN} Clearing's ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file of ${iso2date(S.meta.latest.date)}.
+      ${XN} Clearing's ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}.
       Hedged positions get the same offset ${XN} gives.</p>
+    ${basisToggle()}
     <div class="grid2">
       <div>
         <div class="card">
@@ -184,6 +212,7 @@ async function calculatorPage() {
       </div>
     </div>`;
 
+  wireBasis();
   try { $("#qAmt").value = localStorage.getItem(`span-shortfall-${EX}`) || ""; } catch {}
   const goShortfall = () => {
     try { localStorage.setItem(`span-shortfall-${EX}`, $("#qAmt").value); } catch {}
@@ -586,7 +615,7 @@ async function shortfallPage() {
     <h1>Cover a margin shortfall</h1>
     <p class="lede">Enter the shortfall your broker shows. This finds the smallest cuts to your calculator positions that free
       that much, one lot at a time, choosing each time the cut that frees the most. Positions expiring today
-      (${iso2date(S.meta.latest.date)}) are cut first, then (unless you turn it off) sold options no bought option hedges. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[S.meta.latest.snap] || S.meta.latest.snap)} SPAN file.</p>
+      (${iso2date(S.meta.latest.date)}) are cut first, then (unless you turn it off) sold options no bought option hedges. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
     <div class="grid2">
       <div>
         <div class="card">
@@ -1222,6 +1251,7 @@ if (MCX) document.title = "SPAN Margins · MCX commodity margin calculator, hist
   expiryFilter.innerHTML += expiryDates.map((date) => `<option value="${date}">${pe2date(date)}</option>`).join("");
   try { selectedExpiry = localStorage.getItem(`span-expiry-${EX}`) || ""; } catch {}
   if (!expiryDates.includes(selectedExpiry)) selectedExpiry = "";
+  try { S.basis = localStorage.getItem(BASIS_KEY) || "latest"; } catch { S.basis = "latest"; }
   expiryFilter.value = selectedExpiry;
   expiryFilter.disabled = false;
   expiryFilter.onchange = () => setExpiry(expiryFilter.value);
