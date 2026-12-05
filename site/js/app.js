@@ -164,37 +164,34 @@ async function calculatorPage() {
     ${basisToggle()}
     <div class="grid2">
       <div>
-        <div class="card">
+        <div class="card" id="impCard">
           <h2>Add a position</h2>
           ${selectedExpiry ? '<p class="hint">The expiry filter applies to contract selection. The margin total includes all positions you have added.</p>' : ""}
           <div class="form">
             <div><label>Underlying</label>
               <input id="fU" list="uList" value="${esc(defaultSymbol)}" autocomplete="off">
               <datalist id="uList">${unders.map((u) => `<option value="${esc(u.sym)}">`).join("")}</datalist></div>
-            <div><label>Type</label>
-              <select id="fKind"><option value="F">Futures</option><option value="C">Call (CE)</option><option value="P">Put (PE)</option></select></div>
+            <div><label id="fKindL">Type</label>
+              <select id="fKind" hidden><option value="F">Futures</option><option value="C">Call (CE)</option><option value="P">Put (PE)</option></select>
+              <div class="seg pill" role="group" aria-labelledby="fKindL" id="fKindSeg"><button data-k="F" class="on">FUT</button><button data-k="C">CE</button><button data-k="P">PE</button></div></div>
             <div><label>Expiry</label><select id="fPe"></select></div>
             <div><label>Strike</label><select id="fK"></select></div>
             <div><label id="fQtyL">Lots</label><input id="fQty" type="number" min="1" value="1"></div>
-            <div class="wide"><label>Side</label>
+            <div><label>Side</label>
               <div class="seg"><button id="fBuy" class="on buy">Buy</button><button id="fSell">Sell</button></div></div>
-            <div class="wide"><label>&nbsp;</label><div class="hint" id="fInfo"></div></div>
             <div><label>&nbsp;</label><button class="primary" id="fAdd" style="width:100%">Add</button></div>
           </div>
-        </div>
-        <div class="card" id="impCard">
-          <h2>Upload positions</h2>
-          <p class="hint" style="margin-top:0">A positions CSV or screenshot from your broker, or the <a href="positions_template.csv" download>CSV template</a>. It's read in your browser:
-            nothing is uploaded anywhere. You check what was read before it's added.</p>
-          <label class="drop" id="impDrop">
-            <input type="file" id="impFile" accept=".csv,.txt,text/csv,text/plain,image/*">
-            <b>Choose a CSV or screenshot</b><span class="muted"> or drag it here · paste a screenshot with Ctrl+V</span>
-          </label>
+          <div class="formfoot"><div class="hint" id="fInfo"></div>
+            <label class="drop" id="impDrop" title="A positions CSV or screenshot from your broker. It's read in your browser: nothing is uploaded. You check what was read before it's added.">
+              <input type="file" id="impFile" accept=".csv,.txt,text/csv,text/plain,image/*">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>
+              <b>Import CSV or screenshot</b><span class="muted"> · drop or paste</span></label>
+            <a class="hint" href="positions_template.csv" download style="margin:0">template</a></div>
           <div id="impStatus" class="hint"></div>
           <div id="impReview"></div>
         </div>
         <div class="card">
-          <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions</h2>
+          <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions <span class="muted" id="posCount" style="font-weight:400"></span></h2>
             <button id="clearAll" class="ghost" style="font-size:13px">Clear all</button></div>
           <div class="scroll"><table id="posTable"></table></div>
         </div>
@@ -277,6 +274,11 @@ async function calculatorPage() {
     refreshForm(false);
   });
   fKind.addEventListener("change", () => refreshForm(true));
+  document.querySelectorAll("#fKindSeg button").forEach((b) => (b.onclick = () => {
+    document.querySelectorAll("#fKindSeg button").forEach((x) => x.classList.toggle("on", x === b));
+    fKind.value = b.dataset.k;
+    fKind.dispatchEvent(new Event("change"));
+  }));
   fPe.addEventListener("change", () => refreshForm(true));
   fK.addEventListener("change", updateInfo);
   $("#fBuy").onclick = () => { side = 1; $("#fBuy").className = "on buy"; $("#fSell").className = ""; };
@@ -530,18 +532,18 @@ async function renderPositions() {
   const delta = S.positions.map((p) => (p.off ? marginOf([...active, p]) : marginOf(active.filter((x) => x !== p))) - req);
   const change = (d, verb) => `<span title="Margin required ${Math.abs(d) < 0.5 ? "doesn't change" : `${d > 0 ? "rises" : "falls"} by ${inr(Math.abs(d))}`} if this position is ${verb}">${
     Math.abs(d) < 0.5 ? '<span class="muted">no change</span>' : `<span class="${d > 0 ? "up" : "down"}">${d > 0 ? "▲ +" : "▼ −"}${inr(Math.abs(d))}</span>`}</span>`;
-  t.innerHTML = `<tr><th title="Ticked positions count towards the margin"><input type="checkbox" id="posAll" aria-label="Include all positions"${active.length === S.positions.length ? " checked" : ""}></th>
-      <th>Contract</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num" title="How the margin required changes if you tick or untick that position">Change</th><th></th></tr>` +
+  $("#posCount").textContent = `· ${S.positions.length}`;
+  t.innerHTML = `<tr><th title="Positions switched on count towards the margin"><input type="checkbox" class="switch" role="switch" id="posAll" aria-label="Include all positions"${active.length === S.positions.length ? " checked" : ""}></th>
+      <th>Contract</th><th class="num">Lots</th><th class="num">Price</th><th class="num" title="How the margin required changes if you switch that position on or off">${active.length < S.positions.length ? "Change" : "If removed"}</th><th></th></tr>` +
     S.positions.map((p, i) => {
       const ct = posContract(p);
       const q = Math.abs(p.qty);
-      return `<tr class="${p.off ? "off" : ""}"><td><input type="checkbox" class="inc" data-i="${i}" aria-label="Include in margin"${p.off ? "" : " checked"}></td>
-        <td class="ct">${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
-        <td><span class="tag ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "BUY" : "SELL"}</span></td>
+      return `<tr class="${p.off ? "off" : ""}"><td><input type="checkbox" class="switch inc" role="switch" data-i="${i}" aria-label="Include in margin"${p.off ? "" : " checked"}></td>
+        <td class="ct"><span class="side ${p.qty > 0 ? "b" : "s"}" title="${p.qty > 0 ? "Buy" : "Sell"}">${p.qty > 0 ? "B" : "S"}</span>${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
         <td class="num nowrap"><input type="number" class="lotin" data-i="${i}" min="1" step="1" value="${p.lot > 1 ? p.lots : q}" aria-label="${p.lot > 1 ? "Lots" : "Quantity"}" title="${p.lot > 1 ? "Lots: type a new number" : "Quantity: type a new number"}">${p.lot > 1 ? `<span class="lotsz"> ×${p.lot}</span>` : ""}</td>
         <td class="num">${ct ? num(ct.p) : "–"}</td>
-        <td class="num eff">${change(delta[i], p.off ? "ticked" : "unticked")}</td>
-        <td><button class="x" data-i="${i}" title="Remove">✕</button></td></tr>`;
+        <td class="num eff">${change(delta[i], p.off ? "switched on" : "switched off")}</td>
+        <td><button class="x" data-i="${i}" title="Remove" aria-label="Remove"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></td></tr>`;
     }).join("");
   const redraw = () => { S.prevTotal = req; savePositions(); renderPositions(); };
   t.querySelectorAll(".x").forEach((b) => (b.onclick = () => { S.positions.splice(+b.dataset.i, 1); redraw(); }));
@@ -586,11 +588,12 @@ async function renderPositions() {
   $("#result").innerHTML = `
     <div class="muted" style="font-size:13px">Margin required${active.length < S.positions.length ? ` · ${active.length} of ${S.positions.length} positions ticked` : ""}</div>
     <div class="total">${inr(req)}</div>
+    ${req > 0.5 ? `<div class="split" aria-hidden="true"><span style="flex:${Math.max(r.span, 0)};background:var(--ink)"></span><span style="flex:${r.exposure};background:var(--exp-soft)"></span>${r.otherMargins > 0.5 ? `<span style="flex:${r.otherMargins};background:var(--dim)"></span>` : ""}</div>` : ""}
     ${Math.abs(moved) >= 0.5 ? `<div class="moved"><span class="${moved > 0 ? "up" : "down"}">${moved > 0 ? "▲ Up" : "▼ Down"} ${inr(Math.abs(moved))}</span> <span class="muted">from ${inr(req - moved)} before your last change</span></div>` : ""}
     <div class="kv">
-      <div>${MCX ? "Initial margin (SPAN)" : "SPAN margin"}</div><div class="v">${inr(r.span)}</div>
+      <div><i class="sw" style="background:var(--ink)"></i>${MCX ? "Initial margin (SPAN)" : "SPAN margin"}</div><div class="v">${inr(r.span)}</div>
       ${r.optionValueOffset > 0.5 ? `<div class="sub" title="NSE: total SPAN margin is the SPAN risk requirement less the net option value of the whole portfolio, so spare long option value in one underlying (its SPAN below zero) cuts the SPAN margin of the others, down to zero at most">Long option value used across underlyings</div><div class="v sub">−${inr(r.optionValueOffset)}</div>` : ""}
-      <div>${MCX ? "Extreme loss margin" : "Exposure margin"}</div><div class="v">${inr(r.exposure)}</div>
+      <div><i class="sw" style="background:var(--exp-soft)"></i>${MCX ? "Extreme loss margin" : "Exposure margin"}</div><div class="v">${inr(r.exposure)}</div>
       ${MCX ? OTHER.map(([key, label]) => `<div>${label}</div><div class="v">${inr(r[key])}</div>`).join("") : otherLines(r)}
       <div class="muted" title="Bought options are paid for in full when bought, so their premium isn't blocked as margin">Premium on buys (paid already, not in margin)</div><div class="v muted">${inr(r.premiumPaid)}</div>
       <div class="muted">Premium receivable (sells, cash flow)</div><div class="v muted">${inr(r.premiumReceived)}</div>
