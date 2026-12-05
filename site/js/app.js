@@ -236,8 +236,10 @@ async function calculatorPage() {
     calculatorSymbol = sym;
     const c = await contracts(sym);
     const kind = fKind.value;
-    const dates = kind === "F" ? c.futures.map((f) => f.pe) : c.options.filter((o) => o.o === kind).map((o) => o.pe);
-    const exps = [...new Set(dates)].filter(matchesExpiry);
+    // options on futures (MCX) expire days before their future: the expiry filter also matches them by that future
+    const opts = c.options.filter((o) => o.o === kind);
+    const exps = [...new Set(kind === "F" ? c.futures.map((f) => f.pe).filter(matchesExpiry)
+      : opts.filter((o) => matchesExpiry(o.pe) || (o.upe && matchesExpiry(o.upe))).map((o) => o.pe))].sort();
     $("#fAdd").disabled = !exps.length;
     const prevPe = keepPe ? fPe.value : null;
     fPe.innerHTML = exps.map((pe) => `<option value="${pe}">${pe2date(pe)}${isBse(sym, pe) ? " · BSE" : ""}</option>`).join("");
@@ -250,7 +252,10 @@ async function calculatorPage() {
       fK.innerHTML = ks.map((k) => `<option value="${k}" ${k === atm ? "selected" : ""}>${strk(k)}</option>`).join("");
     }
     if (exps.length) updateInfo();
-    else $("#fInfo").textContent = "No contracts of this type for the selected expiry.";
+    else if (kind !== "F" && opts.length) {
+      const all = [...new Set(opts.map((o) => o.pe))].sort();
+      $("#fInfo").textContent = `No ${sym} options expire on ${pe2date(selectedExpiry)}. Its options expire on ${all.slice(0, 4).map(pe2date).join(", ")}${all.length > 4 ? "…" : ""}: set the Expiry filter to All expiries to see them.`;
+    } else $("#fInfo").textContent = "No contracts of this type for the selected expiry.";
   }
   function updateInfo() {
     const sym = fU.value.trim().toUpperCase();
