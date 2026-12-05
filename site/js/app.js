@@ -630,13 +630,13 @@ async function shortfallPage() {
           <input id="sfAmt" inputmode="decimal" autocomplete="off" style="width:100%;font-size:18px" placeholder="₹ shortfall">
           <div id="sfParsed" class="hint"></div>
           <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
-            <input type="checkbox" id="sfCash" style="margin-top:3px">
+            <input type="checkbox" role="switch" class="switch" id="sfCash">
             <span>Count option cash flow: buying back a sold option pays its premium out; selling a bought option brings its premium in.</span></label>
           <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px">
-            <input type="checkbox" id="sfLong" style="margin-top:3px">
+            <input type="checkbox" role="switch" class="switch" id="sfLong">
             <span>Allow selling bought options. Off: they're kept as hedges. On: they can be cut too (selling one can raise the margin on what it hedges).</span></label>
           <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px">
-            <input type="checkbox" id="sfNaked" style="margin-top:3px">
+            <input type="checkbox" role="switch" class="switch" id="sfNaked">
             <span>Cut unhedged sold options first: sold calls (or puts) beyond the bought calls (or puts) on the same underlying, so spreads stay whole. Off: whichever cut frees the most, which is often a spread's sold leg (its loss sets the margin), leaving the naked risk on.</span></label>
         </div>
         <div class="card">
