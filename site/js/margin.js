@@ -60,7 +60,8 @@ export function pairFutures(net) {
 }
 
 // order of the per-future margin rates in contracts/*.json "extra" (build.py EXTRA_KEYS)
-const EXTRA_KEYS = ["elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "delivery"];
+// initial = MCX Initial Margin % (floor on outright futures); vp = price the % margins are charged on (bhavcopy close)
+const EXTRA_KEYS = ["elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "delivery", "initial", "vp"];
 
 export function expandUnderlying(c) {
   // an optional last element is the contract's ELM % (NSE contract-wise ELM file)
@@ -181,7 +182,8 @@ export function underlyingMargin(sym, under, positions, cfg) {
   const pct = calendarPct(sym, cfg);
   const asOf = cfg.as_of;
   const futNet = {}; // NSE futures, net qty per expiry: exposure charged after pairing spreads
-  let hasFut = false;
+  let hasFut = false, hasOpt = false;
+  const imNet = {}; // MCX futures with an Initial Margin %, net qty per expiry (floor below)
 
   for (const pos of positions) {
     const c = findContract(under, pos);
@@ -192,11 +194,12 @@ export function underlyingMargin(sym, under, positions, cfg) {
     deltas[period] = (deltas[period] || 0) + q * c.d;
     if (pos.kind === "F") {
       hasFut = true;
-      const value = Math.abs(q) * c.p;
       const x = extraRates(c.pe);
+      const value = Math.abs(q) * (x ? x.vp || c.p : c.p); // MCX: at the bhavcopy close
       notional += value;
       if (x) {
         const lng = q > 0;
+        if (x.initial) imNet[c.pe] = (imNet[c.pe] || 0) + q;
         exposure += (value * (lng ? x.elmL : x.elmS)) / 100;
         other.additional += (value * (lng ? x.addL : x.addS)) / 100;
         other.special += (value * (lng ? x.splL : x.splS)) / 100;
@@ -208,13 +211,15 @@ export function underlyingMargin(sym, under, positions, cfg) {
         exposure += value * contractRate(c, rate);
       }
     } else if (q > 0) {
+      hasOpt = true;
       longOptValue += q * c.p;
       premiumPaid += q * c.p;
     } else {
+      hasOpt = true;
       premiumRecv += -q * c.p;
       shortOpts += -q;
-      const value = -q * underlyingPrice(under, c);
       const x = extraRates(c.upe || c.pe);
+      const value = -q * (x ? x.vp || underlyingPrice(under, c) : underlyingPrice(under, c));
       notional += value;
       if (x) {
         exposure += (value * x.elmS) / 100;
@@ -246,6 +251,19 @@ export function underlyingMargin(sym, under, positions, cfg) {
   const [spread, spreadsUsed] = spreadCharge(under, deltas, pct, asOf, !!cfg.calendar_spread_file_rates);
   const som = shortOpts * (under.som || 0);
   let risk = scan + spread;
+  // MCX: outright futures pay at least the DailyMargin file's Initial Margin % of their value. Futures
+  // paired long against short across expiries keep SPAN's spread treatment; with options, SPAN alone.
+  let imFloor = 0;
+  if (Object.keys(imNet).length && !hasOpt) {
+    const pairedIm = Object.fromEntries(Object.keys(imNet).map((pe) => [pe, 0]));
+    for (const [near, far, q] of pairFutures(imNet)) { pairedIm[near] += q; pairedIm[far] += q; }
+    for (const [pe, n] of Object.entries(imNet)) {
+      const x = extraRates(pe);
+      imFloor += ((Math.abs(n) - pairedIm[pe]) * (x.vp || futByPe[pe].p) * x.initial) / 100;
+    }
+  }
+  const spanRisk = risk;
+  risk = Math.max(risk, imFloor);
   if (!hasFut && shortOpts === 0) risk = Math.min(risk, longOptValue); // only bought options: can't lose more than they're worth
   const spanRaw = Math.max(risk, som) + premiumRecv - longOptValue; // below zero: spare long option value
   const span = Math.max(0, spanRaw);
@@ -254,6 +272,7 @@ export function underlyingMargin(sym, under, positions, cfg) {
   const otherMargins = other.additional + other.special + other.tender + other.delivery;
   return {
     underlying: sym, scan, worstScenario: worst + 1, scenarios: scen, spread, spreadsUsed, calendarFutures, som,
+    initialMarginFloor: imFloor, floorApplied: imFloor > spanRisk,
     longOptionValue: longOptValue, span, spanRaw, exposure, exposureRatePct: notional ? (exposure / notional) * 100 : rate * 100,
     ...other, otherMargins,
     premiumPaid, premiumReceived: premiumRecv, total: span + exposure + otherMargins + premiumPaid, missing,

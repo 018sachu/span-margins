@@ -148,6 +148,13 @@ history in `store/mcx/summaries/`. Differences from NSE that the engine handles:
   their future's ELM, additional and special short rates. Rows are matched to the SPAN file by `FileID`. Without the file,
   ELM falls back to `mcx_elm_pct` in `config.json` and the others are left out. `mcx_include_delivery_margin: false`
   leaves delivery margin out.
+- **MCX's bhavcopy** (`BhavCopyDateWise_DDMMYYYY.csv` from mcxindia.com → Market Data → Bhavcopy, put in `inputs/mcx/`
+  or `raw/`): the daily margin file's % margins are charged on each future's closing price from it, not the SPAN
+  file's price. The end-of-day SPAN file uses that day's bhavcopy; every other file the previous day's close. Without
+  one, the SPAN file's price.
+- **Initial Margin % floor.** An outright future (not paired long against short in another month, no options on that
+  commodity) pays at least the daily margin file's Initial Margin % of its value. Only when the file has rows for that
+  same SPAN file number (`FileID`): an earlier file's % is just that file's SPAN.
 - **Lot sizes aren't in the SPAN file.** `data/mcx_lot_sizes.csv` (Dhan's "Commodities Lot Size - Futures" export) gives
   the physical lot, and `mcx_quote_units` in `config.json` the price quotation unit, so GOLD = 1 KGS ÷ 10 GRMS = 100 units
   per lot. Replace the CSV when MCX changes a lot size; `mcx_lots` in `config.json` overrides single commodities.

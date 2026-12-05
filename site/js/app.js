@@ -571,6 +571,7 @@ async function renderPositions() {
       <div class="sub" colspan="2" style="grid-column:span 2;padding-left:24px;font-size:12px">Worst case: ${SCENARIOS[u.worstScenario - 1]}</div>
       ${u.spread ? `<div class="sub">Calendar spread charge${MCX ? "" : ` (${u.spreadsUsed.map((x) => `${num(x.rate / legPriceOf(u, x) * 100, 2)}% of far month`).filter((v, i, a) => a.indexOf(v) === i).join(", ")})`}</div><div class="v sub">${inr(u.spread)}</div>` : ""}
       ${u.calendarFutures && u.calendarFutures.length ? `<div class="sub" style="grid-column:span 2;padding-left:24px;font-size:12px">Futures calendar spread: ${EXPO.toLowerCase()} on ⅓ of the far month (${u.calendarFutures.map((x) => `${pe2date(x.near).replace(/ \d{4}$/, "")} / ${pe2date(x.far).replace(/ \d{4}$/, "")}`).join(", ")}), none on the near month</div>` : ""}
+      ${u.floorApplied ? `<div class="sub" title="MCX: an outright future pays at least the daily margin file's Initial Margin % of its value (bhavcopy close); here that is more than the SPAN scan">Initial margin % floor (above SPAN scan)</div><div class="v sub">${inr(u.initialMarginFloor)}</div>` : ""}
       ${u.premiumReceived ? `<div class="sub">Add short option value (SPAN)</div><div class="v sub">+${inr(u.premiumReceived)}</div>` : ""}
       ${u.longOptionValue ? `<div class="sub">Less long option value</div><div class="v sub">−${inr(u.longOptionValue)}</div>` : ""}
       <div class="sub">${EXPO} @ ${num(u.exposureRatePct, 2)}%</div><div class="v sub">${inr(u.exposure)}</div>
@@ -593,7 +594,7 @@ async function renderPositions() {
     ${rows}
     <p class="hint" style="margin-top:18px">${MCX
       ? (S.meta.marginFile
-        ? `Estimate from MCX's SPAN file, with ELM, tender, additional, special${S.meta.includeDelivery ? " and delivery" : ""} margins from MCX's daily margin file (<code>${esc(S.meta.marginFile)}</code>). Not included: credits between related commodities (e.g. GOLD vs GOLDM). Brokers may add their own buffers.`
+        ? `Estimate from MCX's SPAN file, with ELM, tender, additional, special${S.meta.includeDelivery ? " and delivery" : ""} margins from MCX's daily margin file (<code>${esc(S.meta.marginFile)}</code>), at least its Initial Margin % on outright futures. These % margins are charged on ${(useBod() ? S.meta.bodBhavFile : S.meta.bhavFile) ? `closing prices in MCX's bhavcopy (<code>${esc(useBod() ? S.meta.bodBhavFile : S.meta.bhavFile)}</code>)` : "the SPAN file's prices (no bhavcopy loaded)"}. Not included: credits between related commodities (e.g. GOLD vs GOLDM). Brokers may add their own buffers.`
         : "Estimate from MCX's SPAN file. MCX's daily margin file wasn't loaded, so ELM is a flat rate and tender, additional, special and delivery margins are missing. Brokers may add their own buffers.")
       : `Estimate from NSE's SPAN file${S.meta.contractElmFile ? ", with each contract's ELM from NSE's contract-wise ELM file (higher for far out-of-the-money options and on expiry day)" : ""}. Brokers may add extra margin (peak-margin buffers, their own risk add-ons).`}</p>`;
 }

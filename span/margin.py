@@ -30,7 +30,9 @@ MCX extras         = when the contract data carries "extra" (from MCX's DailyMar
                      comes from there, and tender, additional, special and delivery margins are added:
                      each a % of contract value, long-side or short-side rates by the position's side.
                      Futures get all of them; short options get ELM, additional and special at their
-                     future's short-side rates, on that future's price.
+                     future's short-side rates, on that future's price. The value is at the bhavcopy close
+                     ("vp") where build.py found one. Outright futures (no opposite month, no options) pay at
+                     least "initial" % (MCX's Initial Margin %) of their value: SPAN risk = max(scan, floor).
 
 This follows how NSE describes SPAN; broker numbers can differ a little (rounding, extra
 margins on expiry day, their own add-ons). Always verify against your broker.
@@ -229,6 +231,8 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
     as_of = cfg.get("as_of")
     fut_net: dict[str, float] = {}  # NSE futures, net qty per expiry: exposure charged after pairing spreads
     has_fut = False
+    has_opt = False
+    im_net: dict[str, float] = {}  # MCX futures with an Initial Margin %, net qty per expiry (floor below)
 
     for pos in positions:
         c = find_contract(under, pos)
@@ -242,11 +246,13 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
         deltas[period] = deltas.get(period, 0.0) + q * c["d"]
         if pos["kind"] == "F":
             has_fut = True
-            value = abs(q) * c["p"]
             x = _extra_rates(under, c["pe"])
+            value = abs(q) * (x.get("vp") or c["p"] if x else c["p"])  # MCX: at the bhavcopy close
             notional += value
             if x:
                 lng = q > 0
+                if x.get("initial"):
+                    im_net[c["pe"]] = im_net.get(c["pe"], 0.0) + q
                 exposure += value * (x["elmL"] if lng else x["elmS"]) / 100
                 other["additional"] += value * (x["addL"] if lng else x["addS"]) / 100
                 other["special"] += value * (x["splL"] if lng else x["splS"]) / 100
@@ -257,14 +263,15 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
             else:
                 exposure += value * contract_rate(c, rate)
         else:
+            has_opt = True
             if q > 0:
                 long_opt_value += q * c["p"]
                 premium_paid += q * c["p"]
             else:
                 premium_recv += -q * c["p"]
                 short_opts += -q
-                value = -q * underlying_price(under, c)
                 x = _extra_rates(under, c.get("upe") or c["pe"])
+                value = -q * (x.get("vp") or underlying_price(under, c) if x else underlying_price(under, c))
                 notional += value
                 if x:
                     exposure += value * x["elmS"] / 100
@@ -291,6 +298,19 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
     spread, spreads_used = spread_charge(under, deltas, pct, as_of, bool(cfg.get("calendar_spread_file_rates")))
     som = short_opts * under.get("som", 0.0)
     risk = scan + spread
+    # MCX: outright futures pay at least the DailyMargin file's Initial Margin % of their value. Futures
+    # paired long against short across expiries keep SPAN's spread treatment; with options, SPAN alone.
+    im_floor = 0.0
+    if im_net and not has_opt:
+        paired_im = {pe: 0.0 for pe in im_net}
+        for near, far, q in pair_futures(im_net):
+            paired_im[near] += q
+            paired_im[far] += q
+        for pe, n in im_net.items():
+            x = _extra_rates(under, pe)
+            im_floor += (abs(n) - paired_im[pe]) * (x.get("vp") or fut_by_pe[pe]["p"]) * x["initial"] / 100
+    span_risk = risk
+    risk = max(risk, im_floor)
     if not has_fut and short_opts == 0:
         risk = min(risk, long_opt_value)  # only bought options: can't lose more than they're worth
     span_raw = max(risk, som) + premium_recv - long_opt_value  # below zero: spare long option value
@@ -305,6 +325,8 @@ def underlying_margin(sym: str, under: dict, positions: list[dict], cfg: dict) -
         "spreadsUsed": spreads_used,
         "calendarFutures": cal_futures,
         "som": som,
+        "initialMarginFloor": im_floor,
+        "floorApplied": im_floor > span_risk,
         "longOptionValue": long_opt_value,
         "span": span,
         "spanRaw": span_raw,

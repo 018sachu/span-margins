@@ -154,6 +154,48 @@ def load_mcx_margins(path: Path, file_no: int, include_delivery: bool = True) ->
     return by_id[pick]
 
 
+MCX_BHAV_RE = re.compile(r"^(?:[0-9a-f]+-)?BhavCopyDateWise_(\d{2})(\d{2})(\d{4})\.csv$", re.IGNORECASE)
+
+
+def find_mcx_bhavcopy(folders: list[Path], ymd: str, same_day: bool) -> Path | None:
+    """
+    MCX bhavcopy (BhavCopyDateWise_DDMMYYYY.csv) whose closing prices value a SPAN file of day `ymd`: that
+    day's own for the end-of-day file (`same_day`), otherwise the latest one before it (the previous close,
+    the only one there is while the day trades).
+    """
+    found = {}
+    for d in folders:
+        if d.exists():
+            for p in d.iterdir():
+                if m := MCX_BHAV_RE.match(p.name):
+                    found.setdefault(m.group(3) + m.group(2) + m.group(1), p)
+    ok = [k for k in found if (k <= ymd if same_day else k < ymd)]
+    return found[max(ok)] if ok else None
+
+
+def load_mcx_bhavcopy(path: Path) -> dict:
+    """{SYMBOL: {"20261204": close}} for the futures (FUTCOM, FUTIDX) in an MCX bhavcopy."""
+    out: dict[str, dict] = {}
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        for r in csv.DictReader(fh):
+            try:
+                if not r["Instrument Name"].strip().upper().startswith("FUT"):
+                    continue
+                close = float(r["Close"] or 0)
+                pe = datetime.strptime(r["Expiry Date"].strip(), "%d%b%Y").strftime("%Y%m%d")
+            except (KeyError, ValueError):
+                continue
+            if close > 0:
+                out.setdefault(r["Symbol"].strip().upper(), {})[pe] = close
+    return out
+
+
+def mcx_margin_file_ids(path: Path) -> set[int]:
+    """SPAN file numbers (FileID) a DailyMargin file has rows for."""
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        return {int(r["FileID"]) for r in csv.DictReader(fh) if (r.get("FileID") or "").strip().isdigit()}
+
+
 def mcx_extra_pct(m: dict) -> float:
     """Margin % on a short near-month future on top of SPAN and ELM: tender + additional + special + delivery."""
     return m["tender"] + m["addS"] + m["splS"] + m["delivery"]
@@ -244,7 +286,9 @@ def summarise(snapshot: dict, include_expiries: bool = False) -> dict:
             "source": snapshot["source"], "rows": rows}
 
 
-EXTRA_KEYS = ("elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "delivery")  # site/js/margin.js has the same order
+# site/js/margin.js has the same order. initial = MCX's Initial Margin % (floor on outright futures);
+# vp = price the % margins are charged on (bhavcopy close; the SPAN file's price when there is none)
+EXTRA_KEYS = ("elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "delivery", "initial", "vp")
 
 
 def compact_contracts(u: dict) -> dict:
@@ -256,7 +300,7 @@ def compact_contracts(u: dict) -> dict:
                                             + ([o["elm"]] if o.get("elm") is not None else []))
         if o.get("upe"):
             under[o["pe"]] = o["upe"]
-    extra = {pe: [m[k] for k in EXTRA_KEYS] for pe, m in u.get("extra", {}).items()}
+    extra = {pe: [m.get(k) for k in EXTRA_KEYS] for pe, m in u.get("extra", {}).items()}
     return {
         **({"optionUnder": under} if under else {}),
         **({"extra": extra} if extra else {}),
@@ -803,6 +847,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
 
     # ---- MCX: margins on top of SPAN for each future, from the day's DailyMargin file
     margin_file = None
+    bhav_files: dict[str, str | None] = {}
     if mcx:
         margin_file = find_mcx_margin_file(margin_folders, cur["date"].replace("-", ""))
         if margin_file:
@@ -810,12 +855,30 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             for snap in filter(None, (latest, bod_snap)):
                 sn = snap["snapshot"]
                 mm = load_mcx_margins(margin_file, int(sn[1:]) if sn[1:].isdigit() else 99, incl)
+                eod = SNAP_LABEL.get(sn) == "End of day"
+                bf = find_mcx_bhavcopy(margin_folders + [ROOT / "inputs" / "mcx"], day, eod)
+                bhav = load_mcx_bhavcopy(bf) if bf else {}
+                bhav_files["bod" if snap is bod_snap else "latest"] = bf.name if bf else None
+                # Initial Margin % only from rows issued with this very SPAN file: an earlier file's would bring back
+                # that file's SPAN % (the % is SPAN at that file's parameters), not set a floor for this one
+                file_no = int(sn[1:]) if sn[1:].isdigit() else 99
+                same_file = mcx_margin_file_ids(margin_file) and file_no in mcx_margin_file_ids(margin_file)
+                hits = 0
                 for sym, u in snap["underlyings"].items():
-                    ex = {f["pe"]: mm[sym][f["pe"]] for f in u["futures"] if f["pe"] in mm.get(sym, {})}
+                    ex = {}
+                    for f in u["futures"]:
+                        if f["pe"] in mm.get(sym, {}):
+                            vp = bhav.get(sym, {}).get(f["pe"])
+                            hits += vp is not None
+                            ex[f["pe"]] = {**mm[sym][f["pe"]], "vp": vp if vp is not None else f["p"]}
+                            if not same_file:
+                                ex[f["pe"]]["initial"] = None
                     if ex:
                         u["extra"] = ex
                 if snap is latest:
                     print(f"mcx margins: {sum(len(v) for v in mm.values())} futures from {margin_file.name}")
+                print(f"mcx initial margin floor ({sn}): {'on' if same_file else f'off, {margin_file.name} has no rows for SPAN file {file_no}'}")
+                print(f"mcx value base ({sn}): {f'{hits} futures at the close in {bf.name}' if bf else 'no bhavcopy, the SPAN file price'}")
         else:
             print("mcx margins: no DailyMargin_YYYYMMDD*.csv for this day; ELM from config.json, no tender/"
                   "additional/special/delivery margins")
@@ -992,7 +1055,8 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         "exposureFile": exposure_file,
         "contractElmFile": contract_elm_file,
         **({"marginFile": margin_file.name if margin_file else None,
-            "includeDelivery": bool(cfg.get("mcx_include_delivery_margin", True))} if mcx else {}),
+            "includeDelivery": bool(cfg.get("mcx_include_delivery_margin", True)),
+            "bhavFile": bhav_files.get("latest"), "bodBhavFile": bhav_files.get("bod")} if mcx else {}),
     }
     write_json(api / "meta.json", meta)
 

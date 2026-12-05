@@ -274,6 +274,31 @@ class McxTests(unittest.TestCase):
         s = portfolio_margin(snap, [{"u": "GOLD", "kind": "F", "pe": f["pe"], "qty": -100}], self.cfg)
         self.assertAlmostEqual(s["exposure"] + s["otherMargins"], v * (0.015 + 0.03 + 0.05 + 0.25 + 0.10))
 
+    def test_bhavcopy_value_and_initial_margin_floor(self):
+        under = dict(self.gold)
+        f = under["futures"][0]
+        x = {"elmL": 1.25, "elmS": 1.25, "addL": 0, "addS": 0, "splL": 0, "splS": 0, "tender": 0, "delivery": 0}
+        snap = {"underlyings": {"GOLD": under}}
+        pos = [{"u": "GOLD", "kind": "F", "pe": f["pe"], "qty": 100}]
+        # % margins at the bhavcopy close (vp), not the SPAN file's price
+        under["extra"] = {f["pe"]: {**x, "vp": f["p"] * 1.1}}
+        r = portfolio_margin(snap, pos, self.cfg)
+        self.assertAlmostEqual(r["exposure"], 100 * f["p"] * 1.1 * 0.0125)
+        # Initial Margin % above the SPAN scan: the floor sets the SPAN margin
+        under["extra"] = {f["pe"]: {**x, "vp": f["p"], "initial": 90.0}}
+        r = portfolio_margin(snap, pos, self.cfg)
+        self.assertAlmostEqual(r["span"], 100 * f["p"] * 0.9)
+        self.assertTrue(r["byUnderlying"][0]["floorApplied"])
+        # below the scan: SPAN unchanged
+        under["extra"] = {f["pe"]: {**x, "vp": f["p"], "initial": 0.01}}
+        self.assertFalse(portfolio_margin(snap, pos, self.cfg)["byUnderlying"][0]["floorApplied"])
+        # a calendar spread (long one month, short another) gets no floor
+        if len(under["futures"]) > 1:
+            g = under["futures"][1]
+            under["extra"] = {f["pe"]: {**x, "vp": f["p"], "initial": 90.0}, g["pe"]: {**x, "vp": g["p"], "initial": 90.0}}
+            r = portfolio_margin(snap, pos + [{"u": "GOLD", "kind": "F", "pe": g["pe"], "qty": -100}], self.cfg)
+            self.assertEqual(r["byUnderlying"][0]["initialMarginFloor"], 0)
+
     def test_build_and_browser_engine(self):
         tmp = Path(tempfile.mkdtemp())
         try:
@@ -303,7 +328,9 @@ class McxTests(unittest.TestCase):
             self.assertEqual(json.loads((api / "mcx" / "lots.json").read_text())["GOLD"][self.gold["futures"][0]["pe"]], 100)
             self.assertEqual(meta["marginFile"], MCX_MARGINS.name)
             gold_c = json.loads((api / "mcx" / "contracts" / "GOLD.json").read_text())
-            self.assertEqual(gold_c["extra"][near], [1.25, 1.25, 0.0, 2.0, 3.0, 0.0, 5.0, 4.0])
+            self.assertEqual(gold_c["extra"][near][:8], [1.25, 1.25, 0.0, 2.0, 3.0, 0.0, 5.0, 4.0])
+            # Initial Margin %, then the value price: no bhavcopy before this day, so the SPAN file's price
+            self.assertEqual(gold_c["extra"][near][9], self.gold["futures"][0]["p"])
             hist = json.loads((api / "mcx" / "history" / "GOLD.json").read_text())[-1]
             self.assertEqual((hist["expPct"], hist["othPct"]), (1.25, 5 + 2 + 0 + 4))
             self.assertTrue((api / "meta.json").exists())  # NSE output untouched by the MCX build
