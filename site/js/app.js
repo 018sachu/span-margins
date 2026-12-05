@@ -63,12 +63,16 @@ async function getJSON(path) {
 const BASIS_KEY = `span-basis-${EX}`;
 const useBod = () => S.basis === "bod" && !!S.meta?.bod;
 const spanFile = () => (useBod() ? S.meta.bod : S.meta.latest);
-async function contracts(sym) {
+// Contracts per SPAN file, kept for both so switching back and forth needs no new download.
+// S.contracts is the cache of the file in use.
+const contractCache = { latest: S.contracts, bod: {} };
+async function loadContracts(cache, bod, sym) {
   // an underlying missing from the BOD file (rare: listed during the day) comes from the latest file
-  const dir = useBod() && S.meta.bod.underlyings?.includes(sym) ? "contracts_bod" : "contracts";
-  if (!S.contracts[sym]) S.contracts[sym] = expandUnderlying(await getJSON(`${dir}/${encodeURIComponent(sym)}.json`));
-  return S.contracts[sym];
+  const dir = bod && S.meta.bod.underlyings?.includes(sym) ? "contracts_bod" : "contracts";
+  if (!cache[sym]) cache[sym] = expandUnderlying(await getJSON(`${dir}/${encodeURIComponent(sym)}.json`));
+  return cache[sym];
 }
+const contracts = (sym) => loadContracts(S.contracts, useBod(), sym);
 function basisToggle() {
   const b = S.meta.bod, L = S.meta.latest;
   const t = (f) => `${iso2date(f.date)} · ${esc(f.label || SNAP[f.snap] || f.snap)}${f.created ? ` · created ${esc(f.created)}` : ""} · ${esc(f.source || "")}`;
@@ -81,12 +85,28 @@ function basisToggle() {
 }
 function wireBasis() {
   document.querySelectorAll("#basisSw button").forEach((btn) => {
-    btn.onclick = () => {
-      if (btn.disabled || (btn.dataset.b === "bod") === useBod()) return;
-      S.basis = btn.dataset.b;
+    btn.onclick = async () => {
+      const next = btn.dataset.b;
+      if (btn.disabled || (next === "bod") === useBod() || S.switching) return;
+      // Load the other file's contracts for every position (and the form's underlying) first, then
+      // switch in one go: the page never shows empty while they download, and keeps its scroll.
+      S.switching = true;
+      document.querySelectorAll("#basisSw button").forEach((b) => b.classList.toggle("on", b === btn));
+      document.body.classList.add("busy");
+      const cache = contractCache[next];
+      const syms = new Set([...S.positions.map((p) => p.u), calculatorSymbol].filter(Boolean));
+      try {
+        await Promise.all([...syms].map((sym) => loadContracts(cache, next === "bod" && !!S.meta.bod, sym).catch(() => null)));
+      } finally {
+        S.switching = false;
+        document.body.classList.remove("busy");
+      }
+      S.basis = next;
+      S.contracts = cache; // prices and risk arrays differ between the two files
       try { localStorage.setItem(BASIS_KEY, S.basis); } catch {}
-      S.contracts = {}; // prices and risk arrays differ between the two files
-      route();
+      const y = window.scrollY;
+      await route();
+      window.scrollTo(0, y);
     };
   });
 }
@@ -296,7 +316,7 @@ async function calculatorPage() {
   $("#clearAll").onclick = () => { S.positions = []; savePositions(); renderPositions(); };
   setupImport();
   await refreshForm(false);
-  renderPositions();
+  await renderPositions();
 }
 
 // ------------------------------------------------------------------ upload positions (CSV / screenshot)
@@ -1261,6 +1281,7 @@ if (MCX) document.title = "SPAN Margins · MCX commodity margin calculator, hist
   try { selectedExpiry = localStorage.getItem(`span-expiry-${EX}`) || ""; } catch {}
   if (!expiryDates.includes(selectedExpiry)) selectedExpiry = "";
   try { S.basis = localStorage.getItem(BASIS_KEY) || "latest"; } catch { S.basis = "latest"; }
+  S.contracts = contractCache[useBod() ? "bod" : "latest"];
   expiryFilter.value = selectedExpiry;
   expiryFilter.disabled = false;
   expiryFilter.onchange = () => setExpiry(expiryFilter.value);

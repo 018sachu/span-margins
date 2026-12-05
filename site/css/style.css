@@ -160,3 +160,7 @@ input.switch:checked { background: var(--accent); }
 input.switch:checked::after { transform: translateX(14px); }
 input.switch:focus { outline: none; }
 input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* switching SPAN file: the page stays as it is until the other file's contracts are in */
+body.busy #result, body.busy #posTable { opacity: .55; transition: opacity .15s; }
+body.busy { cursor: progress; }
