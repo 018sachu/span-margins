@@ -7,11 +7,13 @@ MCX file uploader: copies MCX Clearing files you download in your browser to the
     python mcx_upload.py install     run "once" every 5 minutes in the background (Windows Task Scheduler)
     python mcx_upload.py uninstall   stop the background task
     python mcx_upload.py status      show settings, the last uploads and the log
-    python mcx_upload.py download    download today's new MCX files now, then upload them (normally automatic)
+    python mcx_upload.py download    download new MCX files now, then upload them (normally automatic)
 
 It also downloads MCX's files by itself (on this PC's own internet connection; MCX blocks cloud servers), every
 15 minutes on weekdays: new SPAN zips from mcxccl.com's Daily Span Risk Parameter File page, and the Daily Margin
 table as the same CSV the page's "CSV" button saves. Turn that off with "auto_download": false in config.json.
+After the PC has been off (power cut, holiday) it catches up: the Daily Margin files of the last "catchup_days"
+weekdays (default 5), and any of those days' SPAN zips MCX still lists on its page.
 
 Picked up from your Downloads folder (change "watch" in %USERPROFILE%\\.mcx_uploader\\config.json):
     mcxrpf-YYYYMMDD-HHMM-NN-i.zip / -e.zip   MCX SPAN risk-parameter files
@@ -106,7 +108,7 @@ def load_json(path: Path, default):
 
 def config() -> dict:
     cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH,
-           "auto_download": True, "download_every_min": 15}
+           "auto_download": True, "download_every_min": 15, "catchup_days": 5}
     cfg.update(load_json(CONFIG, {}))
     return cfg
 
@@ -170,10 +172,21 @@ def margin_csv(rows: list[dict]) -> str:
     return "\n".join(out)
 
 
+def catchup_dates(now: dt.datetime, n: int) -> list[dt.datetime]:
+    """Today and the n weekdays before it, newest first (MCX doesn't trade on Saturdays and Sundays)."""
+    out, d = [now], now
+    while len(out) <= max(0, n):
+        d -= dt.timedelta(days=1)
+        if d.weekday() < 5:
+            out.append(d)
+    return out
+
+
 def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
     """
-    Fetch today's new MCX files into FETCHED, where the upload step picks them up. Runs at most every
-    download_every_min minutes, on weekdays. Returns how many new files it saved.
+    Fetch new MCX files into FETCHED, where the upload step picks them up. Runs at most every
+    download_every_min minutes, on weekdays. Covers today and the catchup_days weekdays before it, so a PC that was
+    off (power cut, holiday) fills the gap when it's back. Returns how many new files it saved.
     """
     if not cfg.get("auto_download", True):
         return 0
@@ -185,11 +198,14 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
     FETCHED.mkdir(parents=True, exist_ok=True)
     saved = 0
     ymd = now.strftime("%Y%m%d")
+    days = catchup_dates(now, int(cfg.get("catchup_days", 5)))  # newest first, today included
 
-    # 1. SPAN zips: plain links on the Daily Span Risk Parameter File page
+    # 1. SPAN zips: plain links on the Daily Span Risk Parameter File page (today's, plus any earlier days in the
+    #    catch-up window that MCX still lists there)
     try:
         page = http_get(SPAN_PAGE, "text/html").decode("utf-8", "ignore")
-        links = {m.group(2).lower(): m.group(1) for m in SPAN_LINK_RE.finditer(page) if m.group(3) == ymd}
+        wanted = {d.strftime("%Y%m%d") for d in days}
+        links = {m.group(2).lower(): m.group(1) for m in SPAN_LINK_RE.finditer(page) if m.group(3) in wanted}
         for name, href in sorted(links.items()):
             if (FETCHED / name).exists() or name in state:
                 continue
@@ -201,27 +217,42 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
             saved += 1
             log(f"downloaded {name} ({len(data) / 1e6:.1f} MB)")
             time.sleep(1)  # be polite to MCX
-        if not links:
+        if not any(n.split("-")[1] == ymd for n in links):
             log("MCX SPAN page: no files for today yet")
     except Exception as e:  # noqa: BLE001 - logged; the next run tries again
         log(f"MCX SPAN page: couldn't download ({e})")
 
-    # 2. Daily Margin: the page's data, saved as its CSV when MCX has issued a new FileID
-    try:
-        js = json.loads(http_get(f"{MARGIN_API}?fromDate={now:%d/%m/%Y}&_={int(time.time() * 1000)}",
-                                 "application/json", ajax=True))
-        rows = js.get("Data") or []
-        ids = sorted({int(r.get("fileID") or 0) for r in rows})
-        sig = f"{ymd}:{len(rows)}:{ids}"
-        if rows and state.get("_margin_sig") != sig:
-            name = f"DailyMargin_{now:%Y%m%d%H%M%S}.csv"
-            (FETCHED / name).write_text(margin_csv(rows), encoding="utf-8")
-            os.utime(FETCHED / name, (time.time() - 60, time.time() - 60))
-            state["_margin_sig"] = sig
-            saved += 1
-            log(f"downloaded {name} ({len(rows)} rows, FileID {ids[0]}-{ids[-1]})")
-    except Exception as e:  # noqa: BLE001
-        log(f"MCX Daily Margin: couldn't download ({e})")
+    # 2. Daily Margin: the page's data for each day, saved as its CSV when MCX has issued a new FileID. Earlier
+    #    days in the catch-up window are fetched once each, after that day is over.
+    sigs = state.setdefault("_margin_sigs", {})
+    if "_margin_sig" in state:  # older versions kept only today's signature
+        old = state.pop("_margin_sig")
+        sigs.setdefault(old.split(":")[0], old)
+    for d in days:
+        dymd = d.strftime("%Y%m%d")
+        if dymd != ymd and dymd in sigs:
+            continue  # a finished day we already have
+        try:
+            js = json.loads(http_get(f"{MARGIN_API}?fromDate={d:%d/%m/%Y}&_={int(time.time() * 1000)}",
+                                     "application/json", ajax=True))
+            rows = js.get("Data") or []
+            ids = sorted({int(r.get("fileID") or 0) for r in rows})
+            sig = f"{dymd}:{len(rows)}:{ids}"
+            if rows and sigs.get(dymd) != sig:
+                stamp = now if dymd == ymd else d.replace(hour=23, minute=59, second=59)
+                name = f"DailyMargin_{stamp:%Y%m%d%H%M%S}.csv"
+                (FETCHED / name).write_text(margin_csv(rows), encoding="utf-8")
+                os.utime(FETCHED / name, (time.time() - 60, time.time() - 60))
+                saved += 1
+                log(f"downloaded {name} ({len(rows)} rows, FileID {ids[0]}-{ids[-1]})"
+                    + ("" if dymd == ymd else " (catch-up)"))
+            if rows:
+                sigs[dymd] = sig
+            time.sleep(1)  # be polite to MCX
+        except Exception as e:  # noqa: BLE001 - logged; the next run tries again
+            log(f"MCX Daily Margin {d:%d-%m-%Y}: couldn't download ({e})")
+    for k in sorted(sigs)[:-30]:  # keep the state file small
+        del sigs[k]
     return saved
 
 
@@ -343,14 +374,27 @@ def cmd_once(force_download: bool = False) -> int:
 
 
 def cmd_install() -> None:
+    """
+    Run "once" every 5 minutes. From an administrator Command Prompt the task runs whether or not anyone is logged
+    in (after a power cut the PC only has to switch back on); otherwise only while you're logged in.
+    """
     pyw = Path(sys.executable).with_name("pythonw.exe")
     exe = pyw if pyw.exists() else Path(sys.executable)
     tr = f'"{exe}" "{Path(__file__).resolve()}" once'
-    p = subprocess.run(["schtasks", "/Create", "/F", "/TN", TASK_NAME, "/SC", "MINUTE", "/MO", "5", "/TR", tr],
-                       capture_output=True, text=True)
+    base = ["schtasks", "/Create", "/F", "/TN", TASK_NAME, "/SC", "MINUTE", "/MO", "5", "/TR", tr]
+    user = os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")
+    # /NP: run as this user without storing a password ("whether user is logged on or not"); needs admin rights
+    p = subprocess.run(base + ["/RU", user, "/NP"], capture_output=True, text=True)
+    if p.returncode == 0:
+        print(p.stdout)
+        print("Runs every 5 minutes, even when nobody is logged in (for example after a power cut). Log: " + str(LOG))
+        return
+    p = subprocess.run(base, capture_output=True, text=True)
     print(p.stdout or p.stderr)
     if p.returncode == 0:
         print("Runs every 5 minutes while you're logged in. Log: " + str(LOG))
+        print("To keep it running when nobody is logged in: open Command Prompt as administrator (Start, type cmd,\n"
+              "right-click Command Prompt, Run as administrator) and run this install command again.")
 
 
 def cmd_uninstall() -> None:
