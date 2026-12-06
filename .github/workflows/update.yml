@@ -15,7 +15,7 @@ on:
   workflow_dispatch: # "Run workflow" button for a manual run
   push: # also run when the site's code changes, so it goes live with fresh data (not a PC's old copy)
     branches: [main]
-    paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "inputs/mcx/**", "span/**", "config.json"]
+    paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "inputs/mcx/**", "inputs/nse/**", "span/**", "config.json"]
 
 permissions:
   contents: write # only to commit the history files in store/summaries and store/mcx/summaries
@@ -62,6 +62,14 @@ jobs:
         run: |
           mkdir -p raw
           cp inputs/mcx/*.zip inputs/mcx/*.csv raw/
+
+      # NSE files the PC uploader backs up into inputs/nse/ when the cloud download above missed them
+      # (only then: normally this folder is empty). Files already in raw/ are kept.
+      - name: Load backed-up NSE files
+        run: |
+          [ -d inputs/nse ] || exit 0
+          cp -n inputs/nse/nsccl.*.zip inputs/nse/ael_*.csv raw/ 2>/dev/null || true
+          echo "NSE backup files: $(ls inputs/nse | grep -ciE '^(nsccl\.|ael_)' || true)"
 
       # MCX files the team uploads to the private repo 018sachu/span-margins-inputs (folder mcx/), by hand or with
       # its uploader. Only files dated in the last 40 days are downloaded. Needs the secret INPUTS_REPO_TOKEN:

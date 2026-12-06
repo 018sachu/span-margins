@@ -93,6 +93,14 @@ uploader still sends those files.
   5. On a laptop: Task Scheduler → *MCX upload to span-margins* → Properties → Conditions → untick
      *Start the task only if the computer is on AC power*.
 
+## Backup for NSE (NFO) files
+
+The website downloads NSE F&O SPAN files in the cloud by itself; this PC is only a safety net. About once an hour it
+checks the last 10 weekdays: if NSE has published a SPAN file and the website still hasn't got it after 3 hours of
+the cloud's working time (weekdays 07:30-19:30), the PC uploads its own copy, with that day's exposure file, to
+`inputs/nse/` and the website rebuilds. While the cloud works, nothing is uploaded. Turn it off with
+`"nse_backup": false` in `%USERPROFILE%\.mcx_uploader\config.json`.
+
 ## Everyday use
 
 Nothing, while the PC is on and you're logged in. To check on it:

@@ -162,7 +162,8 @@ history in `store/mcx/summaries/`. Differences from NSE that the engine handles:
 Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM). MCX blocks cloud servers, so MCX files
 are downloaded on a PC in India by `tools/mcx-inputs-repo/uploader/mcx_upload.py` (automatic, with catch-up after the PC
 was off; see its `SETUP.md`) and sent to the private repo `018sachu/span-margins-inputs`, which the update job reads.
-You can also update the supplied SPAN ZIPs and Daily Margin CSVs in `inputs/mcx/` by hand. GitHub copies them into `raw/` before building. For local builds, place the exchange files in `raw/`.
+You can also update the supplied SPAN ZIPs and Daily Margin CSVs in `inputs/mcx/` by hand. The same PC uploader is a backup for NSE: if the
+cloud's NSE download misses a SPAN file for 3 working hours, it uploads its own copy to `inputs/nse/`. GitHub copies them into `raw/` before building. For local builds, place the exchange files in `raw/`.
 
 ## Project layout
 

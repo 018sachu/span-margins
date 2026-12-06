@@ -22,7 +22,12 @@ into the website's own repo instead, set "repo": "git@github.com:018sachu/span-m
 Picked up from your Downloads folder (change "watch" in %USERPROFILE%\\.mcx_uploader\\config.json):
     mcxrpf-YYYYMMDD-HHMM-NN-i.zip / -e.zip   MCX SPAN risk-parameter files
     DailyMargin_YYYYMMDDhhmmss.csv           MCX daily margin file
-Only files from the last 45 days, each uploaded once. Files still downloading are left for the next run.
+Only files from the last 45 days, each uploaded once.
+
+NSE backup: the website downloads NSE (NFO) SPAN files in the cloud by itself. About once an hour this PC checks
+the last 10 weekdays for NSE files the website still hasn't got 3 working hours after NSE published them, and
+uploads its own copy (with that day's exposure file) to "nse_folder" (default inputs/nse). While the cloud works it
+uploads nothing. Turn it off with "nse_backup": false in config.json. Files still downloading are left for the next run.
 
 Needs only Python 3.9+ and Git for Windows. The key it makes is a GitHub "deploy key": the repo owner adds it to
 span-margins-inputs with write access, and it works for that one repo only. No GitHub account or password needed.
@@ -38,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -62,7 +68,37 @@ SPAN_LINK_RE = re.compile(r"""href=["']([^"']*?(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\
 # say who we are; MCX can see it's this uploader on a member of the public's own connection
 UA = "span-margins MCX uploader (personal use; github.com/018sachu/span-margins)"
 
-NAME_RE = re.compile(r"^(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\.zip|dailymargin_(\d{8})\d{6}\.csv)$", re.IGNORECASE)
+NAME_RE = re.compile(r"^(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\.zip|dailymargin_(\d{8})\d{6}\.csv"
+                     r"|nsccl\.(\d{8})\.(?:i[1-5]|s)\.zip|ael_(\d{2})(\d{2})(\d{4})\.csv)$", re.IGNORECASE)
+
+# NSE backup: the website gets NSE files from the cloud by itself; this PC steps in only for files the cloud missed
+NSE_HOSTS = ["https://nsearchives.nseindia.in", "https://nsearchives.nseindia.com"]
+NSE_SPAN = "/archives/nsccl/span/nsccl.{ymd}.{snap}.zip"
+NSE_AEL = "/archives/exp_lim/ael_{dmy}.csv"
+NSE_SNAPS = ["i1", "i2", "i3", "i4", "i5", "s"]
+NSE_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                             "Chrome/130.0 Safari/537.36",
+               "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9",
+               "Referer": "https://www.nseindia.com/all-reports-derivatives"}
+NSE_PENDING = HOME / "nse_pending"  # published by NSE, not on the website yet: waiting to see if the cloud gets it
+CLOUD_HOURS = (7.5, 19.5)  # the website's own NSE downloads run on weekdays between these hours (IST)
+
+
+def file_day(name: str) -> str | None:
+    """YYYYMMDD of an uploadable file name, or None if it isn't one."""
+    m = NAME_RE.match(name)
+    if not m:
+        return None
+    if m.group(5):  # ael_DDMMYYYY.csv
+        return m.group(7) + m.group(6) + m.group(5)
+    return m.group(2) or m.group(3) or m.group(4)
+
+
+def target_folder(cfg: dict, name: str) -> str:
+    """Repo folder for a file: NSE files go to nse_folder, MCX files to folder."""
+    if name.lower().startswith(("nsccl.", "ael_")):
+        return str(cfg.get("nse_folder") or "inputs/nse").strip("/")
+    return str(cfg.get("folder") or "mcx").strip("/")
 MAX_AGE_DAYS = 45  # uploads files up to this old (covers the catch-up window)
 MAX_BYTES = 80 * 1024 * 1024
 
@@ -112,7 +148,9 @@ def load_json(path: Path, default):
 
 def config() -> dict:
     cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH,
-           "folder": "mcx", "auto_download": True, "download_every_min": 15, "catchup_days": 22}
+           "folder": "mcx", "auto_download": True, "download_every_min": 15, "catchup_days": 22,
+           "nse_backup": True, "nse_folder": "inputs/nse", "nse_every_min": 60, "nse_backup_days": 10,
+           "nse_grace_hours": 3}
     cfg.update(load_json(CONFIG, {}))
     return cfg
 
@@ -263,14 +301,111 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
     return saved
 
 
+def nse_get(path: str) -> bytes | None:
+    """An NSE archive file, or None if it isn't published (yet) or NSE refused."""
+    for host in NSE_HOSTS:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(host + path, headers=NSE_HEADERS), timeout=60) as r:
+                data = r.read()
+        except Exception:  # noqa: BLE001 - 404 (not published), blocked or network: try the other host
+            continue
+        if len(data) >= 1000 and (data[:2] == b"PK" if path.endswith(".zip") else data.lstrip()[:1] != b"<"):
+            return data
+    return None
+
+
+def backup_due(seen: float, grace_hours: float) -> bool:
+    """
+    True once a file has been missing from the website for grace_hours of the cloud's working time (weekdays,
+    CLOUD_HOURS), so a file NSE publishes in the evening isn't backed up before the cloud's next morning run.
+    """
+    t, left, now = dt.datetime.fromtimestamp(seen), grace_hours * 3600, dt.datetime.now()
+    while t < now:
+        start = t.replace(hour=int(CLOUD_HOURS[0]), minute=int(CLOUD_HOURS[0] % 1 * 60), second=0, microsecond=0)
+        end = t.replace(hour=int(CLOUD_HOURS[1]), minute=int(CLOUD_HOURS[1] % 1 * 60), second=0, microsecond=0)
+        if t.weekday() < 5 and t < end:
+            a, b = max(t, start), min(end, now)
+            if b > a:
+                left -= (b - a).total_seconds()
+                if left <= 0:
+                    return True
+        t = (t + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return False
+
+
+def nse_backup(cfg: dict, state: dict, force: bool = False) -> int:
+    """
+    Back up the website's NSE downloads: about once an hour, for the last nse_backup_days weekdays, find NSE SPAN
+    files that NSE has published but the website hasn't processed (no store/summaries/<day>_<snap>.json in the
+    repo). Once one has been missing for nse_grace_hours of the cloud's working time, hand it, with that day's
+    exposure file, to the upload step (folder nse_folder). While the cloud works, this uploads nothing.
+    """
+    if not cfg.get("nse_backup", True):
+        return 0
+    last = float(state.get("_nse_last", 0))
+    if not force and time.time() - last < 60 * float(cfg.get("nse_every_min", 60)) - 30:
+        return 0
+    state["_nse_last"] = time.time()
+    ensure_clone(cfg["repo"])
+    git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
+    done = state.setdefault("_nse_done", {})  # name -> "cloud" | "backup"
+    seen = state.setdefault("_nse_seen", {})  # name -> when it was first found published but not on the website
+    FETCHED.mkdir(parents=True, exist_ok=True)
+    NSE_PENDING.mkdir(parents=True, exist_ok=True)
+    saved = 0
+    for d in catchup_dates(dt.datetime.now(), int(cfg.get("nse_backup_days", 10))):
+        ymd, iso, dmy = d.strftime("%Y%m%d"), d.strftime("%Y-%m-%d"), d.strftime("%d%m%Y")
+        for snap in NSE_SNAPS:
+            name = f"nsccl.{ymd}.{snap}.zip"
+            if name in done:
+                continue
+            if git("cat-file", "-e", f"origin/main:store/summaries/{iso}_{snap}.json", cwd=CLONE,
+                   check=False).returncode == 0:
+                done[name] = "cloud"
+                seen.pop(name, None)
+                (NSE_PENDING / name).unlink(missing_ok=True)
+                continue
+            pend = NSE_PENDING / name
+            if not pend.exists():
+                data = nse_get(NSE_SPAN.format(ymd=ymd, snap=snap))
+                time.sleep(1)  # be polite to NSE
+                if data is None:
+                    continue  # not published (yet), or a holiday
+                pend.write_bytes(data)
+                seen[name] = time.time()
+                log(f"NSE {name}: published, not on the website yet; backing it up if the cloud doesn't get it")
+                continue
+            if not backup_due(float(seen.get(name, time.time())), float(cfg.get("nse_grace_hours", 3))):
+                continue
+            shutil.move(str(pend), FETCHED / name)
+            os.utime(FETCHED / name, (time.time() - 60, time.time() - 60))
+            done[name] = "backup"
+            seen.pop(name, None)
+            saved += 1
+            log(f"NSE {name}: the cloud missed it, uploading this PC's copy")
+            ael = f"ael_{dmy}.csv"
+            if ael not in done and not (FETCHED / ael).exists():
+                data = nse_get(NSE_AEL.format(dmy=dmy))
+                if data is not None:
+                    (FETCHED / ael).write_bytes(data)
+                    os.utime(FETCHED / ael, (time.time() - 60, time.time() - 60))
+                    done[ael] = "backup"
+    cutoff = (dt.date.today() - dt.timedelta(days=45)).strftime("%Y%m%d")
+    for k in [k for k in done if (file_day(k) or "0") < cutoff]:
+        del done[k]
+    for p in NSE_PENDING.glob("*"):
+        if (file_day(p.name) or "0") < cutoff:
+            p.unlink(missing_ok=True)
+    return saved
+
+
 def candidates(watch: Path) -> list[Path]:
     today = dt.date.today()
     out = []
     for p in watch.iterdir() if watch.exists() else []:
-        m = NAME_RE.match(p.name)
-        if not m or not p.is_file():
+        day = file_day(p.name)
+        if not day or not p.is_file():
             continue
-        day = m.group(2) or m.group(3)
         try:
             age = (today - dt.datetime.strptime(day, "%Y%m%d").date()).days
         except ValueError:
@@ -300,7 +435,7 @@ def valid(p: Path) -> str | None:
     else:
         head = p.read_bytes()[:4096].decode("utf-8", "ignore")
         if "," not in head or "<" in head[:200]:
-            return "doesn't look like the MCX daily margin CSV"
+            return "doesn't look like the expected CSV file"
     return None
 
 
@@ -327,6 +462,11 @@ def cmd_once(force_download: bool = False) -> int:
     state = load_json(STATE, {})
     download_from_mcx(cfg, state, force=force_download)
     STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    try:
+        nse_backup(cfg, state, force=force_download)
+    except Exception as e:  # noqa: BLE001 - the MCX upload below still runs
+        log(f"NSE backup: {e}")
+    STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     todo = []
     for p in candidates(Path(cfg["watch"])) + candidates(FETCHED):
         digest = hashlib.sha256(p.read_bytes()).hexdigest()
@@ -345,27 +485,26 @@ def cmd_once(force_download: bool = False) -> int:
         return 0
 
     ensure_clone(cfg["repo"])
-    folder = str(cfg.get("folder") or "mcx").strip("/")
     git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
     # start from the latest commit (index = its files, so nothing uploaded elsewhere is lost); the working
     # folder holds only README.md because of the sparse checkout
     git("reset", "-q", "origin/main", cwd=CLONE)
     added = []
     for p, digest in todo:
-        rel = f"{folder}/{p.name}"
+        rel = f"{target_folder(cfg, p.name)}/{p.name}"
         # already in the repo (uploaded from another PC or the website)?
         if git("cat-file", "-e", f"origin/main:{rel}", cwd=CLONE, check=False).returncode == 0:
             state[p.name] = digest
             log(f"already in the repo: {p.name}")
             continue
-        (CLONE / folder).mkdir(parents=True, exist_ok=True)
+        (CLONE / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, CLONE / rel)
         git("sparse-checkout", "add", "/" + rel, cwd=CLONE, check=False)
         git("add", "--sparse", "--", rel, cwd=CLONE)
         added.append((p, digest))
     if added:
         names = ", ".join(p.name for p, _ in added)
-        git("commit", "-q", "-m", f"MCX upload: {names}"[:250], cwd=CLONE)
+        git("commit", "-q", "-m", f"Upload from PC: {names}"[:250], cwd=CLONE)
         for attempt in range(3):
             if git("push", "-q", "origin", "HEAD:main", cwd=CLONE, check=False).returncode == 0:
                 break
@@ -378,7 +517,7 @@ def cmd_once(force_download: bool = False) -> int:
         log(f"uploaded {len(added)}: {names}")
         # keep the local working folder small: drop the copies, they're on GitHub now
         for p, _ in added:
-            (CLONE / folder / p.name).unlink(missing_ok=True)
+            (CLONE / f"{target_folder(cfg, p.name)}/{p.name}").unlink(missing_ok=True)
         git("sparse-checkout", "set", "--no-cone", "/README.md", cwd=CLONE, check=False)
     STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     return len(added)
