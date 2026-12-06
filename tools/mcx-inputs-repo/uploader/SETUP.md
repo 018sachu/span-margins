@@ -25,6 +25,20 @@ python C:\MCX\mcx_upload.py setup
 It prints one line starting with `ssh-ed25519`. That's the *public* half of the key, safe to share.
 **Send that line to the repo owner.** (The private half stays in `%USERPROFILE%\.mcx_uploader` and is never sent.)
 
+## Where the files go
+
+By default the uploader sends files to the private repo `span-margins-inputs` (folder `mcx/`): the key can then touch
+nothing else, which is safest when the PC is shared. If the PC is only yours, the uploader can instead put the files
+straight into the website's repo, in `inputs/mcx/` (where hand uploads go today), with no extra repo or tokens. Edit
+`%USERPROFILE%\.mcx_uploader\config.json` after `setup`:
+
+```
+"repo": "git@github.com:018sachu/span-margins.git",
+"folder": "inputs/mcx",
+```
+
+and in step 4 add the key to `span-margins` instead of `span-margins-inputs`.
+
 ## 4. Repo owner adds the key (owner does this)
 
 github.com/018sachu/span-margins-inputs → **Settings → Deploy keys → Add deploy key**

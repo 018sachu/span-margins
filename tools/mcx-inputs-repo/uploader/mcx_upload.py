@@ -15,6 +15,10 @@ table as the same CSV the page's "CSV" button saves. Turn that off with "auto_do
 After the PC has been off (power cut, holiday) it catches up: the Daily Margin files of the last "catchup_days"
 weekdays (default 5), and any of those days' SPAN zips MCX still lists on its page.
 
+Uploads go to the "repo" and "folder" in config.json: by default span-margins-inputs, folder mcx. To upload straight
+into the website's own repo instead, set "repo": "git@github.com:018sachu/span-margins.git" and
+"folder": "inputs/mcx" (the deploy key then goes on span-margins).
+
 Picked up from your Downloads folder (change "watch" in %USERPROFILE%\\.mcx_uploader\\config.json):
     mcxrpf-YYYYMMDD-HHMM-NN-i.zip / -e.zip   MCX SPAN risk-parameter files
     DailyMargin_YYYYMMDDhhmmss.csv           MCX daily margin file
@@ -108,7 +112,7 @@ def load_json(path: Path, default):
 
 def config() -> dict:
     cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH,
-           "auto_download": True, "download_every_min": 15, "catchup_days": 5}
+           "folder": "mcx", "auto_download": True, "download_every_min": 15, "catchup_days": 5}
     cfg.update(load_json(CONFIG, {}))
     return cfg
 
@@ -299,6 +303,9 @@ def valid(p: Path) -> str | None:
 
 def ensure_clone(repo: str) -> None:
     if (CLONE / ".git").exists():
+        # config.json's "repo" may have changed since the first run
+        if git("remote", "get-url", "origin", cwd=CLONE, check=False).stdout.strip() != repo:
+            git("remote", "set-url", "origin", repo, cwd=CLONE)
         return
     if not KEY.exists():
         sys.exit("Run 'python mcx_upload.py setup' first.")
@@ -335,19 +342,20 @@ def cmd_once(force_download: bool = False) -> int:
         return 0
 
     ensure_clone(cfg["repo"])
+    folder = str(cfg.get("folder") or "mcx").strip("/")
     git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
     # start from the latest commit (index = its files, so nothing uploaded elsewhere is lost); the working
     # folder holds only README.md because of the sparse checkout
     git("reset", "-q", "origin/main", cwd=CLONE)
     added = []
     for p, digest in todo:
-        rel = f"mcx/{p.name}"
+        rel = f"{folder}/{p.name}"
         # already in the repo (uploaded from another PC or the website)?
         if git("cat-file", "-e", f"origin/main:{rel}", cwd=CLONE, check=False).returncode == 0:
             state[p.name] = digest
             log(f"already in the repo: {p.name}")
             continue
-        (CLONE / "mcx").mkdir(exist_ok=True)
+        (CLONE / folder).mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, CLONE / rel)
         git("sparse-checkout", "add", "/" + rel, cwd=CLONE, check=False)
         git("add", "--sparse", "--", rel, cwd=CLONE)
@@ -367,7 +375,7 @@ def cmd_once(force_download: bool = False) -> int:
         log(f"uploaded {len(added)}: {names}")
         # keep the local working folder small: drop the copies, they're on GitHub now
         for p, _ in added:
-            (CLONE / "mcx" / p.name).unlink(missing_ok=True)
+            (CLONE / folder / p.name).unlink(missing_ok=True)
         git("sparse-checkout", "set", "--no-cone", "/README.md", cwd=CLONE, check=False)
     STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     return len(added)
