@@ -1149,7 +1149,7 @@ async function historyPage(sym) {
     // TradingView's attribution logo (required by the chart library's licence) is kept once, on the bottom chart
     const make = (id, logo = false) => LightweightCharts.createChart($(id), {
       autoSize: true,
-      layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: "IBM Plex Sans", attributionLogo: logo },
+      layout: { background: { color: "transparent" }, textColor: cssVar("--dim"), fontFamily: getComputedStyle(document.body).fontFamily, attributionLogo: logo },
       grid: { vertLines: { visible: false }, horzLines: { color: cssVar("--line") } },
       // one price scale per chart, all the same width, so the dates line up across the three charts
       leftPriceScale: { visible: false },
