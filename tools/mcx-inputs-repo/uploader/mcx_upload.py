@@ -405,13 +405,16 @@ def nse_backup(cfg: dict, state: dict, force: bool = False) -> int:
     return saved
 
 
-def candidates(watch: Path) -> list[Path]:
+def candidates(watch: Path, nse: bool = False) -> list[Path]:
+    """Uploadable files in watch from the last MAX_AGE_DAYS days. NSE files only if nse (the backup's own folder)."""
     today = dt.date.today()
     out = []
     for p in watch.iterdir() if watch.exists() else []:
         day = file_day(p.name)
         if not day or not p.is_file():
             continue
+        if not nse and p.name.lower().startswith(("nsccl.", "ael_")):
+            continue  # the website gets NSE files itself; only the backup's copies go up
         try:
             age = (today - dt.datetime.strptime(day, "%Y%m%d").date()).days
         except ValueError:
@@ -474,10 +477,14 @@ def cmd_once(force_download: bool = False) -> int:
         log(f"NSE backup: {e}")
     STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     todo = []
-    for p in candidates(Path(cfg["watch"])) + candidates(FETCHED):
+    files = candidates(Path(cfg["watch"])) + candidates(FETCHED, nse=True)
+    present = repo_files(cfg, state, files)
+    for p in files:
         digest = hashlib.sha256(p.read_bytes()).hexdigest()
         if state.get(p.name) == digest:
-            continue
+            if present is None or p.name in present:
+                continue
+            log(f"re-uploading {p.name}: it's no longer on GitHub")
         why = valid(p)
         if why:
             if state.get(p.name) != "skipped:" + digest:
@@ -527,6 +534,27 @@ def cmd_once(force_download: bool = False) -> int:
         git("sparse-checkout", "set", "--no-cone", "/README.md", cwd=CLONE, check=False)
     STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     return len(added)
+
+
+def repo_files(cfg: dict, state: dict, files: list[Path]) -> set[str] | None:
+    """
+    About once an hour (resync_every_min), the names of the files now in the repo's upload folders, so files this PC
+    uploaded that have since gone from GitHub are sent again. None when it isn't time to check.
+    """
+    if not files or time.time() - float(state.get("_resync_last", 0)) < 60 * float(cfg.get("resync_every_min", 60)):
+        return None
+    try:
+        ensure_clone(cfg["repo"])
+        git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
+        names: set[str] = set()
+        for folder in {target_folder(cfg, p.name) for p in files}:
+            out = git("ls-tree", "--name-only", "origin/main", folder + "/", cwd=CLONE, check=False).stdout
+            names |= {line.rsplit("/", 1)[-1] for line in out.splitlines()}
+    except Exception as e:  # noqa: BLE001 - try again next run
+        log(f"couldn't check GitHub for missing files: {e}")
+        return None
+    state["_resync_last"] = time.time()
+    return names
 
 
 def cmd_install() -> None:

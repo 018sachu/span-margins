@@ -79,6 +79,9 @@ Open the *MCX downloads* shortcut (or the pages below) and download into the nor
 
 Keep the names MCX gives them. Within 5 minutes they're uploaded; nothing else to do.
 
+About once an hour the uploader also checks GitHub: if a file it uploaded has gone from there, it uploads it again
+(as long as the file is still in Downloads). NSE files in Downloads are ignored; the website gets those itself.
+
 ## Power cuts and days the PC was off
 
 - Files downloaded while the uploader wasn't running are uploaded at its next run after the PC is back on (files
