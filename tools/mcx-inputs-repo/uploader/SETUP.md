@@ -67,6 +67,15 @@ python C:\MCX\mcx_upload.py install
 It should say it runs every 5 minutes *even when nobody is logged in*. (From a normal Command Prompt it still works,
 but only while you're logged in.)
 
+## Automatic MCX download through Edge (optional)
+
+MCX refuses the uploader's own requests, but it can open **Microsoft Edge in the background** by itself every 15
+minutes on weekdays, load MCX's SPAN and Daily Margin pages and save the new files, then upload them. `UPDATE-MCX.bat`
+turns this on (it installs the free `playwright` helper; Edge is already on Windows). In `config.json`:
+`"auto_download": true, "use_browser": true`. MCX doesn't allow automated downloads, so this goes against its wishes:
+it may stop working, and MCX could block the connection. Check with `python C:\MCX\mcx_upload.py status`; if it shows
+`HTTP Error 403`, set `"auto_download": false` and use the browser steps below.
+
 ## Each day: download MCX files in the browser
 
 Open the *MCX downloads* shortcut (or the pages below) and download into the normal Downloads folder:
