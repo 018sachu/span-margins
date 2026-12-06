@@ -15,7 +15,8 @@ a { color: var(--accent); text-decoration: none; }
 .top { display: flex; align-items: center; gap: 28px; padding: 0 32px; min-height: 60px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
 .brand { font-weight: 600; font-size: 15px; color: var(--ink); display: flex; align-items: center; gap: 8px; letter-spacing: -.3px; }
 .brand .dim { color: var(--dim); font-weight: 500; }
-.logo { background: var(--ink); color: var(--bg); width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-weight: 700; font-size: 12px; }
+.logo { width: 22px; height: 22px; display: block; flex: none; }
+.logo-bg { fill: var(--ink); } .logo-s { fill: var(--bg); } .logo-dot { fill: #22c55e; }
 nav { display: flex; gap: 24px; flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; align-self: stretch; }
 nav::-webkit-scrollbar { display: none; }
 nav a { white-space: nowrap; }
