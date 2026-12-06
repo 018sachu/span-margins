@@ -2,7 +2,7 @@
 
 **A free NSE F&O and MCX commodity margin calculator, margin history and margin-change tracker, built from NSE Clearing's and MCX Clearing's official SPAN® risk files.**
 
-**Live: https://span-margins.pages.dev**
+**Live: https://margins.nextsession.in** (also https://span-margins.pages.dev). Part of [nextsession.in](https://nextsession.in).
 
 [![tests](https://github.com/018sachu/span-margins/actions/workflows/tests.yml/badge.svg)](https://github.com/018sachu/span-margins/actions/workflows/tests.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
