@@ -1,9 +1,10 @@
 # MCX uploader: one-time setup on the PC that downloads MCX files
 
-After this, nothing needs doing by hand while the PC is on: every 15 minutes on weekdays the uploader downloads
-MCX's new SPAN files and Daily Margin table itself (on this PC's own internet connection, since MCX blocks cloud
-servers), and every 5 minutes it sends new files to the website's upload folder. Files you download in your browser
-are still picked up too. You don't need a GitHub account.
+MCX refuses automated downloads (HTTP 403, even from a home connection), so MCX files are downloaded in a normal
+browser. After this setup that's the only manual step: every 5 minutes the uploader sends new MCX files from the
+Downloads folder to the website, which updates a few minutes later. The *MCX downloads* shortcut on the desktop opens
+MCX's SPAN, Daily Margin and Bhavcopy pages. It is also a backup for NSE files (below). You don't need a GitHub
+account.
 
 ## 1. Install two free programs (if not already there)
 
@@ -66,24 +67,25 @@ python C:\MCX\mcx_upload.py install
 It should say it runs every 5 minutes *even when nobody is logged in*. (From a normal Command Prompt it still works,
 but only while you're logged in.)
 
-Then check the automatic download once:
+## Each day: download MCX files in the browser
 
-```
-python C:\MCX\mcx_upload.py download
-```
+Open the *MCX downloads* shortcut (or the pages below) and download into the normal Downloads folder:
 
-It should log lines like `downloaded mcxrpf-20261203-0930-02-i.zip (1.0 MB)` and
-`downloaded DailyMargin_20261203110140.csv (338 rows, FileID 1-2)`, then upload them.
-If it says `couldn't download (HTTP Error 403...)`, MCX refused this PC: download in the browser as before, and the
-uploader still sends those files.
+- **SPAN files**: https://www.mcxccl.com/risk-management/daily-span-risk-parameter-file (the day's `mcxrpf-…zip`
+  files; begin of day and the intraday updates)
+- **Daily Margin**: https://www.mcxccl.com/risk-management/daily-margin → *CSV* (`DailyMargin_….csv`)
+- **Bhavcopy** (closing prices, after the market): https://www.mcxindia.com/market-data/bhavcopy
+  (`BhavCopyDateWise_….csv`)
+
+Keep the names MCX gives them. Within 5 minutes they're uploaded; nothing else to do.
 
 ## Power cuts and days the PC was off
 
-- **Short cut, same day:** when the PC is back on, the next run (within 15 minutes) downloads all of the day's SPAN
-  files it missed and the Daily Margin file, which always holds the whole day.
-- **Longer, up to a month:** it also catches up the Daily Margin files of the last 22 weekdays (about 30 days), and any of those days'
-  SPAN files MCX still lists on its page. Change the number of days with `"catchup_days"` in
-  `%USERPROFILE%\.mcx_uploader\config.json`. Anything older: download it in the browser and the uploader sends it.
+- Files downloaded while the uploader wasn't running are uploaded at its next run after the PC is back on (files
+  up to 45 days old). Nothing is lost.
+- MCX files from days nobody downloaded: download them from MCX's pages (they have a date picker) when you can.
+- (If MCX ever allows automated downloads, `"auto_download": true` in config.json turns on downloading from MCX
+  every 15 minutes, with a catch-up of the last `"catchup_days"` weekdays.)
 - **So the PC recovers by itself:**
   1. Put the PC **and the internet router** on a UPS / inverter.
   2. In the PC's BIOS/UEFI setup, set *Restore on AC Power Loss* (or *AC Recovery* / *After Power Failure*) to
@@ -103,17 +105,17 @@ the cloud's working time (weekdays 07:30-19:30), the PC uploads its own copy, wi
 
 ## Everyday use
 
-Nothing, while the PC is on and you're logged in. To check on it:
+Download the MCX files in the browser; the rest is automatic. To check on it:
 
 ```
 python C:\MCX\mcx_upload.py status
 ```
 
-It only picks up MCX file names (`mcxrpf-…zip`, `DailyMargin_…csv`) from the last 45 days, checks each file is a
-real MCX file, uploads each once, and never touches anything else in Downloads.
+It only picks up MCX and NSE file names (`mcxrpf-…zip`, `DailyMargin_…csv`, `BhavCopyDateWise_…csv`,
+`nsccl.…zip`, `ael_….csv`) from the last 45 days, checks each file is real, uploads each once, and never touches
+anything else in Downloads.
 To watch a different folder, edit `watch` in `%USERPROFILE%\.mcx_uploader\config.json`.
-To stop: `python C:\MCX\mcx_upload.py uninstall`. To keep uploading but stop the automatic download, set
-`"auto_download": false` in `%USERPROFILE%\.mcx_uploader\config.json`.
+To stop: `python C:\MCX\mcx_upload.py uninstall`.
 
 **Already using the uploader?** Replace `C:\MCX\mcx_upload.py` with the new one and run
-`python C:\MCX\mcx_upload.py download` once. Nothing else changes: same key, same background task.
+`python C:\MCX\mcx_upload.py once` once. Nothing else changes: same key, same background task.

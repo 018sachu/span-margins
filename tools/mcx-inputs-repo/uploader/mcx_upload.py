@@ -9,9 +9,11 @@ MCX file uploader: copies MCX Clearing files you download in your browser to the
     python mcx_upload.py status      show settings, the last uploads and the log
     python mcx_upload.py download    download new MCX files now, then upload them (normally automatic)
 
-It also downloads MCX's files by itself (on this PC's own internet connection; MCX blocks cloud servers), every
+MCX refuses automated downloads (HTTP 403), even from a home connection, so the normal way is: download MCX's files
+in your browser and this script uploads them from Downloads. The automatic MCX download below is OFF; it can be
+turned on with "auto_download": true in config.json if MCX ever allows it. When on, it downloads every
 15 minutes on weekdays: new SPAN zips from mcxccl.com's Daily Span Risk Parameter File page, and the Daily Margin
-table as the same CSV the page's "CSV" button saves. Turn that off with "auto_download": false in config.json.
+table as the same CSV the page's "CSV" button saves.
 After the PC has been off (power cut, holiday) it catches up: the Daily Margin files of the last "catchup_days"
 weekdays (default 22, about a month), and any of those days' SPAN zips MCX still lists on its page.
 
@@ -22,6 +24,7 @@ into the website's own repo instead, set "repo": "git@github.com:018sachu/span-m
 Picked up from your Downloads folder (change "watch" in %USERPROFILE%\\.mcx_uploader\\config.json):
     mcxrpf-YYYYMMDD-HHMM-NN-i.zip / -e.zip   MCX SPAN risk-parameter files
     DailyMargin_YYYYMMDDhhmmss.csv           MCX daily margin file
+    BhavCopyDateWise_DDMMYYYY.csv            MCX bhavcopy (closing prices)
 Only files from the last 45 days, each uploaded once.
 
 NSE backup: the website downloads NSE (NFO) SPAN files in the cloud by itself. About once an hour this PC checks
@@ -69,7 +72,8 @@ SPAN_LINK_RE = re.compile(r"""href=["']([^"']*?(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\
 UA = "span-margins MCX uploader (personal use; github.com/018sachu/span-margins)"
 
 NAME_RE = re.compile(r"^(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\.zip|dailymargin_(\d{8})\d{6}\.csv"
-                     r"|nsccl\.(\d{8})\.(?:i[1-5]|s)\.zip|ael_(\d{2})(\d{2})(\d{4})\.csv)$", re.IGNORECASE)
+                     r"|nsccl\.(\d{8})\.(?:i[1-5]|s)\.zip|ael_(\d{2})(\d{2})(\d{4})\.csv"
+                     r"|bhavcopydatewise_(\d{2})(\d{2})(\d{4})\.csv)$", re.IGNORECASE)
 
 # NSE backup: the website gets NSE files from the cloud by itself; this PC steps in only for files the cloud missed
 NSE_HOSTS = ["https://nsearchives.nseindia.in", "https://nsearchives.nseindia.com"]
@@ -91,6 +95,8 @@ def file_day(name: str) -> str | None:
         return None
     if m.group(5):  # ael_DDMMYYYY.csv
         return m.group(7) + m.group(6) + m.group(5)
+    if m.group(8):  # BhavCopyDateWise_DDMMYYYY.csv
+        return m.group(10) + m.group(9) + m.group(8)
     return m.group(2) or m.group(3) or m.group(4)
 
 
@@ -148,7 +154,7 @@ def load_json(path: Path, default):
 
 def config() -> dict:
     cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH,
-           "folder": "mcx", "auto_download": True, "download_every_min": 15, "catchup_days": 22,
+           "folder": "mcx", "auto_download": False, "download_every_min": 15, "catchup_days": 22,
            "nse_backup": True, "nse_folder": "inputs/nse", "nse_every_min": 60, "nse_backup_days": 10,
            "nse_grace_hours": 3}
     cfg.update(load_json(CONFIG, {}))
@@ -231,7 +237,7 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
     download_every_min minutes, on weekdays. Covers today and the catchup_days weekdays before it, so a PC that was
     off (power cut, holiday) fills the gap when it's back. Returns how many new files it saved.
     """
-    if not cfg.get("auto_download", True):
+    if not cfg.get("auto_download", False):
         return 0
     now = dt.datetime.now()
     last = float(state.get("_last_download", 0))
@@ -557,7 +563,7 @@ def cmd_status() -> None:
     print(f"Watching: {cfg['watch']}\nRepo:     {cfg['repo']}\nKey:      {'ready' if KEY.exists() else 'missing - run setup'}")
     state = load_json(STATE, {})
     done = sorted(k for k, v in state.items() if not str(v).startswith("skipped:") and not k.startswith("_"))
-    print(f"Auto-download from MCX: {'on, every ' + str(cfg['download_every_min']) + ' min on weekdays' if cfg.get('auto_download', True) else 'off'}"
+    print(f"Auto-download from MCX: {'on, every ' + str(cfg['download_every_min']) + ' min on weekdays' if cfg.get('auto_download', False) else 'off (download MCX files in the browser)'}"
           f" -> {FETCHED}")
     print(f"Uploaded so far: {len(done)}" + (f" (latest: {done[-1]})" if done else ""))
     if LOG.exists():
