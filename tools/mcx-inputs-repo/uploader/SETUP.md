@@ -40,10 +40,17 @@ Download any MCX file into your Downloads folder, wait half a minute, then:
 
 ```
 python C:\MCX\mcx_upload.py once
+```
+
+`once` should say `uploaded 1: mcxrpf-…zip`. Then open Command Prompt **as administrator** (Start, type `cmd`,
+right-click *Command Prompt* → *Run as administrator*) and run:
+
+```
 python C:\MCX\mcx_upload.py install
 ```
 
-`once` should say `uploaded 1: mcxrpf-…zip`. `install` makes it run every 5 minutes while you're logged in.
+It should say it runs every 5 minutes *even when nobody is logged in*. (From a normal Command Prompt it still works,
+but only while you're logged in.)
 
 Then check the automatic download once:
 
@@ -55,6 +62,22 @@ It should log lines like `downloaded mcxrpf-20261203-0930-02-i.zip (1.0 MB)` and
 `downloaded DailyMargin_20261203110140.csv (338 rows, FileID 1-2)`, then upload them.
 If it says `couldn't download (HTTP Error 403...)`, MCX refused this PC: download in the browser as before, and the
 uploader still sends those files.
+
+## Power cuts and days the PC was off
+
+- **Short cut, same day:** when the PC is back on, the next run (within 15 minutes) downloads all of the day's SPAN
+  files it missed and the Daily Margin file, which always holds the whole day.
+- **Longer, up to a week:** it also catches up the Daily Margin files of the last 5 weekdays, and any of those days'
+  SPAN files MCX still lists on its page. Change the number of days with `"catchup_days"` in
+  `%USERPROFILE%\.mcx_uploader\config.json`. Anything older: download it in the browser and the uploader sends it.
+- **So the PC recovers by itself:**
+  1. Put the PC **and the internet router** on a UPS / inverter.
+  2. In the PC's BIOS/UEFI setup, set *Restore on AC Power Loss* (or *AC Recovery* / *After Power Failure*) to
+     **Power On**, so it switches itself on when power returns.
+  3. Install the task from an administrator Command Prompt (step 5), so it runs without anyone logging in.
+  4. Windows Settings → System → Power: *Sleep* → **Never** (when plugged in).
+  5. On a laptop: Task Scheduler → *MCX upload to span-margins* → Properties → Conditions → untick
+     *Start the task only if the computer is on AC power*.
 
 ## Everyday use
 

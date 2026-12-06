@@ -159,8 +159,10 @@ history in `store/mcx/summaries/`. Differences from NSE that the engine handles:
   the physical lot, and `mcx_quote_units` in `config.json` the price quotation unit, so GOLD = 1 KGS ÷ 10 GRMS = 100 units
   per lot. Replace the CSV when MCX changes a lot size; `mcx_lots` in `config.json` overrides single commodities.
 
-Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM). Automatic MCX download is still to
-come. For cloud builds, update the supplied SPAN ZIPs and Daily Margin CSVs in `inputs/mcx/`. GitHub copies them into `raw/` before building. For local builds, place the exchange files in `raw/`.
+Not included yet: credits between related commodities (e.g. ALUMINI vs ALUMINIUM). MCX blocks cloud servers, so MCX files
+are downloaded on a PC in India by `tools/mcx-inputs-repo/uploader/mcx_upload.py` (automatic, with catch-up after the PC
+was off; see its `SETUP.md`) and sent to the private repo `018sachu/span-margins-inputs`, which the update job reads.
+You can also update the supplied SPAN ZIPs and Daily Margin CSVs in `inputs/mcx/` by hand. GitHub copies them into `raw/` before building. For local builds, place the exchange files in `raw/`.
 
 ## Project layout
 
