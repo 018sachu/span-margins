@@ -9,9 +9,11 @@ MCX file uploader: copies MCX Clearing files you download in your browser to the
     python mcx_upload.py status      show settings, the last uploads and the log
     python mcx_upload.py download    download new MCX files now, then upload them (normally automatic)
 
-MCX refuses automated downloads (HTTP 403), even from a home connection, so the normal way is: download MCX's files
-in your browser and this script uploads them from Downloads. The automatic MCX download below is OFF; it can be
-turned on with "auto_download": true in config.json if MCX ever allows it. When on, it downloads every
+MCX refuses plain automated requests (HTTP 403), even from a home connection. Two ways round that:
+  - download MCX's files in your browser; this script uploads them from Downloads ("auto_download": false), or
+  - "auto_download": true with "use_browser": true: the script opens Microsoft Edge in the background itself
+    (needs "pip install playwright"; "browser": "msedge" or "chrome") and loads MCX's pages the way you would.
+    MCX may still refuse it. When on, it downloads every
 15 minutes on weekdays: new SPAN zips from mcxccl.com's Daily Span Risk Parameter File page, and the Daily Margin
 table as the same CSV the page's "CSV" button saves.
 After the PC has been off (power cut, holiday) it catches up: the Daily Margin files of the last "catchup_days"
@@ -37,6 +39,7 @@ span-margins-inputs with write access, and it works for that one repo only. No G
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
 import json
@@ -231,6 +234,59 @@ def catchup_dates(now: dt.datetime, n: int) -> list[dt.datetime]:
     return out
 
 
+class BrowserGet:
+    """
+    Fetches MCX pages and files through Microsoft Edge (or Chrome) running in the background, the way the pages
+    themselves load them, for when MCX refuses plain requests. Needs "pip install playwright"; it uses the browser
+    already on the PC ("browser": "msedge" or "chrome" in config.json), so no browser download.
+    """
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+
+    def __enter__(self):
+        from playwright.sync_api import sync_playwright
+        self.pw = sync_playwright().start()
+        try:
+            opts = {"headless": bool(self.cfg.get("browser_headless", True))}
+            if self.cfg.get("browser_path"):  # a specific browser program
+                opts["executable_path"] = self.cfg["browser_path"]
+            else:
+                opts["channel"] = self.cfg.get("browser", "msedge")
+            self.browser = self.pw.chromium.launch(**opts)
+            self.page = self.browser.new_page(accept_downloads=False)
+            self.page.goto(MCX + "/", wait_until="domcontentloaded", timeout=90_000)
+        except Exception:
+            self.pw.stop()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.browser.close()
+        finally:
+            self.pw.stop()
+
+    def get(self, url: str, accept: str = "*/*", ajax: bool = False) -> bytes:
+        if accept.startswith("text/html"):
+            r = self.page.goto(url, wait_until="domcontentloaded", timeout=90_000)
+            if r is not None and r.status >= 400:
+                raise RuntimeError(f"HTTP Error {r.status}")
+            return self.page.content().encode("utf-8")
+        b64 = self.page.evaluate(
+            """async ([u, ajax]) => {
+                const r = await fetch(u, {headers: ajax ? {"X-Requested-With": "XMLHttpRequest"} : {},
+                                          credentials: "include"});
+                if (!r.ok) throw new Error("HTTP Error " + r.status);
+                const b = new Uint8Array(await r.arrayBuffer());
+                let s = "";
+                for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+                return btoa(s);
+            }""", [url, ajax])
+        time.sleep(1)  # be polite to MCX
+        return base64.b64decode(b64)
+
+
 def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
     """
     Fetch new MCX files into FETCHED, where the upload step picks them up. Runs at most every
@@ -245,6 +301,20 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
         return 0
     state["_last_download"] = time.time()
     FETCHED.mkdir(parents=True, exist_ok=True)
+    if cfg.get("use_browser", False):
+        try:
+            with BrowserGet(cfg) as b:
+                return _download_from_mcx(cfg, state, now, b.get)
+        except ImportError:
+            log("MCX: the browser helper isn't installed (pip install playwright); run UPDATE-MCX.bat again")
+            return 0
+        except Exception as e:  # noqa: BLE001 - logged; the next run tries again
+            log(f"MCX: couldn't start the browser ({e})")
+            return 0
+    return _download_from_mcx(cfg, state, now, http_get)
+
+
+def _download_from_mcx(cfg: dict, state: dict, now: dt.datetime, get) -> int:
     saved = 0
     ymd = now.strftime("%Y%m%d")
     days = catchup_dates(now, int(cfg.get("catchup_days", 22)))  # newest first, today included
@@ -252,13 +322,13 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
     # 1. SPAN zips: plain links on the Daily Span Risk Parameter File page (today's, plus any earlier days in the
     #    catch-up window that MCX still lists there)
     try:
-        page = http_get(SPAN_PAGE, "text/html").decode("utf-8", "ignore")
+        page = get(SPAN_PAGE, "text/html").decode("utf-8", "ignore")
         wanted = {d.strftime("%Y%m%d") for d in days}
         links = {m.group(2).lower(): m.group(1) for m in SPAN_LINK_RE.finditer(page) if m.group(3) in wanted}
         for name, href in sorted(links.items()):
             if (FETCHED / name).exists() or name in state:
                 continue
-            data = http_get(href if href.startswith("http") else MCX + href, "application/zip,*/*")
+            data = get(href if href.startswith("http") else MCX + href, "application/zip,*/*")
             tmp = FETCHED / (name + ".part")
             tmp.write_bytes(data)
             tmp.replace(FETCHED / name)
@@ -282,7 +352,7 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
         if dymd != ymd and dymd in sigs:
             continue  # a finished day we already have
         try:
-            js = json.loads(http_get(f"{MARGIN_API}?fromDate={d:%d/%m/%Y}&_={int(time.time() * 1000)}",
+            js = json.loads(get(f"{MARGIN_API}?fromDate={d:%d/%m/%Y}&_={int(time.time() * 1000)}",
                                      "application/json", ajax=True))
             rows = js.get("Data") or []
             ids = sorted({int(r.get("fileID") or 0) for r in rows})
@@ -405,13 +475,16 @@ def nse_backup(cfg: dict, state: dict, force: bool = False) -> int:
     return saved
 
 
-def candidates(watch: Path) -> list[Path]:
+def candidates(watch: Path, nse: bool = False) -> list[Path]:
+    """Uploadable files in watch from the last MAX_AGE_DAYS days. NSE files only if nse (the backup's own folder)."""
     today = dt.date.today()
     out = []
     for p in watch.iterdir() if watch.exists() else []:
         day = file_day(p.name)
         if not day or not p.is_file():
             continue
+        if not nse and p.name.lower().startswith(("nsccl.", "ael_")):
+            continue  # the website gets NSE files itself; only the backup's copies go up
         try:
             age = (today - dt.datetime.strptime(day, "%Y%m%d").date()).days
         except ValueError:
@@ -474,10 +547,14 @@ def cmd_once(force_download: bool = False) -> int:
         log(f"NSE backup: {e}")
     STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     todo = []
-    for p in candidates(Path(cfg["watch"])) + candidates(FETCHED):
+    files = candidates(Path(cfg["watch"])) + candidates(FETCHED, nse=True)
+    present = repo_files(cfg, state, files)
+    for p in files:
         digest = hashlib.sha256(p.read_bytes()).hexdigest()
         if state.get(p.name) == digest:
-            continue
+            if present is None or p.name in present:
+                continue
+            log(f"re-uploading {p.name}: it's no longer on GitHub")
         why = valid(p)
         if why:
             if state.get(p.name) != "skipped:" + digest:
@@ -529,6 +606,27 @@ def cmd_once(force_download: bool = False) -> int:
     return len(added)
 
 
+def repo_files(cfg: dict, state: dict, files: list[Path]) -> set[str] | None:
+    """
+    About once an hour (resync_every_min), the names of the files now in the repo's upload folders, so files this PC
+    uploaded that have since gone from GitHub are sent again. None when it isn't time to check.
+    """
+    if not files or time.time() - float(state.get("_resync_last", 0)) < 60 * float(cfg.get("resync_every_min", 60)):
+        return None
+    try:
+        ensure_clone(cfg["repo"])
+        git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
+        names: set[str] = set()
+        for folder in {target_folder(cfg, p.name) for p in files}:
+            out = git("ls-tree", "--name-only", "origin/main", folder + "/", cwd=CLONE, check=False).stdout
+            names |= {line.rsplit("/", 1)[-1] for line in out.splitlines()}
+    except Exception as e:  # noqa: BLE001 - try again next run
+        log(f"couldn't check GitHub for missing files: {e}")
+        return None
+    state["_resync_last"] = time.time()
+    return names
+
+
 def cmd_install() -> None:
     """
     Run "once" every 5 minutes. From an administrator Command Prompt the task runs whether or not anyone is logged
@@ -563,7 +661,7 @@ def cmd_status() -> None:
     print(f"Watching: {cfg['watch']}\nRepo:     {cfg['repo']}\nKey:      {'ready' if KEY.exists() else 'missing - run setup'}")
     state = load_json(STATE, {})
     done = sorted(k for k, v in state.items() if not str(v).startswith("skipped:") and not k.startswith("_"))
-    print(f"Auto-download from MCX: {'on, every ' + str(cfg['download_every_min']) + ' min on weekdays' if cfg.get('auto_download', False) else 'off (download MCX files in the browser)'}"
+    print(f"Auto-download from MCX: {'on, every ' + str(cfg['download_every_min']) + ' min on weekdays' + (' through the browser' if cfg.get('use_browser') else '') if cfg.get('auto_download', False) else 'off (download MCX files in the browser)'}"
           f" -> {FETCHED}")
     print(f"Uploaded so far: {len(done)}" + (f" (latest: {done[-1]})" if done else ""))
     if LOG.exists():
