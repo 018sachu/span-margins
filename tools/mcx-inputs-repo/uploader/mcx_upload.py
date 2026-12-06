@@ -13,7 +13,7 @@ It also downloads MCX's files by itself (on this PC's own internet connection; M
 15 minutes on weekdays: new SPAN zips from mcxccl.com's Daily Span Risk Parameter File page, and the Daily Margin
 table as the same CSV the page's "CSV" button saves. Turn that off with "auto_download": false in config.json.
 After the PC has been off (power cut, holiday) it catches up: the Daily Margin files of the last "catchup_days"
-weekdays (default 5), and any of those days' SPAN zips MCX still lists on its page.
+weekdays (default 22, about a month), and any of those days' SPAN zips MCX still lists on its page.
 
 Uploads go to the "repo" and "folder" in config.json: by default span-margins-inputs, folder mcx. To upload straight
 into the website's own repo instead, set "repo": "git@github.com:018sachu/span-margins.git" and
@@ -22,7 +22,7 @@ into the website's own repo instead, set "repo": "git@github.com:018sachu/span-m
 Picked up from your Downloads folder (change "watch" in %USERPROFILE%\\.mcx_uploader\\config.json):
     mcxrpf-YYYYMMDD-HHMM-NN-i.zip / -e.zip   MCX SPAN risk-parameter files
     DailyMargin_YYYYMMDDhhmmss.csv           MCX daily margin file
-Only files from the last 10 days, each uploaded once. Files still downloading are left for the next run.
+Only files from the last 45 days, each uploaded once. Files still downloading are left for the next run.
 
 Needs only Python 3.9+ and Git for Windows. The key it makes is a GitHub "deploy key": the repo owner adds it to
 span-margins-inputs with write access, and it works for that one repo only. No GitHub account or password needed.
@@ -63,7 +63,7 @@ SPAN_LINK_RE = re.compile(r"""href=["']([^"']*?(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\
 UA = "span-margins MCX uploader (personal use; github.com/018sachu/span-margins)"
 
 NAME_RE = re.compile(r"^(mcxrpf-(\d{8})-\d{4}-\d{2}-[ie]\.zip|dailymargin_(\d{8})\d{6}\.csv)$", re.IGNORECASE)
-MAX_AGE_DAYS = 10
+MAX_AGE_DAYS = 45  # uploads files up to this old (covers the catch-up window)
 MAX_BYTES = 80 * 1024 * 1024
 
 
@@ -112,7 +112,7 @@ def load_json(path: Path, default):
 
 def config() -> dict:
     cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH,
-           "folder": "mcx", "auto_download": True, "download_every_min": 15, "catchup_days": 5}
+           "folder": "mcx", "auto_download": True, "download_every_min": 15, "catchup_days": 22}
     cfg.update(load_json(CONFIG, {}))
     return cfg
 
@@ -130,7 +130,8 @@ def cmd_setup() -> None:
                         "-f", str(KEY)], check=True, capture_output=True)
     print("\nSetup done. Send this ONE line (the public key; it's safe to share) to the repo owner:\n")
     print(KEY.with_suffix(".pub").read_text().strip())
-    print("\nThey add it in GitHub: span-margins-inputs > Settings > Deploy keys > Add deploy key,")
+    repo_name = config()["repo"].rsplit("/", 1)[-1].removesuffix(".git")
+    print(f"\nThey add it in GitHub: {repo_name} > Settings > Deploy keys > Add deploy key,")
     print("tick 'Allow write access'. Then run:  python mcx_upload.py once")
     print(f"\nWatching: {config()['watch']}  (change it in {CONFIG})")
 
@@ -202,7 +203,7 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
     FETCHED.mkdir(parents=True, exist_ok=True)
     saved = 0
     ymd = now.strftime("%Y%m%d")
-    days = catchup_dates(now, int(cfg.get("catchup_days", 5)))  # newest first, today included
+    days = catchup_dates(now, int(cfg.get("catchup_days", 22)))  # newest first, today included
 
     # 1. SPAN zips: plain links on the Daily Span Risk Parameter File page (today's, plus any earlier days in the
     #    catch-up window that MCX still lists there)
@@ -252,6 +253,8 @@ def download_from_mcx(cfg: dict, state: dict, force: bool = False) -> int:
                     + ("" if dymd == ymd else " (catch-up)"))
             if rows:
                 sigs[dymd] = sig
+            elif (now.date() - d.date()).days >= 2:
+                sigs[dymd] = "none"  # a holiday: nothing to fetch, don't ask again
             time.sleep(1)  # be polite to MCX
         except Exception as e:  # noqa: BLE001 - logged; the next run tries again
             log(f"MCX Daily Margin {d:%d-%m-%Y}: couldn't download ({e})")
