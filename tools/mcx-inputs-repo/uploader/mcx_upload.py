@@ -130,7 +130,8 @@ def cmd_setup() -> None:
                         "-f", str(KEY)], check=True, capture_output=True)
     print("\nSetup done. Send this ONE line (the public key; it's safe to share) to the repo owner:\n")
     print(KEY.with_suffix(".pub").read_text().strip())
-    print("\nThey add it in GitHub: span-margins-inputs > Settings > Deploy keys > Add deploy key,")
+    repo_name = config()["repo"].rsplit("/", 1)[-1].removesuffix(".git")
+    print(f"\nThey add it in GitHub: {repo_name} > Settings > Deploy keys > Add deploy key,")
     print("tick 'Allow write access'. Then run:  python mcx_upload.py once")
     print(f"\nWatching: {config()['watch']}  (change it in {CONFIG})")
 
