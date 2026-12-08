@@ -818,10 +818,12 @@ async function renderDeltaView() {
     const base = sum((r) => r.bq), now = sum((r) => r.lq);
     if (base == null || now == null) return { sym, c, pm, missing: true };
     const B0 = Math.round(base) || 0, N0 = Math.round(now) || 0, flip = B0 * N0 < 0;
-    const qty = flip ? Math.abs(N0) : Math.max(0, Math.abs(N0) - Math.abs(B0));
+    // only trades can cause a violation: with no change in positions, a move in the deltas alone doesn't
+    const traded = c.rows.some((r) => r.bq !== r.lq);
+    const qty = !traded ? 0 : flip ? Math.abs(N0) : Math.max(0, Math.abs(N0) - Math.abs(B0));
     const price = (pm && pm.spot) || latC[sym]?.spot || 0, value = qty * price;
     const pen = qty ? Math.min(Math.max(value * 0.01, 5000), 100000) : 0, gst = pen * 0.18;
-    return { sym, c, pm, base: B0, now: N0, flip, qty, price, value, pen, gst, total: pen + gst };
+    return { sym, c, pm, base: B0, now: N0, flip, traded, qty, price, value, pen, gst, total: pen + gst };
   };
   const penBox = (P) => {
     if (!P) return "";
@@ -839,9 +841,10 @@ async function renderDeltaView() {
         <div class="sub">GST 18%</div><div class="v sub">${inr(P.gst)}</div>` : ""}
         <div><b>Penalty + GST</b></div><div class="v"><b>${inr(P.total)}</b></div>
       </div>
-      <div class="muted" style="margin-top:4px">${P.qty ? "" : "No violation: FutEq didn't grow or change sign. "}Both positions use the deltas of the ${src}.${bp.syms[P.sym] ? "" : " <b>Enter the BOD lots</b> (yesterday's end-of-day position) for this to mean anything."}</div></div>`;
+      <div class="muted" style="margin-top:4px">${P.qty ? "" : P.traded ? "No violation: FutEq didn't grow or change sign. " : "No violation: positions haven't changed since the base position. "}Both positions use the deltas of the ${src}.${bp.syms[P.sym] ? "" : " <b>Enter the BOD lots</b> (yesterday's end-of-day position) for this to mean anything."}</div></div>`;
   };
-  // delta breach: a penalty is due (FutEq grew or changed sign since the base position, at the 2 PM deltas)
+  // delta breach: positions changed and a penalty is due (FutEq grew or changed sign since the base position,
+  // at the 2 PM deltas). No change in positions: no breach, whatever the deltas did.
   const breach = (c, sym) => !!penaltyOf(sym)?.qty;
   const CRY = '<span class="cry" role="img" aria-label="Delta breach" title="Delta breach: F&amp;O ban penalty due (FutEq grew or changed sign since the base position)">😭</span>';
   const block = (sym) => {
