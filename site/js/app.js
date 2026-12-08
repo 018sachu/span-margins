@@ -805,9 +805,12 @@ async function renderDeltaView() {
   };
   const fmtLots = (x) => `${x > 0 ? "+" : ""}${num(x, x % 1 ? 2 : 0)}`;
   const saved = sfGet("dsym"), pick = syms.includes(saved) ? saved : syms.find(banOf) || syms[0];
+  // delta breach: a stock in the F&O ban whose net delta is further from zero now than at BOD
+  const breach = (c, sym) => !!banOf(sym) && c.change != null && Math.abs(c.lat) > Math.abs(c.bod);
+  const CRY = '<span class="cry" role="img" aria-label="Delta breach" title="Delta breach: net delta further from zero than at BOD, during the F&amp;O ban">😭</span>';
   const block = (sym) => {
     const c = calc(sym);
-    return `<div class="kv" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}</div><div class="v"></div></div>
+    return `<div class="kv" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}${breach(c, sym) ? ` ${CRY}` : ""}</div><div class="v"></div></div>
     <div class="scroll"><table class="compact dtab" style="font-size:13px"><tr><th>Contract</th>
       <th class="num" title="Lots held at the start of the day (minus = sold) and quantity × BOD delta">BOD lots</th><th class="num" title="Lots now, from Positions (minus = sold; a position switched off counts as 0) and quantity × latest delta">Now lots</th><th class="num" title="Now less BOD: position delta (units), and below it delta per unit">Change</th></tr>
     ${c.rows.map((r) => {
@@ -826,14 +829,14 @@ async function renderDeltaView() {
   const c = calc(pick), closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
   $("#result").innerHTML = `
     <div class="muted" style="font-size:13px">Net delta now · ${esc(pick)} <span title="Quantity × delta, added over the positions switched on (a future's delta is 1)">(units)</span></div>
-    <div class="total">${c.lat == null ? "–" : units(c.lat)}</div>
+    <div class="total">${c.lat == null ? "–" : units(c.lat)}${breach(c, pick) ? ` ${CRY}` : ""}</div>
     <div class="kv">
       <div title="${B ? esc(B.source) : "No separate begin-of-day file yet"}">BOD · positions at start × ${B ? lbl(B) : "latest"} delta</div><div class="v">${c.bod == null ? "–" : units(c.bod)}</div>
       <div title="${esc(L.source)}">Now · positions now × ${lbl(L)} delta</div><div class="v">${c.lat == null ? "–" : units(c.lat)}</div>
       <div><b>Change since BOD</b></div><div class="v">${pill(c.change)}</div>
       <div class="sub" title="BOD lots × (latest delta − BOD delta): what the market did to the delta you started with">from deltas moving</div><div class="v sub">${pill(c.moves)}</div>
       <div class="sub" title="(lots now − BOD lots) × latest delta: what today's trades added or took away">from today's trades</div><div class="v sub">${pill(c.trades)}</div>
-      ${closer == null ? "" : `<div class="banbox${closer > 0 ? " on" : ""}">${closer < 0 ? `<b>▼ Closer to zero by ${num(-closer, 0)}</b> than at BOD.` : closer > 0 ? `<b>▲ Further from zero by ${num(closer, 0)}</b> than at BOD.${banOf(pick) ? " In the F&amp;O ban, trades must bring the net delta closer to zero." : ""}` : "Same distance from zero as at BOD."}</div>`}
+      ${closer == null ? "" : `<div class="banbox${closer > 0 ? " on" : ""}">${closer < 0 ? `<b>▼ Closer to zero by ${num(-closer, 0)}</b> than at BOD.` : closer > 0 ? `${breach(c, pick) ? `${CRY} <b>Delta breach.</b> ` : ""}<b>▲ Further from zero by ${num(closer, 0)}</b> than at BOD.${banOf(pick) ? " In the F&amp;O ban, trades must bring the net delta closer to zero." : ""}` : "Same distance from zero as at BOD."}</div>`}
     </div>
     ${[pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
     <p class="hint" style="margin-top:18px">Deltas from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). ${
