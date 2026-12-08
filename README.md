@@ -197,7 +197,9 @@ The site is static and runs free on Cloudflare (Workers static assets).
 
 ### In the cloud (GitHub Actions, no PC needed)
 
-`.github/workflows/update.yml` fetches, builds and deploys every 30 minutes, 06:07–19:07 IST, Mon–Fri.
+`.github/workflows/update.yml` fetches, builds and deploys every 15 minutes around each NSE SPAN file, Mon–Fri
+(IST 06:00–08:00, 10:45–11:45, 12:15–13:15, 13:45–14:45, 15:15–16:15 and 17:45–21:45: 15 minutes before each
+file's usual time to 45 minutes after it).
 Each run gets all of today's SPAN files and fills in any SPAN file of an earlier day missing
 from the history window (`history_days` in `config.json`, 25 trading days).
 The margin history (`store/summaries/`) is committed back to the repo after each run, which also keeps
@@ -212,8 +214,8 @@ GitHub from pausing the schedule for inactivity. One-time setup:
 4. Actions → **update** → *Run workflow* once to check it works.
 
 **Reliable timing: the Cloudflare trigger.** GitHub's own schedule drops most runs (here it fired once in two
-weekdays), so a tiny second Worker, `trigger/` (`span-margins-trigger`), starts the update job every 30 minutes
-with a Cloudflare Cron Trigger, the same as pressing *Run workflow*. One-time setup:
+weekdays), so a tiny second Worker, `trigger/` (`span-margins-trigger`), starts the update job in those windows
+with a Cloudflare Cron Trigger (the windows are `WINDOWS` in `trigger/worker.js`), the same as pressing *Run workflow*. One-time setup:
 
 1. github.com → Settings → Developer settings → **Fine-grained personal access tokens** → Generate new token.
    Repository access: *Only select repositories* → `span-margins`. Permissions → **Actions: Read and write**.

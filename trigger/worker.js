@@ -2,17 +2,41 @@
 // unreliable: it fired once in two weekdays. Cloudflare's Cron Triggers run on time, and each tick
 // asks GitHub to run the workflow, exactly like pressing "Run workflow".
 //
+// The cron (trigger/wrangler.jsonc) ticks every 15 minutes on weekdays; a tick starts the job only inside
+// one of WINDOWS below, set around NSE Clearing's SPAN files: 15 minutes before each file's usual time
+// to 45 minutes after it.
+//
 // Settings (trigger/wrangler.jsonc): REPO, WORKFLOW, BRANCH. Secret: GH_TOKEN, a fine-grained GitHub
 // token for this repository only, with "Actions: Read and write". It's set from the GitHub secret
 // GH_DISPATCH_TOKEN by .github/workflows/trigger.yml, so it never has to be typed into Cloudflare.
 
+// IST, inclusive: [from, to, what NSE publishes then]
+const WINDOWS = [
+  ["06:00", "08:00", "i1, begin of day"],
+  ["10:45", "11:45", "i2, ~11:00"],
+  ["12:15", "13:15", "i3, ~12:30"],
+  ["13:45", "14:45", "i4, ~14:00"],
+  ["15:15", "16:15", "i5, ~15:30"],
+  ["17:45", "21:45", "s, end of day, ~18:00-21:00"],
+];
+
+const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
+
+// The window this moment falls in, or undefined. IST is UTC+5:30 with no daylight saving.
+function windowAt(date) {
+  const ist = (date.getUTCHours() * 60 + date.getUTCMinutes() + 330) % 1440;
+  return WINDOWS.find(([from, to]) => ist >= minutes(from) && ist <= minutes(to));
+}
+
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(dispatch(env, event.cron));
+    const w = windowAt(new Date(event.scheduledTime));
+    if (!w) return; // between NSE files: nothing new to fetch
+    ctx.waitUntil(dispatch(env, `${event.cron} (${w[2]})`));
   },
   // Visiting the worker's address only says what it is; it can't be used to start the job.
   async fetch() {
-    return new Response("span-margins trigger: starts the GitHub update job every 30 minutes on weekdays.\n", {
+    return new Response("span-margins trigger: starts the GitHub update job every 15 minutes around each NSE SPAN file, on weekdays.\n", {
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
   },

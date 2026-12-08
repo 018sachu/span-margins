@@ -1,5 +1,5 @@
-# Deploys the span-margins-trigger Worker (trigger/), which starts the update job every 30 minutes
-# because GitHub's own schedule drops most runs. Runs when trigger/ changes, or by hand.
+# Deploys the span-margins-trigger Worker (trigger/), which starts the update job every 15 minutes around
+# each NSE SPAN file, because GitHub's own schedule drops most runs. Runs when trigger/ changes, or by hand.
 #
 # One-time setup:
 #   1. github.com → Settings → Developer settings → Fine-grained personal access tokens → Generate new token.
@@ -62,4 +62,4 @@ jobs:
             echo "::error::The token can't see the update workflow (HTTP $code). It needs this repository and Actions: Read and write."
             exit 1
           fi
-          echo "Token OK. The update job will now start every 30 minutes, 06:07-19:07 IST on weekdays."
+          echo "Token OK. On weekdays the update job will now start every 15 minutes, IST 06:00-08:00, 10:45-11:45, 12:15-13:15, 13:45-14:45, 15:15-16:15 and 17:45-21:45."

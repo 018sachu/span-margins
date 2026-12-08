@@ -1,5 +1,5 @@
 # Fetches the latest NSE files, rebuilds the site and publishes it to Cloudflare,
-# every 30 minutes on weekdays, 07:37-19:07 IST. No PC needed.
+# on weekdays around each NSE SPAN file (started by the Cloudflare trigger, trigger/worker.js). No PC needed.
 #
 # One-time setup (repo → Settings → Secrets and variables → Actions → New repository secret):
 #   CLOUDFLARE_API_TOKEN   token from the "Edit Cloudflare Workers" template, scoped to your account only,
@@ -9,9 +9,12 @@ name: update
 
 on:
   schedule:
-    # 00:37–13:37 UTC = 06:07–19:07 IST, Mon–Fri. Avoid the busiest minutes of the hour.
-    - cron: "37 0 * * 1-5"
-    - cron: "7,37 1-13 * * 1-5"
+    # Backup only (GitHub drops most of these): one run in each window the trigger uses, Mon–Fri.
+    # UTC → IST: 00:47,01:47,02:17 = 06:17,07:17,07:47 · 05:47 = 11:17 · 07:17 = 12:47 · 08:47 = 14:17
+    # · 10:17 = 15:47 · 12:47–15:47 = 18:17–21:17. Avoid the busiest minutes of the hour.
+    - cron: "47 0,1 * * 1-5"
+    - cron: "17 2,7,10 * * 1-5"
+    - cron: "47 5,8,12-15 * * 1-5"
   workflow_dispatch: # "Run workflow" button for a manual run
   push: # also run when the site's code changes, so it goes live with fresh data (not a PC's old copy)
     branches: [main]
