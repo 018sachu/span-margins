@@ -933,6 +933,47 @@ class IdealCutTests(unittest.TestCase):
         self.assertIn(0, cuts[2])
 
 
+class DeltaPlanTests(unittest.TestCase):
+    """planDelta: which positions to cut to bring one underlying's net delta closer to zero."""
+
+    def test_reduces_net_delta_without_passing_zero(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        js = f"""
+          import {{ planDelta }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+          const opt = (pe, o, k, p, d) => ({{ pe, o, k, p, d }});
+          const u = {{ X: {{ spot: 100, futures: [{{ pe: "20261229", p: 100, d: 1 }}], options: [
+            opt("20261229", "P", 90, 1, -0.2), opt("20261229", "P", 110, 11, -0.8), opt("20270125", "P", 90, 2, -0.3), opt("20261229", "C", 100, 4, 0.5)] }},
+            Y: {{ spot: 50, futures: [{{ pe: "20261229", p: 50, d: 1 }}], options: [] }} }};
+          const leg = (u, kind, pe, k, lots) => ({{ u, kind, pe, k, qty: lots * 10, lot: 10 }});
+          const D = (p) => p.kind === "F" ? 1 : u[p.u].options.find((o) => o.pe === p.pe && o.o === p.kind && o.k === p.k)?.d;
+          // deltas: OTM put +2 a lot x5, ITM put +8 x2, far OTM put +3 x4, bought call +5 x4, short future -10 x1; another underlying
+          const legs = [leg("X", "P", "20261229", 90, -5), leg("X", "P", "20261229", 110, -2), leg("X", "P", "20270125", 90, -4),
+            leg("X", "C", "20261229", 100, 4), leg("X", "F", "20261229", null, -1), leg("Y", "F", "20261229", null, 9)];
+          const plan = (by, o = {{}}, l = legs) => planDelta(u, l, "X", by, {{ deltaOf: D, order: "ideal", ...o }});
+          console.log(JSON.stringify({{ small: plan(6), ideal: plan(12), fewest: plan(12, {{ order: "fewest" }}), all: plan(48), long: plan(48, {{ sellLongOptions: true, order: "fewest" }}),
+            keep: plan(6, {{ allowed: (p, i) => i !== 0 }}), short: plan(5, {{}}, [leg("X", "F", "20261229", null, -1), legs[0]].map((p, i) => i ? {{ ...p, qty: -10 }} : p)) }}));
+        """
+        out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                        text=True, check=True).stdout)
+        lots = {k: [c // 10 for c in v["cut"]] for k, v in out.items()}
+        self.assertAlmostEqual(out["small"]["start"], 10 + 16 + 12 + 20 - 10)
+        self.assertEqual(lots["small"], [3, 0, 0, 0, 0, 0])                 # near out-of-the-money shorts first
+        self.assertEqual(lots["ideal"], [5, 1, 0, 0, 0, 0])                 # then the other near short
+        self.assertEqual(lots["fewest"][1], 2 if lots["fewest"][0] == 0 and lots["fewest"][2] == 0 else 1)
+        self.assertLess(sum(lots["fewest"]), sum(lots["ideal"]))
+        self.assertEqual(lots["all"], [5, 2, 4, 0, 0, 0])                   # bought call kept, short future and Y untouched
+        self.assertFalse(out["all"]["covered"])
+        self.assertAlmostEqual(out["all"]["end"], 10)
+        self.assertGreater(lots["long"][3], 0)
+        self.assertEqual(lots["keep"][0], 0)
+        self.assertTrue(out["keep"]["covered"])
+        self.assertEqual(lots["short"], [0, 0])                             # net -8: closing the -10 future would pass zero
+        self.assertFalse(out["short"]["covered"])
+        for k, r in out.items():
+            self.assertGreaterEqual(r["end"] * r["start"], -1e-6, k)
+
+
 class BanTests(unittest.TestCase):
     """F&O ban list: since when a stock is in it, and the deltas it's compared with."""
 
