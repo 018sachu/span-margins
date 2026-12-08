@@ -974,6 +974,27 @@ class DeltaPlanTests(unittest.TestCase):
             self.assertGreaterEqual(r["end"] * r["start"], -1e-6, k)
 
 
+class DeliveryPeriodTests(unittest.TestCase):
+    """History chart (MCX): move to the next contract once tender/delivery margins start on the expiring one."""
+
+    def test_skips_contract_in_delivery_period(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        row = lambda date, near, nxt: {"date": date, "futExpiry": "20261204", "fut": 100, "othPct": near, "futuresByExpiry": {
+            "20261204": {"fut": 100, "othPct": near}, "20270205": {"fut": 103, "othPct": nxt}}}
+        rows = [row("2026-12-01", 0, 0), row("2026-12-02", 33.34, 1), row("2026-12-04", 1, 1),
+                row("2026-10-01", 5, 0),                                          # far from expiry: not a delivery margin
+                {"date": "2026-12-04", "futExpiry": "20261204", "fut": 100, "othPct": 50}]  # older data: near month only
+        js = f"""
+          import {{ skipDelivery }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+          console.log(JSON.stringify({json.dumps(rows)}.map(skipDelivery)));
+        """
+        out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                        text=True, check=True).stdout)
+        self.assertEqual([r["futExpiry"] for r in out], ["20261204", "20270205", "20261204", "20261204", "20261204"])
+        self.assertEqual((out[1]["fut"], out[1]["othPct"], out[1]["skipped"]), (103, 1, "20261204"))
+
+
 class BanTests(unittest.TestCase):
     """F&O ban list: since when a stock is in it, and the deltas it's compared with."""
 

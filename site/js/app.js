@@ -1,4 +1,4 @@
-import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS } from "./margin.js";
+import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS, skipDelivery } from "./margin.js";
 import { isLongOption, isOtmShort, planDelta, planReduction, unhedgedUnits } from "./shortfall.js";
 import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
 
@@ -1266,7 +1266,10 @@ async function historyPage(sym) {
     const future = r.futuresByExpiry?.[selectedExpiry];
     if (!future) return [];
     return [{ ...r, ...future, futExpiry: selectedExpiry, expPct: future.expPct ?? null, othPct: future.othPct ?? 0 }];
-  }) : allRows;
+  }) : MCX && !S.histDelivery ? allRows.map(skipDelivery) : allRows;
+  // the switch shows only where it changes something; the first file of the latest such period explains it
+  const inDelivery = MCX && !selectedExpiry ? allRows.map(skipDelivery).filter((r) => r.skipped) : [];
+  const since = inDelivery.find((r) => r.skipped === inDelivery.at(-1).skipped);
   if (!history.length) {
     if (chart) { chart.remove(); chart = null; }
     if (schart) { schart.remove(); schart = null; }
@@ -1325,7 +1328,11 @@ async function historyPage(sym) {
       <div class="stat"><div class="l">${PRICE}</div><div class="n">${num(px(last))}</div>
         <div class="s">${prevDay ? `${chgPrev(last, prevDay)} <span class="muted">vs ${iso2date(prevDay.date)}</span>` : '<span class="muted">no earlier day yet</span>'}</div></div>
     </div>
-    <div class="card"><div class="toolbar"><div class="chips"><button data-m="d" class="on">Daily (last file each day)</button><button data-m="a">Every file</button></div></div>
+    <div class="card"><div class="toolbar"><div class="chips"><button data-m="d">Daily (last file each day)</button><button data-m="a">Every file</button></div>
+      ${since ? `<label class="chk"><input type="checkbox" class="switch" role="switch" id="hDel"${S.histDelivery ? " checked" : ""}> Include tender and delivery period</label>` : ""}</div>
+      ${since ? `<p class="hint" style="margin-top:0">${S.histDelivery
+        ? `The jump from ${iso2date(since.date)} is the tender and delivery margin on the expiring ${pe2date(since.skipped)} contract. It applies only to positions still open in that contract.`
+        : `From ${iso2date(since.date)} this follows the ${pe2date(since.futExpiry)} contract, because tender and delivery margins began on the expiring ${pe2date(since.skipped)} one. If you hold an expiring contract, its margin is higher than shown here.`}</p>` : ""}
       <div class="chart-title"><span class="key key-total"></span>Total margin / ${per} <span class="key key-span"></span>SPAN / ${per}
         <span class="muted">· ${MCX ? "ELM and other margins" : "exposure"} = the gap between the two</span></div><div id="chart"></div>
       <div class="chart-title">SPAN % of ${MCX ? "futures price" : "price"}</div><div id="schart"></div>
@@ -1419,10 +1426,10 @@ async function historyPage(sym) {
       syncing = true; all.forEach((to) => to !== from && to.timeScale().setVisibleLogicalRange(r)); syncing = false;
     }));
   };
-  app.querySelectorAll(".chips button").forEach((btn) => (btn.onclick = () => {
-    app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === btn)); draw(btn.dataset.m);
-  }));
-  draw("d");
+  const setMode = (m) => { S.histMode = m; app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x.dataset.m === m)); draw(m); };
+  app.querySelectorAll(".chips button").forEach((btn) => (btn.onclick = () => setMode(btn.dataset.m)));
+  if ($("#hDel")) $("#hDel").onchange = (e) => { S.histDelivery = e.target.checked; historyPage(sym); };
+  setMode(S.histMode || "d");
 }
 
 // ------------------------------------------------------------------ data & api

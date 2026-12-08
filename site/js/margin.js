@@ -324,3 +324,15 @@ export const SCENARIOS = [
   "Price down full range, vol up", "Price down full range, vol down",
   "Extreme up move (partial weight)", "Extreme down move (partial weight)",
 ];
+
+// MCX: in a contract's last days its tender and delivery margins start (GOLD: 1% -> 33%, 42%, 50%), while the next
+// contract's margins stay as they were. skipDelivery(row) gives the row with the first contract not in that period.
+// The sign of it: within 15 days of expiry, margins on top of SPAN and ELM at least 1 point above the next contract's.
+export function skipDelivery(r) {
+  const fb = r.futuresByExpiry || {}, exps = Object.keys(fb).filter((e) => e >= r.futExpiry).sort();
+  const day = (e) => Date.UTC(+e.slice(0, 4), +e.slice(4, 6) - 1, +e.slice(6, 8)), now = day(r.date.replace(/-/g, ""));
+  let i = 0;
+  while (i + 1 < exps.length && fb[exps[i]].othPct != null && fb[exps[i + 1]].othPct != null
+    && day(exps[i]) - now <= 15 * 864e5 && fb[exps[i]].othPct - fb[exps[i + 1]].othPct >= 1) i++;
+  return i ? { ...r, ...fb[exps[i]], futExpiry: exps[i], skipped: r.futExpiry } : r;
+}
