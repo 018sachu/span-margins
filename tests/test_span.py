@@ -930,6 +930,32 @@ class BanTests(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class StampTests(unittest.TestCase):
+    def test_every_script_and_style_gets_the_same_version(self):
+        import re
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        from stamp_assets import stamp
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            for d in ("js", "css"):
+                shutil.copytree(ROOT / "site" / d, tmp / d)
+            shutil.copy(ROOT / "site" / "index.html", tmp)
+            v = stamp(tmp)
+            self.assertEqual(stamp(tmp), v)  # running it again changes nothing
+            html = (tmp / "index.html").read_text(encoding="utf-8")
+            for f in ("css/style.css", "js/theme.js", "js/app.js"):
+                self.assertIn(f'"{f}?v={v}"', html)
+            for p in (tmp / "js").glob("*.js"):
+                for imp in re.findall(r'^import .* from "(.*?)"', p.read_text(encoding="utf-8"), re.M):
+                    self.assertTrue(imp.endswith(f".js?v={v}"), f"{p.name}: {imp}")
+            with open(tmp / "js" / "margin.js", "a", encoding="utf-8") as fh:
+                fh.write("// changed")
+            self.assertNotEqual(stamp(tmp), v)
+        finally:
+            shutil.rmtree(tmp)
+
+
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
         tmp = Path(tempfile.mkdtemp())

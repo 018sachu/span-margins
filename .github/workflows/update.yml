@@ -97,6 +97,10 @@ jobs:
         id: build
         run: python build.py
 
+      # Browsers keep scripts for 4 hours: a new address makes them load the version that matches the page.
+      - name: Stamp scripts and styles with their version
+        run: python tools/stamp_assets.py
+
       # Main address: https://span-margins.pages.dev (Cloudflare Pages project "span-margins").
       # The token needs Account → Cloudflare Pages → Edit.
       - name: Deploy to span-margins.pages.dev
@@ -116,6 +120,7 @@ jobs:
       - name: Save history to the repo
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
+          git checkout -- site # drop the version stamps: they're only for publishing
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add store/summaries store/corporate_actions.json
