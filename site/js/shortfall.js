@@ -1,5 +1,5 @@
 // Which positions to cut to free a given amount (the Shortfall page). Pure: tests/test_span.py runs it in node.
-import { portfolioMargin } from "./margin.js";
+import { portfolioMargin, underlyingPrice } from "./margin.js";
 
 // Greedy plan: cut one lot at a time, each time the cut that frees the most funds (or, when one cut covers
 // what's left, the smallest cut that does), until the shortfall is covered. Contracts expiring today go first;
@@ -25,7 +25,22 @@ export function unhedgedUnits(positions, rem = positions.map((p) => Math.abs(p.q
     : Math.min(rem[i], Math.max(0, (sold.get(key(p)) || 0) - (bought.get(key(p)) || 0)))));
 }
 
-export function planReduction(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf, sellLongOptions = false, unhedgedFirst = false } = {}) {
+// A sold option that is out of the money: call strike above the underlying's price, put strike below it.
+// MCX options are on a future, so they compare with that future's price.
+const optionOf = (under, p) => under.options.find((x) => x.pe === p.pe && x.o === p.kind && x.k === p.k);
+export function isOtmShort(under, p) {
+  if (p.kind === "F" || p.qty >= 0 || !under) return false;
+  const o = optionOf(under, p);
+  const s = underlyingPrice(under, o || {});
+  return !!s && (p.kind === "C" ? p.k > s : p.k < s);
+}
+
+// order "ideal": which positions go first matters more than how few lots it takes. Nearest expiry first; within an
+// expiry, out-of-the-money sold options, those with the least premium left (as a share of the underlying's price)
+// first: they cost the least to buy back and have the least left to earn. Then the rest. With unhedgedFirst, an expiry's unhedged sold options
+// (out-of-the-money ones first) go before any hedged leg. Later groups are touched only when the
+// earlier ones have nothing left that frees funds. order "fewest": the cuts that free the most per lot.
+export function planReduction(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf, sellLongOptions = false, unhedgedFirst = false, order = "fewest" } = {}) {
   const n = positions.length;
   const step = positions.map((p) => {
     const q = Math.abs(p.qty);
@@ -52,6 +67,13 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
     for (const g of gs.values()) { span += g.span; rawSum += g.spanRaw; rest += g.exposure + g.other; }
     return (cfg.portfolio_option_value ? Math.max(0, rawSum) : span) + rest;
   };
+  const otm = positions.map((p) => isOtmShort(unders[p.u], p));
+  // ideal order, out-of-the-money sold options: premium left, as a share of the underlying's price
+  const premium = positions.map((p, i) => {
+    const o = otm[i] && optionOf(unders[p.u], p);
+    return o ? o.p / underlyingPrice(unders[p.u], o) : 0;
+  });
+  const expiries = [...new Set(positions.map((p) => p.pe))].sort();
   const groups = new Map(syms.map((u) => [u, groupOf(u)]));
   const start = combine(groups);
   let cur = start, freed = 0, released = 0, cashFlow = 0;
@@ -59,14 +81,26 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
   for (let guard = 0; freed < target - 0.5 && guard < 2000; guard++) {
     const cands = [...Array(n).keys()].filter((i) => rem[i] > 0 && (sellLongOptions || !isLongOption(positions[i])) && allowed(positions[i], i));
     let best = null;
-    // today's expiries first, then the rest; within each, unhedged sold options first when asked
+    const naked = unhedgedFirst ? unhedgedUnits(positions, rem) : null;
+    // groups of candidates, in the order they're cut: the first one with a cut that frees funds is used
     const passes = [];
-    for (const t of today ? [true, false] : [null]) for (const nk of unhedgedFirst ? [true, false] : [false]) passes.push([t, nk]);
-    for (const [pass, nakedOnly] of passes) {
-      const naked = nakedOnly ? unhedgedUnits(positions, rem) : null;
+    if (order === "ideal") {
+      for (const pe of expiries) {
+        const at = (i) => positions[i].pe === pe;
+        const cheapest = (test) => Object.assign(test, { cheapest: true });
+        if (naked) passes.push(cheapest((i) => at(i) && naked[i] > 0 && otm[i]), (i) => at(i) && naked[i] > 0);
+        passes.push(cheapest((i) => at(i) && otm[i]), at);
+      }
+    } else {
+      for (const t of today ? [true, false] : [null]) {
+        const at = (i) => t === null || t === (positions[i].pe === today);
+        if (naked) passes.push((i) => at(i) && naked[i] > 0);
+        passes.push(at);
+      }
+    }
+    for (const inPass of passes) {
       for (const i of cands) {
-        if (pass !== null && pass !== (positions[i].pe === today)) continue;
-        if (nakedOnly && !(naked[i] > 0)) continue;
+        if (!inPass(i)) continue;
         const r2 = Math.max(0, rem[i] - step[i]);
         const g = groupOf(positions[i].u, [i, r2]);
         const gs = new Map(groups).set(positions[i].u, g);
@@ -75,6 +109,10 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
         const cf = cash && p.kind !== "F" ? Math.sign(p.qty) * units * (priceOf(p) || 0) : 0;
         const gain = cur - m + cf;
         if (gain <= 0.5) continue;
+        if (inPass.cheapest && best && Math.abs(premium[i] - premium[best.i]) > 1e-9) {
+          if (premium[i] < premium[best.i]) best = { i, r2, g, m, cf, gain };
+          continue;
+        }
         // the most freed per cut, but once one cut covers what's left, the smallest such cut (least to undo)
         const left = target - freed, covers = gain >= left - 0.5, bestCovers = best && best.gain >= left - 0.5;
         if (!best || (covers && (!bestCovers || gain < best.gain)) || (!covers && !bestCovers && gain > best.gain))

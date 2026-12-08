@@ -884,6 +884,55 @@ class ShortfallTests(unittest.TestCase):
         self.assertEqual(next(x for x in beyond["rows"] if x["i"] == 1)["cut"], 41 * 500)
 
 
+class IdealCutTests(unittest.TestCase):
+    """order "ideal": nearest expiry first, out-of-the-money sold options first within it, even if it takes more lots."""
+
+    def test_near_expiry_otm_shorts_first(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        from build import compact_contracts
+        n = parse_span(FIXTURE)["underlyings"]["NIFTY"]
+        near, far = sorted({o["pe"] for o in n["options"]})[:2]
+        calls = lambda pe: sorted(o["k"] for o in n["options"] if o["pe"] == pe and o["o"] == "C")
+        itm, otm = max(k for k in calls(near) if k < n["spot"]), max(calls(near))
+        leg = lambda pe, k, lots: {"u": "NIFTY", "kind": "C", "pe": pe, "k": k, "qty": -65 * lots, "lot": 65, "lots": lots}
+        legs = [leg(far, min(calls(far), key=lambda k: abs(k - n["spot"])), 5), leg(near, itm, 3), leg(near, otm, 4)]
+        self.assertGreater(otm, n["spot"])
+        otm2 = min(k for k in calls(near) if k > n["spot"])  # just out of the money: frees more per lot, costs more to close
+        self.assertLess(otm2, otm)
+        pair = [leg(near, otm2, 4), leg(near, otm, 4)]
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "NIFTY.json").write_text(json.dumps(compact_contracts(n)))
+            js = f"""
+              import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+              import {{ planReduction, isOtmShort }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+              import fs from "fs";
+              const u = {{ NIFTY: expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(tmp / "NIFTY.json"))}))) }};
+              const legs = {json.dumps(legs)}, cfg = {{ as_of: "20261127" }};
+              const need = (l) => {{ const r = portfolioMargin(u, l, cfg); return r.total - r.premiumPaid; }};
+              const otmAll = need(legs) - need(legs.slice(0, 2)), nearAll = need(legs) - need(legs.slice(0, 1));
+              const plan = (t) => planReduction(u, legs, t, cfg, {{ cash: false, priceOf: () => 0, order: "ideal", unhedgedFirst: true }});
+              const pair = {json.dumps(pair)}, t = (need(pair) - need([pair[0]])) * 0.9;
+              const pairPlan = (order) => planReduction(u, pair, t, cfg, {{ cash: false, priceOf: () => 0, order }}).rows.map((r) => r.i);
+              console.log(JSON.stringify({{ ideal: pairPlan("ideal"), fewest: pairPlan("fewest"), otm: legs.map((p) => isOtmShort(u.NIFTY, p)),
+                plans: [otmAll * 0.9, (otmAll + nearAll) / 2, nearAll * 1.1].map(plan) }}));
+            """
+            out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                            text=True, check=True).stdout)
+        finally:
+            shutil.rmtree(tmp)
+        self.assertEqual(out["otm"][1:], [False, True])
+        self.assertEqual(out["ideal"], [1])     # least premium left first, though it takes more lots...
+        self.assertIn(0, out["fewest"])         # ...than the nearer strike, which frees the most per lot
+        cuts = [{r["i"]: r["cut"] // 65 for r in p["rows"]} for p in out["plans"]]
+        self.assertTrue(all(p["covered"] for p in out["plans"]))
+        self.assertEqual(cuts[0], {2: 4})                                   # only the near out-of-the-money short
+        self.assertEqual((set(cuts[1]), cuts[1][2]), ({1, 2}, 4))          # then the other near short, not the far one
+        self.assertEqual((cuts[2][1], cuts[2][2]), (3, 4))                  # the far one only once both are closed
+        self.assertIn(0, cuts[2])
+
+
 class BanTests(unittest.TestCase):
     """F&O ban list: since when a stock is in it, and the deltas it's compared with."""
 
