@@ -273,6 +273,17 @@ async function calculatorPage() {
           </div>
           <div class="hint" style="margin-bottom:0" id="qHint"></div>
         </div>
+        <div class="card" id="bodImpCard" hidden>
+          <h2 style="margin:0 0 6px">BOD positions</h2>
+          <div class="formfoot" style="margin-top:0">
+            <div class="hint" style="margin:0">Your positions at the start of the day, from the broker's CSV or a screenshot. They set the <b>BOD lots</b> below for the underlyings in the file.</div>
+            <label class="drop" id="bodImpDrop" title="A positions CSV or screenshot from the start of the day. It's read in your browser: nothing is uploaded. You check what was read before it's used.">
+              <input type="file" id="bodImpFile" accept=".csv,.txt,text/csv,text/plain,image/*">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>
+              <b>Import BOD CSV or screenshot</b></label></div>
+          <div id="bodImpStatus" class="hint"></div>
+          <div id="bodImpReview"></div>
+        </div>
         <div class="card" id="result"></div>
       </div>
     </div>`;
@@ -288,6 +299,7 @@ async function calculatorPage() {
     document.querySelectorAll("#qMode button").forEach((x) => { x.classList.toggle("on", x.dataset.m === qMode); x.setAttribute("aria-pressed", x.dataset.m === qMode); });
     $("#qTitle").textContent = d ? "Reduce delta?" : "Margin shortfall?";
     $("#qSym").hidden = !d;
+    $("#bodImpCard").hidden = !d;
     $("#qAmt").placeholder = d ? "Net delta to reduce, e.g. 500" : "Paste or type the shortfall, e.g. 2,50,000";
     $("#qAmt").setAttribute("aria-label", d ? "Net delta to reduce, in units" : "Margin shortfall in rupees");
     $("#qHint").textContent = d ? "Finds which positions in that underlying to cut to bring its net delta that much closer to zero, nearest expiry and OTM shorts first."
@@ -393,11 +405,14 @@ async function calculatorPage() {
 
 // ------------------------------------------------------------------ upload positions (CSV / screenshot)
 function setupImport() {
-  const input = $("#impFile"), drop = $("#impDrop");
-  input.onchange = () => input.files[0] && importFile(input.files[0]).finally(() => (input.value = ""));
-  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
-  drop.ondragleave = () => drop.classList.remove("over");
-  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); const f = e.dataTransfer.files[0]; if (f) importFile(f); };
+  for (const [file, dropId, bod] of [["#impFile", "#impDrop", false], ["#bodImpFile", "#bodImpDrop", true]]) {
+    const input = $(file), drop = $(dropId);
+    if (!input) continue;
+    input.onchange = () => input.files[0] && importFile(input.files[0], bod).finally(() => (input.value = ""));
+    drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+    drop.ondragleave = () => drop.classList.remove("over");
+    drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); const f = e.dataTransfer.files[0]; if (f) importFile(f, bod); };
+  }
   document.onpaste = (e) => {
     if (!$("#impCard")) return; // only on the calculator page
     const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith("image/"));
@@ -414,10 +429,14 @@ function edgeFade(box) {
   upd();
 }
 
-function impStatus(html) { const el = $("#impStatus"); if (el) el.innerHTML = html; }
+// where the import being read shows its progress and review, and what it fills: positions or BOD positions
+let IMP = { bod: false, status: "#impStatus", review: "#impReview" };
+function impStatus(html) { const el = $(IMP.status); if (el) el.innerHTML = html; }
 
-async function importFile(file) {
-  $("#impReview").innerHTML = "";
+async function importFile(file, bod = false) {
+  // one review at a time: its table and buttons have fixed ids
+  for (const id of ["#impReview", "#bodImpReview", "#impStatus", "#bodImpStatus"]) { const el = $(id); if (el) el.innerHTML = ""; }
+  IMP = bod ? { bod: true, status: "#bodImpStatus", review: "#bodImpReview" } : { bod: false, status: "#impStatus", review: "#impReview" };
   const syms = S.meta.underlyings.map((u) => u.sym);
   try {
     let res;
@@ -536,16 +555,17 @@ async function showReview(cands, fileName) {
   const label = (r) => `${esc(r.u)} ${pe2date(r.pe)} ${r.kind === "F" ? "FUT" : strk(r.k) + (r.kind === "C" ? " CE" : " PE")}`;
 
   impStatus(`Read <b>${rows.length}</b> row${rows.length === 1 ? "" : "s"} from ${esc(fileName)}: ${good.length} matched.
-    Check the quantities, especially from screenshots, then add them.`);
-  $("#impReview").innerHTML = `
+    Check the quantities, especially from screenshots, then ${IMP.bod ? "use them as BOD positions" : "add them"}.`);
+  const bod = IMP.bod, review = $(IMP.review);
+  review.innerHTML = `
     <div class="toolbar" style="margin:10px 0 6px;font-size:13px">
       <span class="muted">Quantities are in</span>
       <div class="chips"><button id="impUnits">units</button><button id="impLots">lots</button></div>
     </div>
     <div class="scroll"><table id="impT"></table></div>
     <div class="toolbar" style="margin-top:10px">
-      <button class="primary" id="impAdd">Add to positions</button>
-      <button id="impReplace">Replace my positions</button>
+      ${bod ? '<button class="primary" id="impBod" title="For each underlying in the file, its BOD lots become these (other contracts of it: 0). Underlyings not in the file keep theirs.">Use as BOD positions</button>'
+        : '<button class="primary" id="impAdd">Add to positions</button><button id="impReplace">Replace my positions</button>'}
       <button class="ghost" id="impCancel" style="font-size:14px">Cancel</button>
     </div>`;
 
@@ -593,15 +613,27 @@ async function showReview(cands, fileName) {
     if (!add.length) { impStatus("Nothing selected to add. Tick the rows and fill in any missing quantities."); return; }
     S.positions = mergePositions(replace ? add : S.positions.concat(add));
     savePositions();
-    $("#impReview").innerHTML = "";
+    review.innerHTML = "";
     impStatus(`Added ${add.length} position${add.length === 1 ? "" : "s"}${replace ? ", replacing the previous ones" : ""}.`);
+    renderPositions();
+  };
+  const commitBod = () => {
+    const add = toPositions();
+    if (!add.length) { impStatus("Nothing selected. Tick the rows and fill in any missing quantities."); return; }
+    const v = bodPositions(), syms = [...new Set(add.map((p) => p.u))];
+    for (const sym of syms) v.syms[sym] = {};
+    for (const p of mergePositions(add)) v.syms[p.u][posKey(p)] = p.qty;
+    saveBodPositions(v);
+    if (!syms.includes(sfGet("dsym"))) sfSet("dsym", syms[0]);
+    review.innerHTML = "";
+    impStatus(`BOD positions set for ${syms.map(esc).join(", ")}: ${add.length} contract${add.length === 1 ? "" : "s"}.`);
     renderPositions();
   };
   $("#impUnits").onclick = () => { sync(); inLots = false; draw(); };
   $("#impLots").onclick = () => { sync(); inLots = true; draw(); };
-  $("#impAdd").onclick = () => commit(false);
-  $("#impReplace").onclick = () => commit(true);
-  $("#impCancel").onclick = () => { $("#impReview").innerHTML = ""; impStatus(""); };
+  if (bod) $("#impBod").onclick = commitBod;
+  else { $("#impAdd").onclick = () => commit(false); $("#impReplace").onclick = () => commit(true); }
+  $("#impCancel").onclick = () => { review.innerHTML = ""; impStatus(""); };
 }
 
 async function renderPositions() {
@@ -609,8 +641,9 @@ async function renderPositions() {
   if (!t) return;
   if (!S.positions.length) {
     t.innerHTML = `<tr><td class="empty">No positions yet. Add one above. ${MCX ? "Try a short GOLD future, then add a long GOLD call and watch the margin drop." : "Try a short NIFTY straddle, then add a long put and watch the margin drop."}</td></tr>`;
-    $("#result").innerHTML = `<div class="muted">${deltaView() ? "Net delta" : "Margin"} appears here.</div>`;
     fillDeltaSyms($("#qSym"));
+    if (deltaView() && Object.keys(bodPositions().syms).length) return renderDeltaView(); // only BOD positions so far
+    $("#result").innerHTML = `<div class="muted">${deltaView() ? "Net delta" : "Margin"} appears here.</div>`;
     return;
   }
   await Promise.all([...new Set(S.positions.map((p) => p.u))].map(contracts));
