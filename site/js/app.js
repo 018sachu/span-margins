@@ -278,7 +278,7 @@ async function calculatorPage() {
     $("#qSym").hidden = !d;
     $("#qAmt").placeholder = d ? "Net delta to reduce, e.g. 500" : "Paste or type the shortfall, e.g. 2,50,000";
     $("#qAmt").setAttribute("aria-label", d ? "Net delta to reduce, in units" : "Margin shortfall in rupees");
-    $("#qHint").textContent = d ? "Finds which positions in that underlying to cut to bring its net delta that much closer to zero."
+    $("#qHint").textContent = d ? "Finds which positions in that underlying to cut to bring its net delta that much closer to zero, nearest expiry and OTM shorts first."
       : "Finds which positions to cut to free that amount, nearest expiry and OTM shorts first.";
     try { $("#qAmt").value = d ? sfGet("damt") : localStorage.getItem(`span-shortfall-${EX}`) || ""; } catch {}
   };
@@ -717,12 +717,12 @@ function parseAmount(s) {
 }
 
 async function shortfallPage() {
-  const AMT_KEY = `span-shortfall-${EX}`, CASH_KEY = `span-shortfall-cash-${EX}`, LONG_KEY = `span-shortfall-sell-long-${EX}`, NAKED_KEY = `span-shortfall-unhedged-first-${EX}`, ORDER_KEY = `span-shortfall-order-${EX}`;
+  const AMT_KEY = `span-shortfall-${EX}`, CASH_KEY = `span-shortfall-cash-${EX}`, LONG_KEY = `span-shortfall-sell-long-${EX}`, NAKED_KEY = `span-shortfall-unhedged-first-${EX}`;
   const today = S.meta.latest.date.replace(/-/g, "");
   app.innerHTML = `
     <h1>Cover a shortfall or reduce delta</h1>
-    <p class="lede">Enter the margin shortfall your broker shows, or switch to Delta and enter how much net delta to reduce. This finds which of your calculator positions to cut, one lot
-      at a time: nearest expiry first, and out-of-the-money sold options first within it. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
+    <p class="lede">Enter the margin shortfall your broker shows, or switch to Delta and enter how much net delta to reduce. This picks the ideal calculator positions to cut, one lot
+      at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
     <div class="grid2">
       <div>
         <div class="card">
@@ -740,9 +740,6 @@ async function shortfallPage() {
             <div class="toolbar" id="sfPct" style="margin:8px 0 0;gap:8px"><button data-f="0.25">25%</button><button data-f="0.5">50%</button><button data-f="1">To zero</button></div>
             <div id="sfDParsed" class="hint"></div>
           </div>
-          <div class="hint" style="margin:14px 0 6px">What to cut first</div>
-          <div class="chips" id="sfOrder" role="group" aria-label="What to cut first"><button data-o="ideal">Near expiry, OTM shorts</button><button data-o="fewest">Fewest lots</button></div>
-          <div class="hint" id="sfOrderTxt"></div>
           <label class="hint" id="sfCashL" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
             <input type="checkbox" role="switch" class="switch" id="sfCash">
             <span>Count option cash flow: buying back a sold option pays its premium out; selling a bought option brings its premium in.</span></label>
@@ -751,7 +748,7 @@ async function shortfallPage() {
             <span>Allow selling bought options. Off: they're kept as hedges. On: they can be cut too (selling one can raise the margin on what it hedges).</span></label>
           <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px">
             <input type="checkbox" role="switch" class="switch" id="sfNaked">
-            <span>Cut unhedged sold options first: sold calls (or puts) beyond the bought calls (or puts) on the same underlying, so spreads stay whole.<span id="sfNakedOff"> Off: whichever cut frees the most, which is often a spread's sold leg (its loss sets the margin), leaving the naked risk on.</span></span></label>
+            <span>Cut unhedged sold options first: sold calls (or puts) beyond the bought calls (or puts) on the same underlying, so spreads stay whole. Off: hedged and unhedged ones are treated alike.</span></label>
         </div>
         <div class="card">
           <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions that may be cut</h2>
@@ -777,7 +774,7 @@ async function shortfallPage() {
     longBox.checked = localStorage.getItem(LONG_KEY) === "1";
     nakedBox.checked = localStorage.getItem(NAKED_KEY) !== "0";
   } catch { cashBox.checked = true; nakedBox.checked = true; }
-  let cutOrder = "ideal", showAll = false, mode = sfGet("mode") === "delta" ? "delta" : "margin";
+  let showAll = false, mode = sfGet("mode") === "delta" ? "delta" : "margin";
   const symSel = $("#sfSym"), dAmt = $("#sfDelta");
   fillDeltaSyms(symSel);
   dAmt.value = sfGet("damt");
@@ -789,14 +786,6 @@ async function shortfallPage() {
     $("#sfByMargin").hidden = byDelta();
     $("#sfByDelta").hidden = !byDelta();
     $("#sfCashL").style.display = byDelta() ? "none" : "flex";
-    $("#sfNakedOff").hidden = byDelta();
-  };
-  try { if (localStorage.getItem(ORDER_KEY) === "fewest") cutOrder = "fewest"; } catch {}
-  const drawOrder = () => {
-    document.querySelectorAll("#sfOrder button").forEach((x) => x.classList.toggle("on", x.dataset.o === cutOrder));
-    $("#sfOrderTxt").textContent = cutOrder === "ideal"
-      ? "Nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest. May take more lots."
-      : `Today's expiries first, then whichever cut ${byDelta() ? "reduces the net delta" : "frees"} the most per lot.`;
   };
   const otmTxt = (p) => (isOtmShort(S.contracts[p.u], p) ? ' <span class="muted">· OTM</span>' : "");
   const locked = (p) => isLongOption(p) && !longBox.checked;
@@ -827,6 +816,19 @@ async function shortfallPage() {
   const lotOf = (p) => (p.lot > 1 ? p.lot : 1);
   const unitName = (p) => (p.lot > 1 ? "lots" : "qty");
   let target = 0, cuts = [], suggested = [], order = [];
+
+  // rows in the order the plan cuts them: suggested ones first; nearest expiry; unhedged (if set); OTM shorts, least premium first
+  const isOtm = active.map((p) => isOtmShort(S.contracts[p.u], p));
+  const group = (i) => (nakedBox.checked && !naked[i] ? 2 : 0) + (isOtm[i] ? 0 : 1);
+  const left = (i) => (isOtm[i] ? price(active[i]) / (S.contracts[active[i].u].spot || 1) : 0);
+  const idealFirst = (x, y) => (suggested[y] > 0) - (suggested[x] > 0) || active[x].pe.localeCompare(active[y].pe) || group(x) - group(y) || left(x) - left(y) || x - y;
+  // why a position is cut where it is, under its name in the plan
+  const why = (p, i) => {
+    const nearest = active.filter((x) => inPlan(x) && !x.keep && !locked(x)).map((x) => x.pe).sort()[0];
+    return [p.pe === today ? "expires today" : p.pe === nearest ? "nearest expiry" : "later expiry",
+      p.kind === "F" ? "future" : p.qty > 0 ? "bought option" : isOtm[i] ? `OTM, ₹${num(price(p))} premium left` : "sold option, not OTM",
+      p.kind !== "F" && p.qty < 0 && nakedBox.checked ? (naked[i] ? "unhedged" : "hedged") : ""].filter(Boolean).join(" · ");
+  };
 
   // what a set of cuts (units per active position) does: margin after, released, option cash flow, freed
   function evalCuts(c) {
@@ -862,12 +864,11 @@ async function shortfallPage() {
       return;
     }
     // half a unit of slack: amounts are shown rounded
-    const plan = planDelta(S.contracts, active, sym, Math.max(target - 0.5, 1e-3), { deltaOf: (p) => posContract(p)?.d, today, allowed: (p) => !p.keep, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked, order: cutOrder });
+    const plan = planDelta(S.contracts, active, sym, Math.max(target - 0.5, 1e-3), { deltaOf: (p) => posContract(p)?.d, today, allowed: (p) => !p.keep, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked, order: "ideal" });
     suggested = plan.cut;
     cuts = [...suggested];
-    const by = (i) => Math.abs(posDelta(active[i]) / active[i].qty) * suggested[i];
     order = active.map((p, i) => i).filter((i) => inPlan(active[i]) && !active[i].keep && !locked(active[i]))
-      .sort((x, y) => (suggested[y] > 0) - (suggested[x] > 0) || (cutOrder === "ideal" ? active[x].pe.localeCompare(active[y].pe) : 0) || by(y) - by(x) || x - y);
+      .sort(idealFirst);
     render();
   }
 
@@ -886,14 +887,13 @@ async function shortfallPage() {
         <p class="muted">Enter a shortfall to see which positions to cut.</p>`;
       return;
     }
-    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked, order: cutOrder });
+    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked, order: "ideal" });
     suggested = active.map(() => 0);
     for (const x of plan.rows) suggested[x.i] = x.cut;
     cuts = [...suggested];
-    // suggested cuts first (ideal: nearest expiry first; then most freed), then every other position that may be cut
-    const freedBy = Object.fromEntries(plan.rows.map((x) => [x.i, x.released + x.cash]));
+    // suggested cuts first, then every other position that may be cut
     order = active.map((p, i) => i).filter((i) => !active[i].keep && !locked(active[i]))
-      .sort((x, y) => (suggested[y] > 0) - (suggested[x] > 0) || (cutOrder === "ideal" ? active[x].pe.localeCompare(active[y].pe) : 0) || (freedBy[y] || 0) - (freedBy[x] || 0) || x - y);
+      .sort(idealFirst);
     render();
   }
 
@@ -938,7 +938,7 @@ async function shortfallPage() {
         <tr><th>Contract</th><th>Action</th><th class="num" title="Lots to cut; type any number up to what you hold">Cut / held</th><th class="num">Left</th>${d ? '<th class="num" title="How much this cut changes the net delta, in units">Delta</th>' : '<th class="num" title="How much less the plan frees without this row\'s cut">Frees</th>'}</tr>
         ${shownRows.map((i) => {
           const p = active[i], lot = lotOf(p), held = Math.abs(p.qty) / lot, c = cuts[i] / lot;
-          return `<tr class="${c ? "" : "off"}"><td class="ct">${posLabel(p)}${p.pe === today ? ' <span class="up">· today</span>' : ""}${otmTxt(p)}</td>
+          return `<tr class="${c ? "" : "off"}"><td class="ct">${posLabel(p)}<div class="muted" style="font-size:11.5px">${why(p, i)}</div></td>
           <td>${c ? `<span class="tag ${p.qty > 0 ? "s" : "b"}">${p.qty > 0 ? "SELL" : "BUY"}</span>` : '<span class="muted">–</span>'}</td>
           <td class="num nowrap"><input type="number" class="cutin" data-i="${i}" min="0" max="${held}" step="1" value="${c}" aria-label="${unitName(p)} to cut"><span class="muted"> / ${num(held, 0)}</span>${lot > 1 && c ? `<div class="muted" style="font-size:11px">${num(cuts[i], 0)} qty</div>` : ""}</td>
           <td class="num">${num(held - c, 0)}</td>
@@ -979,15 +979,10 @@ async function shortfallPage() {
       location.hash = "#/calculator";
     };
   }
-  document.querySelectorAll("#sfOrder button").forEach((x) => (x.onclick = () => {
-    cutOrder = x.dataset.o;
-    try { localStorage.setItem(ORDER_KEY, cutOrder); } catch {}
-    drawOrder(); run();
-  }));
   document.querySelectorAll("#sfMode button").forEach((x) => (x.onclick = () => {
     mode = x.dataset.m; showAll = false;
     sfSet("mode", mode);
-    drawMode(); drawOrder(); drawPos(); run();
+    drawMode(); drawPos(); run();
   }));
   symSel.onchange = () => { sfSet("dsym", symSel.value); showAll = false; drawPos(); run(); };
   $("#sfPct").querySelectorAll("button").forEach((x) => (x.onclick = () => {
@@ -996,7 +991,6 @@ async function shortfallPage() {
   }));
   dAmt.addEventListener("input", run);
   drawMode();
-  drawOrder();
   amt.addEventListener("input", run);
   cashBox.addEventListener("change", run);
   nakedBox.addEventListener("change", run);
