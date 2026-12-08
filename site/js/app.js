@@ -1242,7 +1242,7 @@ async function dataPage() {
 }
 
 // ------------------------------------------------------------------ boot
-const themeLabel = () => ($("#themeBtn").textContent = document.documentElement.dataset.theme === "dark" ? "Light mode" : "Dark mode");
+const themeLabel = () => ((b)=>{const d=document.documentElement.dataset.theme==="dark";const t=d?"Switch to light mode":"Switch to dark mode";b.setAttribute("aria-label",t);b.title=t;})($("#themeBtn"));
 themeLabel();
 $("#themeBtn").onclick = () => {
   const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

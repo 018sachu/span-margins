@@ -218,3 +218,12 @@ label.drop span, .drop .muted { color: var(--dim); }
 .home svg { display: block; transition: transform .2s; }
 .home:hover svg { transform: scale(1.06); }
 @media (max-width: 760px) { .home { padding-right: 12px; margin-right: 0; } .home + * { margin-right: auto; } }
+/* theme toggle: moon in light mode, sun in dark mode */
+.tt{display:inline-grid;place-items:center;width:36px;height:36px;padding:0;margin:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--dim);cursor:pointer;flex:none;transition:color .15s,border-color .15s,transform .2s}
+.tt:hover{color:var(--ink);border-color:var(--dim)}
+.tt:active{transform:scale(.94)}
+.tt svg{width:18px;height:18px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tt .sun{display:none}
+:root[data-theme=dark] .tt .moon{display:none}
+:root[data-theme=dark] .tt .sun{display:block}
+@media (max-width: 760px) { .top { padding-right: 64px; } .top .tt { position: absolute; top: 12px; right: 16px; } }
