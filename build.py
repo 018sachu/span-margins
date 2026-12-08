@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
+from span import ban
 from span.config import load_config, raw_dir as configured_raw_dir
 from span.parser import parse_span, snapshot_from_name
 
@@ -739,6 +740,45 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
 
 
 # ---------------------------------------------------------------- main build
+def ban_deltas(store_file: Path, files: list[Path], latest: dict) -> dict | None:
+    """
+    F&O ban page: for every stock in NSE's newest ban list, each contract's SPAN delta at the end of the last day
+    before the ban and at the previous day's close (the latest ones are in contracts/). Those end-of-day
+    deltas are read once from the SPAN files and kept in store/ban.json; days no longer needed are dropped.
+    """
+    store = ban.load_store(store_file)
+    bans = ban.current_bans(store["lists"], latest["date"])
+    if not bans:
+        return None
+    by_day = {d: p for p in files for d, s in [snapshot_from_name(p.name)] if s == "s"}
+    for day, syms in ban.missing(store, bans).items():
+        ymd = day.replace("-", "")
+        if day == latest["date"] and latest["snapshot"] == "s":
+            snap = latest
+        elif ymd in by_day:
+            snap = parse_span(by_day[ymd])
+        else:
+            print(f"::warning::F&O ban: no end-of-day SPAN file for {day}, so no deltas to compare with")
+            continue
+        for sym in syms:
+            if sym in snap["underlyings"]:
+                store["deltas"].setdefault(day, {})[sym] = ban.deltas_of(snap["underlyings"][sym])
+    keep = ban.needed(bans)
+    store["deltas"] = {d: {s: v for s, v in m.items() if s in keep[d]} for d, m in store["deltas"].items() if d in keep}
+    ban.save_store(store_file, store)
+    out = []
+    for s in bans["scrips"]:
+        u = latest["underlyings"].get(s["sym"])
+        base, prev = (store["deltas"].get(s[k] or "", {}).get(s["sym"]) for k in ("base", "prev"))
+        keys = ban.deltas_of(u)["d"] if u else {}
+        out.append({"sym": s["sym"], "since": s["since"], "sinceKnown": s["sinceKnown"],
+                    "base": base and {"date": s["base"], "spot": base["spot"]},
+                    "prev": prev and {"date": s["prev"], "spot": prev["spot"]},
+                    # contract -> [delta before the ban, delta at the previous close]; null = not listed then
+                    "deltas": {k: [(base or {"d": {}})["d"].get(k), (prev or {"d": {}})["d"].get(k)] for k in keys}})
+    return {"tradeDate": bans["tradeDate"], "spanDate": latest["date"], "snap": latest["snapshot"], "scrips": out}
+
+
 def write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
@@ -1012,6 +1052,12 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
                                                       if after < a["exDate"] <= upto}))
     if bod:
         write_json(api / "bod" / "latest.json", bod)
+
+    # ---- F&O ban list with the deltas it's compared with (NSE only)
+    bans = None if mcx else ban_deltas(store / "ban.json", files, latest)
+    if bans:
+        write_json(api / "ban.json", bans)
+        print(f"F&O ban {bans['tradeDate']}: {', '.join(s['sym'] for s in bans['scrips']) or 'none'}")
 
     # ---- corporate actions list: from the start of the history window, including upcoming ex-dates
     since = summaries[0]["date"]

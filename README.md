@@ -18,6 +18,7 @@
 | **Margin calculator** | SPAN + exposure margin for any mix of futures and options, with the hedge benefit NSE gives. Runs entirely in the browser. A **BOD / Latest** switch picks the day's begin-of-day SPAN file or the latest one. |
 | **Margin changes** | Which underlyings' margin rose or fell vs the previous file, the start of the day and the previous day. |
 | **BOD vs BOD** | Latest begin-of-day SPAN file vs the previous day's: price, SPAN %, futures SPAN + exposure margin per lot and ATM IV, with the changes. Also as `bod_vs_bod.csv`. |
+| **F&O ban** | Stocks in NSE's F&O ban list, since when, and each option's SPAN delta before the ban, at the previous close and now, with every change highlighted. The calculator shows each position's delta and the net delta per underlying, and highlights how it moved for a stock in the ban. Ban lists and the deltas compared with are kept in `store/ban.json`. |
 | **History** | Charts of each underlying's SPAN %, futures margin per lot and price over the last 25 trading days, from every SPAN file of each day (begin of day, intraday updates, end of day). |
 | **Desktop app** | Load a SPAN file and a positions file (broker or exchange) and see SPAN + exposure margin overall, per client, per underlying and per position. Export to Excel. |
 | **Data & API** | CSV / JSON downloads and static JSON endpoints, CORS open. |

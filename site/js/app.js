@@ -156,10 +156,33 @@ const posContract = (p) => {
   const c = S.contracts[p.u];
   return c && (p.kind === "F" ? c.futures.find((f) => f.pe === p.pe) : c.options.find((o) => o.pe === p.pe && o.o === p.kind && o.k === p.k));
 };
+// ---- F&O ban (NSE): api ban.json has each banned stock's SPAN deltas before the ban and at the previous close
+const banOf = (sym) => S.ban?.scrips.find((b) => b.sym === sym);
+const banKey = (kind, pe, k) => (kind === "F" ? `F|${pe}` : `${kind}|${pe}|${Number(k)}`); // same text as contract_key() in span/ban.py
+const banSince = (b) => `${b.sinceKnown ? "since" : "since before"} ${iso2date(b.since)}`;
+const banTag = (sym) => {
+  const b = banOf(sym);
+  return b ? ` <a class="ban" href="#/ban/${encodeURIComponent(sym)}" title="In NSE's F&amp;O ban list for ${iso2date(S.ban.tradeDate)} (${banSince(b)}). Click for its delta changes.">F&amp;O BAN</a>` : "";
+};
+// a change in delta, highlighted whenever it isn't zero (stronger from 0.05)
+const deltaChg = (now, then) => {
+  if (now == null || then == null) return '<span class="muted">–</span>';
+  const x = Math.round((now - then) * 1e4) / 1e4 || 0;
+  return x ? `<span class="dchg${Math.abs(x) >= 0.05 ? " big" : ""}">${x > 0 ? "+" : ""}${num(x, 4)}</span>` : `<span class="muted">${num(0, 4)}</span>`;
+};
+// net delta of positions in one stock: now, and with the deltas from before the ban (null if a contract wasn't listed then)
+const netDelta = (list, b) => ({
+  now: list.reduce((t, p) => t + p.qty * (posContract(p)?.d ?? 0), 0),
+  base: b?.base ? list.filter(posContract).reduce((t, p) => {
+    const d = b.deltas[banKey(p.kind, p.pe, p.k)]?.[0];
+    return t == null || d == null ? null : t + p.qty * d;
+  }, 0) : null,
+});
+const units = (x) => { const r = Math.round(x) || 0; return `${r > 0 ? "+" : ""}${num(r, 0)}`; };
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 // ------------------------------------------------------------------ router
-const routes = { calculator: calculatorPage, shortfall: shortfallPage, changes: changesPage, bod: bodPage, history: historyPage, data: dataPage };
+const routes = { calculator: calculatorPage, shortfall: shortfallPage, changes: changesPage, bod: bodPage, ban: banPage, history: historyPage, data: dataPage };
 async function route() {
   const [name, arg] = location.hash.replace(/^#\/?/, "").split("/");
   const page = routes[name] ? name : "calculator";
@@ -283,7 +306,12 @@ async function calculatorPage() {
     const pos = { kind: fKind.value, pe: fPe.value, k: fK.value };
     const ct = pos.kind === "F" ? c.futures.find((f) => f.pe === pos.pe)
       : c.options.find((o) => o.pe === pos.pe && o.o === pos.kind && o.k === Number(pos.k));
-    $("#fInfo").innerHTML = ct ? `Price <b>${num(ct.p)}</b> · delta ${num(ct.d, 2)}${ct.v ? ` · IV ${num(ct.v * 100, 1)}%` : ""} · spot ${num(c.spot)}` : "";
+    $("#fInfo").innerHTML = ct ? `Price <b>${num(ct.p)}</b> · delta ${num(ct.d, 2)}${ct.v ? ` · IV ${num(ct.v * 100, 1)}%` : ""} · spot ${num(c.spot)}${banInfo(sym, pos, ct)}` : "";
+  }
+
+  function banInfo(sym, pos, ct) {
+    const b = banOf(sym), was = b?.deltas[banKey(pos.kind, pos.pe, pos.k)]?.[0];
+    return b ? `<br>${banTag(sym)} ${banSince(b)}${was != null && pos.kind !== "F" ? ` · delta ${num(was, 4)} before the ban, ${num(ct.d, 4)} now ${deltaChg(ct.d, was)}` : ""}` : "";
   }
 
   let curSym = fU.value.trim().toUpperCase();
@@ -554,14 +582,16 @@ async function renderPositions() {
     Math.abs(d) < 0.5 ? '<span class="muted">no change</span>' : `<span class="${d > 0 ? "up" : "down"}">${d > 0 ? "▲ +" : "▼ −"}${inr(Math.abs(d))}</span>`}</span>`;
   $("#posCount").textContent = `· ${S.positions.length}`;
   t.innerHTML = `<tr><th title="Positions switched on count towards the margin"><input type="checkbox" class="switch" role="switch" id="posAll" aria-label="Include all positions"${active.length === S.positions.length ? " checked" : ""}></th>
-      <th>Contract</th><th class="num">Lots</th><th class="num">Price</th><th class="num" title="How the margin required changes if you switch that position on or off">${active.length < S.positions.length ? "Change" : "If removed"}</th><th></th></tr>` +
+      <th>Contract</th><th class="num">Lots</th><th class="num">Price</th><th class="num" title="Delta per unit, from the SPAN file (a future is 1). Below it: quantity × delta">Delta</th><th class="num" title="How the margin required changes if you switch that position on or off">${active.length < S.positions.length ? "Change" : "If removed"}</th><th></th></tr>` +
     S.positions.map((p, i) => {
       const ct = posContract(p);
       const q = Math.abs(p.qty);
+      const was = banOf(p.u)?.deltas[banKey(p.kind, p.pe, p.k)]?.[0];
       return `<tr class="${p.off ? "off" : ""}"><td><input type="checkbox" class="switch inc" role="switch" data-i="${i}" aria-label="Include in margin"${p.off ? "" : " checked"}></td>
-        <td class="ct"><span class="side ${p.qty > 0 ? "b" : "s"}" title="${p.qty > 0 ? "Buy" : "Sell"}">${p.qty > 0 ? "B" : "S"}</span>${label(p)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
+        <td class="ct"><span class="side ${p.qty > 0 ? "b" : "s"}" title="${p.qty > 0 ? "Buy" : "Sell"}">${p.qty > 0 ? "B" : "S"}</span>${label(p)}${banTag(p.u)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
         <td class="num nowrap"><input type="number" class="lotin" data-i="${i}" min="1" step="1" value="${p.lot > 1 ? p.lots : q}" aria-label="${p.lot > 1 ? "Lots" : "Quantity"}" title="${p.lot > 1 ? "Lots: type a new number" : "Quantity: type a new number"}">${p.lot > 1 ? `<span class="lotsz"> ×${p.lot}</span>` : ""}</td>
         <td class="num">${ct ? num(ct.p) : "–"}</td>
+        <td class="num">${ct ? `${num(ct.d, 2)}${was != null && p.kind !== "F" ? `<div title="Delta per unit: ${num(was, 4)} before the F&amp;O ban, ${num(ct.d, 4)} now">${deltaChg(ct.d, was)}</div>` : ""}<div class="posd" title="Quantity × delta">${units(p.qty * ct.d)}</div>` : "–"}</td>
         <td class="num eff">${change(delta[i], p.off ? "switched on" : "switched off")}</td>
         <td><button class="x" data-i="${i}" title="Remove" aria-label="Remove"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></td></tr>`;
     }).join("");
@@ -592,8 +622,22 @@ async function renderPositions() {
   const OTHER = [["tender", "Tender margin"], ["additional", "Additional margin"], ["special", "Special margin"], ["delivery", "Delivery margin"]];
   const otherLines = (x, cls = "") => OTHER.filter(([k]) => x[k] > 0.005)
     .map(([k, label]) => `<div class="${cls}">${label}</div><div class="v ${cls}">${inr(x[k])}</div>`).join("");
+  // net delta per underlying; for a stock in the F&O ban, its change since the ban began, highlighted
+  const deltaLines = (sym) => {
+    const b = banOf(sym), n = netDelta(active.filter((p) => p.u === sym), b);
+    const line = `<div class="sub" title="Quantity × delta, added over all positions switched on in ${esc(sym)} (a future's delta is 1)">Net delta (units)</div><div class="v sub">${units(n.now)}</div>`;
+    if (!b) return line;
+    const now = Math.round(n.now), was = n.base == null ? null : Math.round(n.base);
+    const c = was == null ? 0 : Math.abs(now) - Math.abs(was), flip = was != null && now * was < 0;
+    return `${line}<div class="banbox${c || flip ? " on" : ""}"><b>In F&amp;O ban</b> ${banSince(b)}. ${was == null
+      ? "Some of these contracts have no delta from before the ban, so there's nothing to compare with."
+      : `Net delta of these same positions: <b>${units(was)}</b> before the ban (${iso2date(b.base.date)}), <b>${units(now)}</b> now. ${
+        flip ? "<b>It has changed sign</b> because the contracts' deltas moved." : c ? `<b>${c > 0 ? "▲ Larger" : "▼ Smaller"} by ${num(Math.abs(c), 0)}</b> because the contracts' deltas moved.` : "No change."}`}
+      <div class="muted">During the ban, trades must bring the net delta closer to zero by the end of the day. <a href="#/ban/${encodeURIComponent(sym)}">Delta by contract →</a></div></div>`;
+  };
+  const shown = new Set(); // an underlying expiring today has two blocks: show its delta once
   const rows = r.byUnderlying.map((u) => `
-    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b>${u.expiringToday ? ` <span class="muted" title="SEBI: on expiry day, contracts expiring that day get no margin benefit from positions in other expiries">· expiring today, no benefit from other expiries</span>` : ""}</div><div class="v"><b>${inr(u.total - u.premiumPaid)}</b></div>
+    <div class="kv" style="margin-top:18px"><div><b>${esc(u.underlying)}</b>${banTag(u.underlying)}${u.expiringToday ? ` <span class="muted" title="SEBI: on expiry day, contracts expiring that day get no margin benefit from positions in other expiries">· expiring today, no benefit from other expiries</span>` : ""}</div><div class="v"><b>${inr(u.total - u.premiumPaid)}</b></div>
       <div class="sub">Scan risk (worst of 16 scenarios)</div><div class="v sub">${inr(u.scan)}</div>
       <div class="sub" colspan="2" style="grid-column:span 2;padding-left:24px;font-size:12px">Worst case: ${SCENARIOS[u.worstScenario - 1]}</div>
       ${u.spread ? `<div class="sub">Calendar spread charge${MCX ? "" : ` (${u.spreadsUsed.map((x) => `${num(x.rate / legPriceOf(u, x) * 100, 2)}% of far month`).filter((v, i, a) => a.indexOf(v) === i).join(", ")})`}</div><div class="v sub">${inr(u.spread)}</div>` : ""}
@@ -604,6 +648,7 @@ async function renderPositions() {
       <div class="sub">${EXPO} @ ${num(u.exposureRatePct, 2)}%</div><div class="v sub">${inr(u.exposure)}</div>
       ${otherLines(u, "sub")}
       ${u.premiumPaid ? `<div class="sub muted">Premium on buys (paid, not in margin)</div><div class="v sub muted">${inr(u.premiumPaid)}</div>` : ""}
+      ${shown.has(u.underlying) ? "" : (shown.add(u.underlying), deltaLines(u.underlying))}
     </div>`).join("");
   $("#result").innerHTML = `
     <div class="muted" style="font-size:13px">Margin required${active.length < S.positions.length ? ` · ${active.length} of ${S.positions.length} positions ticked` : ""}</div>
@@ -851,7 +896,7 @@ async function changesPage() {
     <div class="card">
       <div class="toolbar">
         <input id="q" placeholder="Search symbol…">
-        <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">${MCX ? "Commodities" : "Stocks"}</button></div>
+        <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">${MCX ? "Commodities" : "Stocks"}</button>${S.ban?.scrips.length ? `<button data-f="ban">In F&amp;O ban</button>` : ""}</div>
         <span class="muted" style="font-size:12px">pp = percentage points. Click a row for its history.</span>
       </div>
       <div class="scroll"><table id="chT"></table></div>
@@ -863,7 +908,7 @@ async function changesPage() {
     ["dIntraday", "vs begin of day"], ["dPrevDay", "vs prev day"], ["atmIv", "ATM IV %", 1], ["dIvPrevDay", "IV chg"],
   ];
   function draw() {
-    let rows = ch.rows.filter((r) => (filter === "all" || (filter === "index") === idx.has(r.sym)) && r.sym.includes(q));
+    let rows = ch.rows.filter((r) => (filter === "all" || (filter === "ban" ? banOf(r.sym) : (filter === "index") === idx.has(r.sym))) && r.sym.includes(q));
     rows = rows.sort((a, b) => {
       const x = a[sortKey], y = b[sortKey];
       if (sortKey === "sym") return dir * x.localeCompare(y);
@@ -872,7 +917,7 @@ async function changesPage() {
     const maxPct = Math.max(...ch.rows.map((r) => r.scanPct || 0));
     $("#chT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}<th></th></tr>` +
       rows.map((r) => `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
-        <td><b>${esc(r.sym)}</b>${caTag(r.ca)}</td><td class="num">${num(r.spot)}</td><td class="num">${num(r.scanPct)}%</td>
+        <td><b>${esc(r.sym)}</b>${banTag(r.sym)}${caTag(r.ca)}</td><td class="num">${num(r.spot)}</td><td class="num">${num(r.scanPct)}%</td>
         <td class="num">${signed(r.dPrevSnap)}</td><td class="num">${signed(r.dIntraday)}</td><td class="num">${signed(r.dPrevDay)}</td>
         <td class="num">${num(r.atmIv, 1)}</td><td class="num">${signed(r.dIvPrevDay, 1)}</td>
         <td style="width:90px"><div class="bar" style="width:${((r.scanPct || 0) / maxPct) * 80}px"></div></td></tr>`).join("") ||
@@ -881,11 +926,57 @@ async function changesPage() {
       dir = sortKey === th.dataset.k ? -dir : th.dataset.k === "sym" ? 1 : -1;
       sortKey = th.dataset.k; draw();
     }));
-    $("#chT").querySelectorAll("tr[data-s]").forEach((tr) => (tr.onclick = () => (location.hash = `#/history/${encodeURIComponent(tr.dataset.s)}`)));
+    $("#chT").querySelectorAll("tr[data-s]").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest("a")) location.hash = `#/history/${encodeURIComponent(tr.dataset.s)}`; }));
   }
   $("#q").oninput = (e) => { q = e.target.value.trim().toUpperCase(); draw(); };
   app.querySelectorAll(".chips button").forEach((b) => (b.onclick = () => {
     filter = b.dataset.f; app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === b)); draw();
+  }));
+  draw();
+}
+
+// ------------------------------------------------------------------ F&O ban: delta changes of the banned stocks
+async function banPage(arg) {
+  const B = S.ban, title = "<h1>F&amp;O ban: delta changes</h1>";
+  if (!B?.scrips.length) {
+    app.innerHTML = `${title}<div class="card empty">${MCX ? "The F&amp;O ban applies to NSE stocks. Switch to NSE above."
+      : B ? `No stocks in the F&amp;O ban for ${iso2date(B.tradeDate)}.` : "NSE's ban list isn't loaded yet."}</div>`;
+    return;
+  }
+  const b = banOf(arg) || B.scrips[0];
+  const c = S.meta.underlyings.some((u) => u.sym === b.sym) ? await loadContracts(contractCache.latest, false, b.sym) : { spot: null, options: [] };
+  const exps = [...new Set(c.options.map((o) => o.pe))].sort();
+  let pe = exps.includes(selectedExpiry) ? selectedExpiry : exps.find((x) => !isBse(b.sym, x)) || exps[0], kind = "all", near = true;
+  app.innerHTML = `${title}
+    <p class="lede">Stocks in NSE's F&amp;O ban list for <b>${iso2date(B.tradeDate)}</b>, and how each option's delta has moved since the
+      ban began. Deltas are from NSE Clearing's SPAN files; latest: <b>${iso2date(B.spanDate)} ${SNAP[B.snap] || B.snap}</b>. During a ban, trades
+      must bring the net delta in the stock closer to zero by the end of the day.</p>
+    <div class="stats banlist">${B.scrips.map((x) => `<a class="stat${x === b ? " on" : ""}" href="#/ban/${encodeURIComponent(x.sym)}">
+      <div class="n">${esc(x.sym)}</div><div class="l">In ban ${banSince(x)}${x.since === B.tradeDate ? ' <span class="dchg big">new</span>' : ""}</div></a>`).join("")}</div>
+    <div class="card"><h2>${esc(b.sym)}</h2>
+      <p class="hint" style="margin-top:0">Price ${[b.base && `${num(b.base.spot)} before the ban (${iso2date(b.base.date)} close)`, b.prev && b.prev.date !== b.base?.date && `${num(b.prev.spot)} at the previous close (${iso2date(b.prev.date)})`,
+        `<b>${num(c.spot)}</b> now`].filter(Boolean).join(" → ")}${b.base && c.spot ? ` · ${priceChg(c.spot, b.base.spot)} since the ban began` : ""}. A future's delta is always 1.</p>
+      <div class="toolbar">
+        <select id="bPe" aria-label="Expiry" style="width:auto">${exps.map((x) => `<option value="${x}"${x === pe ? " selected" : ""}>${pe2date(x)}${isBse(b.sym, x) ? " · BSE" : ""}</option>`).join("")}</select>
+        <div class="chips" id="bKind"><button data-k="all" class="on">All</button><button data-k="C">Calls</button><button data-k="P">Puts</button></div>
+        <label class="chk"><input type="checkbox" class="switch" role="switch" id="bNear" checked> Only deltas from 0.05 to 0.95</label>
+      </div>
+      <div class="scroll"><table id="bT" class="compact"></table></div>
+      <p class="hint"><span class="dchg">+0.0100</span> delta changed &nbsp; <span class="dchg big">+0.0500</span> changed by 0.05 or more &nbsp; – not listed then</p></div>`;
+  function draw() {
+    const rows = c.options.filter((o) => o.pe === pe && (kind === "all" || o.o === kind) && (!near || (Math.abs(o.d) >= 0.05 && Math.abs(o.d) <= 0.95)))
+      .sort((x, y) => x.k - y.k || x.o.localeCompare(y.o));
+    $("#bT").innerHTML = `<tr><th>Option</th><th class="num">Price</th><th class="num">Delta before ban</th><th class="num">Delta prev close</th><th class="num">Delta now</th>
+      <th class="num">Change since ban began</th><th class="num">Change vs prev close</th></tr>` + (rows.map((o) => {
+      const [was, prev] = b.deltas[banKey(o.o, o.pe, o.k)] || [];
+      return `<tr><td><b>${strk(o.k)}</b> ${o.o === "C" ? "CE" : "PE"}</td><td class="num">${num(o.p)}</td><td class="num">${num(was, 4)}</td><td class="num">${num(prev, 4)}</td>
+        <td class="num"><b>${num(o.d, 4)}</b></td><td class="num">${deltaChg(o.d, was)}</td><td class="num">${deltaChg(o.d, prev)}</td></tr>`;
+    }).join("") || `<tr><td class="empty" colspan="7">No options to show.</td></tr>`);
+  }
+  $("#bPe").onchange = (e) => { pe = e.target.value; draw(); };
+  $("#bNear").onchange = (e) => { near = e.target.checked; draw(); };
+  document.querySelectorAll("#bKind button").forEach((x) => (x.onclick = () => {
+    kind = x.dataset.k; document.querySelectorAll("#bKind button").forEach((y) => y.classList.toggle("on", y === x)); draw();
   }));
   draw();
 }
@@ -1219,6 +1310,7 @@ async function dataPage() {
       <tr><td>meta.json</td><td class="muted">Latest file, list of loaded files, underlyings with expiries, exposure settings</td></tr>
       <tr><td>changes/latest.json</td><td class="muted">SPAN % per underlying and its change vs previous file, start of day and previous day</td></tr>
       <tr><td>bod/latest.json</td><td class="muted">Latest begin of day vs previous begin of day: price, SPAN %, futures SPAN + exposure margin per lot, ATM IV</td></tr>
+      ${MCX ? "" : `<tr><td>ban.json</td><td class="muted">NSE's newest F&amp;O ban list: since when, and each contract's [delta before the ban, delta at the previous close]</td></tr>`}
       <tr><td>history/{SYMBOL}.json</td><td class="muted">Every loaded file for one underlying: price, price scan, SPAN %, near-month futures SPAN per unit, ATM IV</td></tr>
       <tr><td>contracts/{SYMBOL}.json</td><td class="muted">Latest file, every contract with price, delta, IV and its 16-scenario risk array (compact arrays)</td></tr>
       <tr><td>lots.json</td><td class="muted">${MCX ? "Lot sizes per expiry, in units of the quoted price (from config.json)" : "Lot sizes per expiry and contract month, from NSE's contract files"}</td></tr>
@@ -1263,7 +1355,8 @@ document.querySelectorAll("#exSw button").forEach((b) => {
 if (MCX) document.title = "SPAN Margins · MCX commodity margin calculator, history and changes";
 (async () => {
   try {
-    [S.meta, S.lots] = await Promise.all([getJSON("meta.json"), getJSON("lots.json").catch(() => ({}))]);
+    [S.meta, S.lots, S.ban] = await Promise.all([getJSON("meta.json"), getJSON("lots.json").catch(() => ({})),
+      MCX ? null : getJSON("ban.json").catch(() => null)]);
   } catch (e) {
     $("#asof").textContent = "";
     app.innerHTML = `<div class="card empty">No ${XN} data yet. Put ${XN} SPAN files in <code>raw/</code> and run <code>python build.py</code>.<br>${esc(e.message)}</div>`;

@@ -230,3 +230,17 @@ label.drop span, .drop .muted { color: var(--dim); }
 /* header logo: heavier letter so it stays legible at 24px */
 .logo-s { stroke: var(--bg); stroke-width: 9; stroke-linejoin: round; }
 .logo { width: 26px; height: 26px; }
+
+/* F&O ban: tag on the stock, and any change in its deltas highlighted */
+.ban { display: inline-block; font: 700 10.5px/1.6 var(--sans); padding: 0 6px; border-radius: 6px; vertical-align: middle; color: #fff; background: #b91c1c; white-space: nowrap; }
+.dchg { display: inline-block; padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, #f59e0b 24%, transparent); }
+.dchg.big { background: #f59e0b; color: #1c1917; font-weight: 600; }
+.posd { font-size: 11.5px; color: var(--dim); }
+.banbox { grid-column: span 2; font-size: 13px; line-height: 1.5; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); }
+.banbox.on { background: color-mix(in srgb, #f59e0b 14%, transparent); border-color: #f59e0b; }
+a.stat { color: inherit; }
+a.stat.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.banlist .n { font-size: 21px; overflow-wrap: anywhere; }
+.chk { display: inline-flex; align-items: center; gap: 8px; margin: 0; font: 13px var(--sans); letter-spacing: 0; text-transform: none; }
+/* seven menu items: closer together where the header is tight, so none is cut off */
+@media (min-width: 761px) and (max-width: 1400px) { .top { gap: 14px; } nav { gap: 0; } nav a { padding-left: 7px; padding-right: 7px; font-size: 13px; } .expiry-filter { font-size: 0; gap: 0; } }

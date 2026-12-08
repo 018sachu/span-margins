@@ -9,7 +9,7 @@ Download NSE Clearing SPAN files (and the F&O lot-size list) into raw/.
                                            # (history_days in config.json, default 25); skips days already saved
     python fetch_nse.py --lots             # also get lot sizes (contract files + fo_mktlots.csv),
                                            # exposure rates (ael_DDMMYYYY.csv) and corporate actions
-                                           # (bcDDMMYYYY.csv from NSE's daily PR zip)
+                                           # (bcDDMMYYYY.csv from NSE's daily PR zip), and the F&O ban lists
 
 Files that already exist are skipped, so it is safe to run every 30 minutes
 (Windows Task Scheduler or cron), followed by `python build.py`.
@@ -28,6 +28,7 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from span import ban
 from span.config import load_config, raw_dir as configured_raw_dir
 
 ROOT = Path(__file__).resolve().parent
@@ -230,6 +231,65 @@ def fetch_exposure(d: date, out: Path) -> None:
         d -= timedelta(days=1)
 
 
+# F&O ban list (stocks above 95% of the market-wide limit). The undated file is the newest list: the next
+# trading day's once it's out in the evening. The dated ones stay in the archive.
+BAN_LATEST_PATH = "/content/fo/fo_secban.csv"
+BAN_PATH = "/archives/fo/sec_ban/fo_secban_{dmy}.csv"
+BAN_STORE = ROOT / "store" / "ban.json"
+
+
+def get_ban_list(path: str) -> tuple[str, list[str]] | int | None:
+    """(trade date, symbols); 404 if NSE has no such file; None if it couldn't be read (try again next run)."""
+    res = None
+    for host in HOSTS:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(host + path, headers=HEADERS), timeout=60) as r:
+                got = ban.parse_ban_list(r.read().decode("utf-8", "replace"))
+            if got:
+                return got
+        except urllib.error.HTTPError as e:
+            res = 404 if e.code == 404 else res
+        except Exception:  # network errors, timeouts
+            pass
+    return res
+
+
+def fetch_bans(days: int, out: Path, today: date | None = None) -> None:
+    """Ban lists of the last `days` weekdays (only the ones not saved yet) into store/ban.json, then the
+    end-of-day SPAN files whose deltas the banned stocks are compared with, if build.py hasn't saved them."""
+    today = today or date.today()
+    store = ban.load_store(BAN_STORE)
+    lists = store["lists"]
+    got = get_ban_list(BAN_LATEST_PATH)
+    if isinstance(got, tuple):
+        lists[got[0]] = got[1]
+    d, n = today, 0
+    while n < days:
+        if d.weekday() < 5:
+            n += 1
+            iso = d.isoformat()
+            if iso not in lists:
+                got = get_ban_list(BAN_PATH.format(dmy=d.strftime("%d%m%Y")))
+                if isinstance(got, tuple) and got[0] == iso:
+                    lists[iso] = got[1]
+                elif got == 404 and d < today:
+                    lists[iso] = None  # holiday
+                time.sleep(0.5)
+        oldest = d.isoformat()
+        d -= timedelta(days=1)
+    store["lists"] = {k: v for k, v in lists.items() if k >= oldest}
+    ban.save_store(BAN_STORE, store)
+    latest = latest_span_day(out)
+    bans = ban.current_bans(store["lists"], latest.isoformat()) if latest else None
+    if bans:
+        print(f"F&O ban list for {bans['tradeDate']}: {', '.join(s['sym'] for s in bans['scrips']) or 'none'}")
+    for day in sorted(ban.missing(store, bans)):
+        dest = out / f"nsccl.{day.replace('-', '')}.s.zip"
+        if not any(out.glob(f"nsccl.{day.replace('-', '')}.s.*")):
+            print(f"{dest.name} (deltas for the ban page): "
+                  f"{get_any(SPAN_PATH.format(ymd=day.replace('-', ''), snap='s'), dest)}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--date")
@@ -273,6 +333,7 @@ def main():
         fetch_corp_actions(out, 5)
 
     if a.lots:
+        fetch_bans(int(load_config().get("history_days", 25)), out)
         fetch_exposure(p(a.date) if a.date else date.today(), out)
         fetch_contract_elm(p(a.date) if a.date else date.today(), out)
         print("fo_mktlots.csv:", get_any(LOTS_PATH, out / "fo_mktlots.csv"))

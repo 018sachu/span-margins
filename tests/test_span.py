@@ -884,6 +884,52 @@ class ShortfallTests(unittest.TestCase):
         self.assertEqual(next(x for x in beyond["rows"] if x["i"] == 1)["cut"], 41 * 500)
 
 
+class BanTests(unittest.TestCase):
+    """F&O ban list: since when a stock is in it, and the deltas it's compared with."""
+
+    def test_list_and_start_of_ban(self):
+        from span import ban
+        self.assertEqual(ban.parse_ban_list("Securities in Ban For Trade Date 08-DEC-2026:\n1,KAYNES\n2,AMBUJACEM\n"),
+                         ("2026-12-08", ["AMBUJACEM", "KAYNES"]))
+        self.assertEqual(ban.parse_ban_list("Securities in Ban For Trade Date 09-DEC-2026: NIL\n"), ("2026-12-09", []))
+        self.assertIsNone(ban.parse_ban_list("<!DOCTYPE html><html>"))
+        lists = {"2026-12-01": ["OLD", "BACK"], "2026-12-02": ["OLD"], "2026-12-03": None,  # 3 Dec: holiday
+                 "2026-12-04": ["OLD", "BACK"], "2026-12-07": ["OLD", "BACK", "NEW"]}
+        b = ban.current_bans(lists, "2026-12-07")
+        got = {s["sym"]: (s["since"], s["sinceKnown"], s["base"], s["prev"]) for s in b["scrips"]}
+        self.assertEqual(got, {"OLD": ("2026-12-01", False, None, "2026-12-04"),
+                               "BACK": ("2026-12-04", True, "2026-12-02", "2026-12-04"),  # left and came back
+                               "NEW": ("2026-12-07", True, "2026-12-04", "2026-12-04")})
+        self.assertEqual(ban.needed(b), {"2026-12-02": {"BACK"}, "2026-12-04": {"OLD", "BACK", "NEW"}})
+        self.assertEqual(ban.contract_key("C", "20261229", 2750.0), "C|20261229|2750")
+        self.assertEqual(ban.contract_key("P", "20261229", 292.5), "P|20261229|292.5")
+
+    def test_build_writes_delta_comparison(self):
+        from span import ban
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "raw").mkdir()
+            shutil.copy(FIXTURE, tmp / "raw" / FIXTURE.name)
+            rel = parse_span(FIXTURE)["underlyings"]["RELIANCE"]
+            was = ban.deltas_of(rel)
+            o = rel["options"][0] if rel["options"] else None
+            key = ban.contract_key(o["o"], o["pe"], o["k"]) if o else ban.contract_key("F", rel["futures"][0]["pe"])
+            was["d"][key] -= 0.1
+            ban.save_store(tmp / "store" / "ban.json", {
+                "lists": {"2026-11-25": [], "2026-11-26": [], "2026-11-27": ["RELIANCE"]},
+                "deltas": {"2026-11-26": {"RELIANCE": was}, "2026-11-20": {"GONE": was}}})
+            build(tmp / "raw", api=tmp / "api", store=tmp / "store")
+            b = json.loads((tmp / "api" / "ban.json").read_text())
+            s = b["scrips"][0]
+            self.assertEqual((b["tradeDate"], s["sym"], s["since"], s["base"]["date"], s["prev"]["date"]),
+                             ("2026-11-27", "RELIANCE", "2026-11-27", "2026-11-26", "2026-11-26"))
+            self.assertEqual(len(s["deltas"]), len(rel["futures"]) + len(rel["options"]))
+            self.assertAlmostEqual(s["deltas"][key][0], was["d"][key])
+            self.assertEqual(list(ban.load_store(tmp / "store" / "ban.json")["deltas"]), ["2026-11-26"])  # unneeded day dropped
+        finally:
+            shutil.rmtree(tmp)
+
+
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
         tmp = Path(tempfile.mkdtemp())
