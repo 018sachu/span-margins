@@ -1476,15 +1476,14 @@ async function dataPage() {
 }
 
 // ------------------------------------------------------------------ boot
-const themeLabel = () => ((b)=>{const d=document.documentElement.dataset.theme==="dark";const t=d?"Switch to light mode":"Switch to dark mode";b.setAttribute("aria-label",t);b.title=t;})($("#themeBtn"));
-themeLabel();
+const themeLabel = (b) => { const t = document.documentElement.dataset.theme === "dark" ? "Switch to light mode" : "Switch to dark mode"; b.setAttribute("aria-label", t); b.title = t; };
+themeLabel($("#themeBtn"));
 $("#themeBtn").onclick = () => {
-  const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = t;
-  themeLabel();
-  try { localStorage.setItem("span-theme", t); } catch {}
+  window.nsTheme.set(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  themeLabel($("#themeBtn"));
   route();
 };
+document.addEventListener("ns-theme", () => { themeLabel($("#themeBtn")); route(); });
 // exchange switch: reloads the page with ?ex=..., keeping the page you're on (not an NSE-only symbol)
 document.querySelectorAll("#exSw button").forEach((b) => {
   b.classList.toggle("on", b.dataset.ex === EX);
