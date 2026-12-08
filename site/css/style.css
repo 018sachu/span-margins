@@ -213,11 +213,8 @@ footer { border-top: 1px solid var(--line); padding-top: 26px; padding-bottom: 4
 label.drop, .drop { font: 13px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--accent); }
 label.drop span, .drop .muted { color: var(--dim); }
 
-/* suite bar: back to nextsession.in and across to the other tools */
-.suite { border-bottom: 1px solid var(--line); font: 12px/1 var(--mono); letter-spacing: .02em; background: var(--bg); }
-.suite .in { max-width: none; margin: 0 auto; padding: 10px 32px; display: flex; justify-content: space-between; gap: 16px; }
-.suite a { color: var(--dim); text-decoration: none; }
-.suite a:hover { color: var(--accent); text-decoration: none; }
-.suite a[aria-current] { color: var(--ink); }
-.suite span { display: flex; gap: 18px; }
-@media (max-width: 700px) { .suite .in { padding: 9px 16px; } }
+/* Next Session logo at the left of the header: back to nextsession.in */
+.home { display: flex; align-items: center; flex: none; padding-right: 18px; margin-right: -10px; border-right: 1px solid var(--line); align-self: center; height: 28px; }
+.home svg { display: block; transition: transform .2s; }
+.home:hover svg { transform: scale(1.06); }
+@media (max-width: 760px) { .home { padding-right: 12px; margin-right: 0; } .home + * { margin-right: auto; } }
