@@ -655,12 +655,12 @@ async function renderPositions() {
   const moved = S.prevTotal != null ? req - S.prevTotal : 0;
   S.prevTotal = null;
 
+  if (deltaView()) return renderDeltaView();
   if (!active.length) {
-    $("#result").innerHTML = `<div class="muted" style="font-size:13px">${deltaView() ? "Net delta" : "Margin required"}</div><div class="total">${deltaView() ? "0" : inr(0)}</div>
-      <p class="muted">No positions ticked. Tick a position to include it in the ${deltaView() ? "net delta" : "margin"}.</p>`;
+    $("#result").innerHTML = `<div class="muted" style="font-size:13px">Margin required</div><div class="total">${inr(0)}</div>
+      <p class="muted">No positions ticked. Tick a position to include it in the margin.</p>`;
     return;
   }
-  if (deltaView()) return renderDeltaView(active);
   // a spread's charge as a share of its far leg's price, for the label (NSE: 1.75% index, 2.2% stock)
   const legPriceOf = (u, x) => legPrice(S.contracts[u.underlying], [...x.legs].sort().at(-1));
   const solo = active.reduce((s, p) => s + need(portfolioMargin(S.contracts, [p], cfg)), 0);
@@ -712,52 +712,121 @@ async function renderPositions() {
 }
 
 // ------------------------------------------------------------------ calculator: delta view
-// The Delta chip of the "Reduce delta?" card swaps the margin card for this: each underlying's net delta
-// in the day's begin-of-day SPAN file and in the latest one, and each position's delta in both.
+// The Delta chip of the "Reduce delta?" card swaps the margin card for this. For each underlying it compares
+// the start of the day (BOD positions × deltas in the day's begin-of-day SPAN file) with now (current
+// positions × deltas in the latest file), and splits the change into what the deltas' moves did and what
+// the day's trades did. BOD positions are the current ones until the user enters them (per underlying,
+// kept for the day in this browser): useful for a stock in the F&O ban.
 const deltaView = () => sfGet("mode") === "delta";
-async function renderDeltaView(active) {
-  const B = S.meta.bod, L = S.meta.latest;
-  const syms = [...new Set(active.map((p) => p.u))];
+const BODPOS_KEY = `span-bod-positions-${EX}`;
+const posKey = (p) => `${p.u}|${p.kind}|${p.pe}|${p.kind === "F" ? "" : Number(p.k)}`;
+// {date, syms: {SYM: {contract key: quantity}}}; entries from an earlier day are dropped
+function bodPositions() {
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(BODPOS_KEY) || "null"); } catch {}
+  return v && v.date === S.meta.latest.date && v.syms ? v : { date: S.meta.latest.date, syms: {} };
+}
+const saveBodPositions = (v) => { try { localStorage.setItem(BODPOS_KEY, JSON.stringify(v)); } catch {} };
+
+async function renderDeltaView() {
+  const B = S.meta.bod, L = S.meta.latest, bp = bodPositions();
+  // a contract held at BOD but since removed from the list still counts: rebuild it from its key
+  const fromKey = (key) => { const [u, kind, pe, k] = key.split("|"); return { u, kind, pe, k: kind === "F" ? null : Number(k), qty: 0, off: true, lot: lotFor(u, pe) || 1 }; };
+  const rowsOf = (sym) => {
+    const list = S.positions.filter((p) => p.u === sym), have = new Set(list.map(posKey));
+    return [...list, ...Object.keys(bp.syms[sym] || {}).filter((k) => !have.has(k)).map(fromKey)];
+  };
+  const syms = [...new Set([...S.positions.map((p) => p.u), ...Object.keys(bp.syms)])];
   // both files, whichever one the SPAN file switch shows. No BOD file: the latest is the day's first file.
   await Promise.all(syms.flatMap((sym) => [loadContracts(contractCache.latest, false, sym),
     B && loadContracts(contractCache.bod, true, sym)].filter(Boolean).map((x) => x.catch(() => null))));
   if (!deltaView() || !$("#result")) return; // switched back to Margin ₹ while loading
   const bodC = B ? contractCache.bod : contractCache.latest, latC = contractCache.latest;
   const lbl = (f) => `${esc(f.label || SNAP[f.snap] || f.snap)}${f.date !== L.date ? ` · ${iso2date(f.date)}` : ""}`;
-  const net = (list, cache) => list.reduce((t, p) => { const d = posContract(p, cache)?.d; return t == null || d == null ? null : t + p.qty * d; }, 0);
-  const chgUnits = (a, b) => {
-    if (a == null || b == null) return '<span class="muted">–</span>';
-    const x = Math.round(a) - Math.round(b);
+  const pill = (x) => {
+    if (x == null) return '<span class="muted">–</span>';
+    x = Math.round(x) || 0;
     return x ? `<span class="dchg ${x > 0 ? "gain" : "loss"}">${x > 0 ? "▲ " : "▼ "}${units(x)}</span>` : `<span class="muted">0</span>`;
   };
-  const saved = sfGet("dsym"), pick = syms.includes(saved) ? saved : syms.find(banOf) || syms[0];
-  const list = (sym) => active.filter((p) => p.u === sym);
-  const nb = net(list(pick), bodC), nl = net(list(pick), latC);
-  const cell = (d, qty) => (d == null ? '<span class="muted">–</span>' : `${num(d, 4)}<div class="posd">${units(qty * d)}</div>`);
-  const block = (sym) => {
-    const ps = list(sym), b = net(ps, bodC), l = net(ps, latC);
-    return `<div class="kv" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}</div><div class="v"></div></div>
-    <div class="scroll"><table class="compact" style="font-size:13px"><tr><th>Contract</th><th class="num">BOD</th><th class="num">Latest</th><th class="num" title="Latest less BOD: position delta (units), and below it delta per unit">Change</th></tr>
-    ${ps.map((p) => {
-      const db = posContract(p, bodC)?.d, dl = posContract(p, latC)?.d;
-      return `<tr><td class="ct" style="white-space:normal"><span class="side ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "B" : "S"}</span>${posLabel(p).slice(esc(p.u).length + 1)}<div class="posd">${p.lot > 1 ? `${p.lots} × ${p.lot}` : `${Math.abs(p.qty)} units`}</div></td>
-        <td class="num">${cell(db, p.qty)}</td><td class="num">${cell(dl, p.qty)}</td>
-        <td class="num">${chgUnits(dl == null ? null : p.qty * dl, db == null ? null : p.qty * db)}<div class="posd" title="Change in delta per unit">${dl == null || db == null ? "" : signed(dl - db, 4)}</div></td></tr>`;
-    }).join("")}
-    <tr><td><b>Net delta</b> <span class="muted">(units)</span></td><td class="num"><b>${b == null ? "–" : units(b)}</b></td><td class="num"><b>${l == null ? "–" : units(l)}</b></td><td class="num">${chgUnits(l, b)}</td></tr></table></div>
-    ${banBox(sym, ps)}`;
+  // one underlying's numbers: BOD and latest quantity and delta per row, the two net deltas and the split
+  const calc = (sym) => {
+    const set = bp.syms[sym];
+    const rows = rowsOf(sym).map((p) => {
+      const lq = p.off ? 0 : p.qty, bq = set ? (set[posKey(p)] ?? 0) : lq;
+      return { p, bq, lq, db: posContract(p, bodC)?.d, dl: posContract(p, latC)?.d };
+    });
+    const sum = (f) => rows.reduce((t, r) => { const v = f(r); return t == null || v == null ? null : t + v; }, 0);
+    const times = (q, d) => (q ? (d == null ? null : q * d) : 0);
+    // whole units, so the change is exactly the difference of the two totals shown, and its parts add up to it
+    const R = (x) => (x == null ? null : Math.round(x) || 0);
+    const bod = R(sum((r) => times(r.bq, r.db))), lat = R(sum((r) => times(r.lq, r.dl)));
+    const change = bod == null || lat == null ? null : lat - bod;
+    // no trades gives exactly 0 here, so all of the change shows as the deltas' moves
+    const trades = R(sum((r) => times(r.lq - r.bq, r.dl)));
+    return { set, rows, bod, lat, change, trades, moves: change == null || trades == null ? null : change - trades };
   };
+  const lotsOf = (r, q) => { const lot = r.p.lot || lotFor(r.p.u, r.p.pe) || 1; return { n: q / lot, lot }; };
+  const rowChange = (r) => {
+    const u = (q, d) => (q ? (d == null ? null : Math.round(q * d)) : 0), a = u(r.lq, r.dl), b = u(r.bq, r.db);
+    return a == null || b == null ? null : a - b;
+  };
+  const fmtLots = (x) => `${x > 0 ? "+" : ""}${num(x, x % 1 ? 2 : 0)}`;
+  const saved = sfGet("dsym"), pick = syms.includes(saved) ? saved : syms.find(banOf) || syms[0];
+  const block = (sym) => {
+    const c = calc(sym);
+    return `<div class="kv" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}</div><div class="v"></div></div>
+    <div class="scroll"><table class="compact dtab" style="font-size:13px"><tr><th>Contract</th>
+      <th class="num" title="Lots held at the start of the day (minus = sold) and quantity × BOD delta">BOD lots</th><th class="num" title="Lots now, from Positions (minus = sold; a position switched off counts as 0) and quantity × latest delta">Now lots</th><th class="num" title="Now less BOD: position delta (units), and below it delta per unit">Change</th></tr>
+    ${c.rows.map((r) => {
+      const b = lotsOf(r, r.bq), l = lotsOf(r, r.lq), unit = (q, d) => (q ? (d == null ? "–" : units(q * d)) : "0");
+      return `<tr><td class="ct" style="white-space:normal">${posLabel(r.p).slice(esc(r.p.u).length + 1)}<div class="posd">${b.lot > 1 ? `lot ${b.lot}` : "units"}${r.db != null && r.dl != null ? ` · Δ ${num(r.db, 4)} → ${num(r.dl, 4)}` : ""}</div></td>
+        <td class="num"><input type="number" class="lotin bodin" data-k="${esc(posKey(r.p))}" data-lot="${b.lot}" step="1" value="${num(b.n, b.n % 1 ? 2 : 0).replace(/,/g, "")}" aria-label="BOD lots of ${esc(posLabel(r.p))}, minus for sold" title="Lots at the start of the day: minus for sold, 0 if you had none"><div class="posd">${unit(r.bq, r.db)}</div></td>
+        <td class="num">${fmtLots(l.n)}<div class="posd">${unit(r.lq, r.dl)}</div></td>
+        <td class="num">${pill(rowChange(r))}<div class="posd" title="Change in delta per unit">${r.dl == null || r.db == null ? "" : signed(r.dl - r.db, 4)}</div></td></tr>`;
+    }).join("")}
+    <tr><td><b>Net delta</b> <span class="muted">(units)</span></td><td class="num"><b>${c.bod == null ? "–" : units(c.bod)}</b></td><td class="num"><b>${c.lat == null ? "–" : units(c.lat)}</b></td><td class="num">${pill(c.change)}</td></tr></table></div>
+    <div class="toolbar" style="margin:8px 0 0;gap:8px;justify-content:space-between;align-items:center">
+      <span class="hint" style="margin:0">${c.set ? "<b>BOD lots entered</b> for today." : "BOD lots = lots now (no trades entered). Type the start-of-day lots if you traded today."}</span>
+      <span style="white-space:nowrap">${c.set ? `<button class="ghost bodclr" data-s="${esc(sym)}" style="font-size:13px" title="Forget the BOD lots entered for ${esc(sym)}">Reset</button>` : ""}<button class="ghost bodcopy" data-s="${esc(sym)}" style="font-size:13px" title="Take the lots now as ${esc(sym)}'s BOD lots, e.g. before you start trading">BOD = now</button></span></div>
+    ${banBox(sym, S.positions.filter((p) => p.u === sym && !p.off))}`;
+  };
+  const c = calc(pick), closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
   $("#result").innerHTML = `
-    <div class="muted" style="font-size:13px">Net delta · ${esc(pick)} <span title="Quantity × delta, added over all positions switched on (a future's delta is 1)">(units)</span>${active.length < S.positions.length ? ` · ${active.length} of ${S.positions.length} positions ticked` : ""}</div>
-    <div class="total">${nl == null ? "–" : units(nl)}</div>
+    <div class="muted" style="font-size:13px">Net delta now · ${esc(pick)} <span title="Quantity × delta, added over the positions switched on (a future's delta is 1)">(units)</span></div>
+    <div class="total">${c.lat == null ? "–" : units(c.lat)}</div>
     <div class="kv">
-      <div title="${B ? esc(B.source) : "No separate begin-of-day file yet"}">BOD · ${B ? lbl(B) : "same as latest"}</div><div class="v">${nb == null ? "–" : units(nb)}</div>
-      <div title="${esc(L.source)}">Latest · ${lbl(L)}</div><div class="v">${nl == null ? "–" : units(nl)}</div>
-      <div><b>Change since BOD</b></div><div class="v">${chgUnits(nl, nb)}</div>
+      <div title="${B ? esc(B.source) : "No separate begin-of-day file yet"}">BOD · positions at start × ${B ? lbl(B) : "latest"} delta</div><div class="v">${c.bod == null ? "–" : units(c.bod)}</div>
+      <div title="${esc(L.source)}">Now · positions now × ${lbl(L)} delta</div><div class="v">${c.lat == null ? "–" : units(c.lat)}</div>
+      <div><b>Change since BOD</b></div><div class="v">${pill(c.change)}</div>
+      <div class="sub" title="BOD lots × (latest delta − BOD delta): what the market did to the delta you started with">from deltas moving</div><div class="v sub">${pill(c.moves)}</div>
+      <div class="sub" title="(lots now − BOD lots) × latest delta: what today's trades added or took away">from today's trades</div><div class="v sub">${pill(c.trades)}</div>
+      ${closer == null ? "" : `<div class="banbox${closer > 0 ? " on" : ""}">${closer < 0 ? `<b>▼ Closer to zero by ${num(-closer, 0)}</b> than at BOD.` : closer > 0 ? `<b>▲ Further from zero by ${num(closer, 0)}</b> than at BOD.${banOf(pick) ? " In the F&amp;O ban, trades must bring the net delta closer to zero." : ""}` : "Same distance from zero as at BOD."}</div>`}
     </div>
     ${[pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
-    <p class="hint" style="margin-top:18px">Delta per unit from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). Below each, quantity × delta. ${
-      B ? "" : "No separate begin-of-day file yet: the latest file is the day's first, so there's no change to show. "}The SPAN file switch at the top doesn't change this view. Switch to <b>Margin ₹</b> to see the margin.</p>`;
+    <p class="hint" style="margin-top:18px">Deltas from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). ${
+      B ? "" : "No separate begin-of-day file yet: the latest file is the day's first, so deltas haven't moved. "}A position you closed today: keep it in Positions switched off (now 0 lots) and type its BOD lots here. BOD lots are kept in this browser for today only. The SPAN file switch at the top doesn't change this view. Switch to <b>Margin ₹</b> to see the margin.</p>`;
+
+  const r = $("#result");
+  r.querySelectorAll(".bodin").forEach((x) => (x.onchange = () => {
+    const v = bodPositions(), [sym] = x.dataset.k.split("|");
+    if (!v.syms[sym]) v.syms[sym] = Object.fromEntries(calc(sym).rows.filter((q) => q.lq).map((q) => [posKey(q.p), q.lq]));
+    const q = Math.round((Number(x.value) || 0) * Number(x.dataset.lot));
+    if (q) v.syms[sym][x.dataset.k] = q; else delete v.syms[sym][x.dataset.k];
+    saveBodPositions(v);
+    renderDeltaView();
+  }));
+  r.querySelectorAll(".bodcopy").forEach((x) => (x.onclick = () => {
+    const v = bodPositions();
+    v.syms[x.dataset.s] = Object.fromEntries(S.positions.filter((p) => p.u === x.dataset.s && !p.off).map((p) => [posKey(p), p.qty]));
+    saveBodPositions(v);
+    renderDeltaView();
+  }));
+  r.querySelectorAll(".bodclr").forEach((x) => (x.onclick = () => {
+    const v = bodPositions();
+    delete v.syms[x.dataset.s];
+    saveBodPositions(v);
+    renderDeltaView();
+  }));
 }
 
 // ------------------------------------------------------------------ shortfall: which positions to cut
