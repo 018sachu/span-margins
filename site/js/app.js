@@ -152,8 +152,8 @@ const need = (r) => r.total - r.premiumPaid;
 const posLabel = (p) => `${esc(p.u)} ${pe2date(p.pe)}${isBse(p.u, p.pe) ? " (BSE)" : ""} ${p.kind === "F" ? "FUT" : strk(p.k) + (p.kind === "C" ? " CE" : " PE")}`;
 // NSE nets long option value across underlyings (also before the data's meta carries the setting)
 const marginCfg = () => ({ portfolio_option_value: !MCX, ...S.meta.config });
-const posContract = (p) => {
-  const c = S.contracts[p.u];
+const posContract = (p, cache = S.contracts) => {
+  const c = cache[p.u];
   return c && (p.kind === "F" ? c.futures.find((f) => f.pe === p.pe) : c.options.find((o) => o.pe === p.pe && o.o === p.kind && o.k === p.k));
 };
 // ---- F&O ban (NSE): api ban.json has each banned stock's SPAN deltas before the ban and at the previous close
@@ -173,12 +173,24 @@ const deltaChg = (now, then) => {
 // net delta of positions in one stock: now, and with the deltas from before the ban (null if a contract wasn't listed then)
 const netDelta = (list, b) => ({
   now: list.reduce((t, p) => t + p.qty * (posContract(p)?.d ?? 0), 0),
-  base: b?.base ? list.filter(posContract).reduce((t, p) => {
+  base: b?.base ? list.filter((p) => posContract(p)).reduce((t, p) => {
     const d = b.deltas[banKey(p.kind, p.pe, p.k)]?.[0];
     return t == null || d == null ? null : t + p.qty * d;
   }, 0) : null,
 });
 const units = (x) => { const r = Math.round(x) || 0; return `${r > 0 ? "+" : ""}${num(r, 0)}`; };
+// a stock in the F&O ban: its positions' net delta before the ban and now, highlighted if it moved
+function banBox(sym, list) {
+  const b = banOf(sym);
+  if (!b) return "";
+  const n = netDelta(list, b), now = Math.round(n.now), was = n.base == null ? null : Math.round(n.base);
+  const c = was == null ? 0 : Math.abs(now) - Math.abs(was), flip = was != null && now * was < 0;
+  return `<div class="banbox${c || flip ? " on" : ""}"><b>In F&amp;O ban</b> ${banSince(b)}. ${was == null
+    ? "Some of these contracts have no delta from before the ban, so there's nothing to compare with."
+    : `Net delta of these same positions: <b>${units(was)}</b> before the ban (${iso2date(b.base.date)}), <b>${units(now)}</b> now. ${
+      flip ? "<b>It has changed sign</b> because the contracts' deltas moved." : c ? `<b>${c > 0 ? "▲ Larger" : "▼ Smaller"} by ${num(Math.abs(c), 0)}</b> because the contracts' deltas moved.` : "No change."}`}
+    <div class="muted">During the ban, trades must bring the net delta closer to zero by the end of the day. <a href="#/ban/${encodeURIComponent(sym)}">Delta by contract →</a></div></div>`;
+}
 // Shortfall planner settings shared by its page and the calculator's card: "margin" (rupees) or "delta" (net delta units)
 const sfKey = (k) => `span-shortfall-${k}-${EX}`;
 const sfGet = (k) => { try { return localStorage.getItem(sfKey(k)) || ""; } catch { return ""; } };
@@ -282,8 +294,8 @@ async function calculatorPage() {
       : "Finds which positions to cut to free that amount, nearest expiry and OTM shorts first.";
     try { $("#qAmt").value = d ? sfGet("damt") : localStorage.getItem(`span-shortfall-${EX}`) || ""; } catch {}
   };
-  document.querySelectorAll("#qMode button").forEach((x) => (x.onclick = () => { qSave(); qMode = x.dataset.m; sfSet("mode", qMode); drawQuick(); }));
-  $("#qSym").onchange = (e) => sfSet("dsym", e.target.value);
+  document.querySelectorAll("#qMode button").forEach((x) => (x.onclick = () => { qSave(); qMode = x.dataset.m; sfSet("mode", qMode); drawQuick(); renderPositions(); }));
+  $("#qSym").onchange = (e) => { sfSet("dsym", e.target.value); if (deltaView()) renderPositions(); };
   drawQuick();
   const goShortfall = () => {
     qSave();
@@ -597,7 +609,7 @@ async function renderPositions() {
   if (!t) return;
   if (!S.positions.length) {
     t.innerHTML = `<tr><td class="empty">No positions yet. Add one above. ${MCX ? "Try a short GOLD future, then add a long GOLD call and watch the margin drop." : "Try a short NIFTY straddle, then add a long put and watch the margin drop."}</td></tr>`;
-    $("#result").innerHTML = `<div class="muted">Margin appears here.</div>`;
+    $("#result").innerHTML = `<div class="muted">${deltaView() ? "Net delta" : "Margin"} appears here.</div>`;
     fillDeltaSyms($("#qSym"));
     return;
   }
@@ -644,10 +656,11 @@ async function renderPositions() {
   S.prevTotal = null;
 
   if (!active.length) {
-    $("#result").innerHTML = `<div class="muted" style="font-size:13px">Margin required</div><div class="total">${inr(0)}</div>
-      <p class="muted">No positions ticked. Tick a position to include it in the margin.</p>`;
+    $("#result").innerHTML = `<div class="muted" style="font-size:13px">${deltaView() ? "Net delta" : "Margin required"}</div><div class="total">${deltaView() ? "0" : inr(0)}</div>
+      <p class="muted">No positions ticked. Tick a position to include it in the ${deltaView() ? "net delta" : "margin"}.</p>`;
     return;
   }
+  if (deltaView()) return renderDeltaView(active);
   // a spread's charge as a share of its far leg's price, for the label (NSE: 1.75% index, 2.2% stock)
   const legPriceOf = (u, x) => legPrice(S.contracts[u.underlying], [...x.legs].sort().at(-1));
   const solo = active.reduce((s, p) => s + need(portfolioMargin(S.contracts, [p], cfg)), 0);
@@ -658,16 +671,8 @@ async function renderPositions() {
     .map(([k, label]) => `<div class="${cls}">${label}</div><div class="v ${cls}">${inr(x[k])}</div>`).join("");
   // net delta per underlying; for a stock in the F&O ban, its change since the ban began, highlighted
   const deltaLines = (sym) => {
-    const b = banOf(sym), n = netDelta(active.filter((p) => p.u === sym), b);
-    const line = `<div class="sub" title="Quantity × delta, added over all positions switched on in ${esc(sym)} (a future's delta is 1)">Net delta (units)</div><div class="v sub">${units(n.now)}</div>`;
-    if (!b) return line;
-    const now = Math.round(n.now), was = n.base == null ? null : Math.round(n.base);
-    const c = was == null ? 0 : Math.abs(now) - Math.abs(was), flip = was != null && now * was < 0;
-    return `${line}<div class="banbox${c || flip ? " on" : ""}"><b>In F&amp;O ban</b> ${banSince(b)}. ${was == null
-      ? "Some of these contracts have no delta from before the ban, so there's nothing to compare with."
-      : `Net delta of these same positions: <b>${units(was)}</b> before the ban (${iso2date(b.base.date)}), <b>${units(now)}</b> now. ${
-        flip ? "<b>It has changed sign</b> because the contracts' deltas moved." : c ? `<b>${c > 0 ? "▲ Larger" : "▼ Smaller"} by ${num(Math.abs(c), 0)}</b> because the contracts' deltas moved.` : "No change."}`}
-      <div class="muted">During the ban, trades must bring the net delta closer to zero by the end of the day. <a href="#/ban/${encodeURIComponent(sym)}">Delta by contract →</a></div></div>`;
+    const list = active.filter((p) => p.u === sym);
+    return `<div class="sub" title="Quantity × delta, added over all positions switched on in ${esc(sym)} (a future's delta is 1)">Net delta (units)</div><div class="v sub">${units(netDelta(list).now)}</div>${banBox(sym, list)}`;
   };
   const shown = new Set(); // an underlying expiring today has two blocks: show its delta once
   const rows = r.byUnderlying.map((u) => `
@@ -704,6 +709,55 @@ async function renderPositions() {
         ? `Estimate from MCX's SPAN file, with ELM, tender, additional, special${S.meta.includeDelivery ? " and delivery" : ""} margins from MCX's daily margin file (<code>${esc(S.meta.marginFile)}</code>), at least its Initial Margin % on outright futures. These % margins are charged on ${(useBod() ? S.meta.bodBhavFile : S.meta.bhavFile) ? `closing prices in MCX's bhavcopy (<code>${esc(useBod() ? S.meta.bodBhavFile : S.meta.bhavFile)}</code>)` : "the SPAN file's prices (no bhavcopy loaded)"}. Not included: credits between related commodities (e.g. GOLD vs GOLDM). Brokers may add their own buffers.`
         : "Estimate from MCX's SPAN file. MCX's daily margin file wasn't loaded, so ELM is a flat rate and tender, additional, special and delivery margins are missing. Brokers may add their own buffers.")
       : `Estimate from NSE's SPAN file${S.meta.contractElmFile ? ", with each contract's ELM from NSE's contract-wise ELM file (higher for far out-of-the-money options and on expiry day)" : ""}. Brokers may add extra margin (peak-margin buffers, their own risk add-ons).`}</p>`;
+}
+
+// ------------------------------------------------------------------ calculator: delta view
+// The Delta chip of the "Reduce delta?" card swaps the margin card for this: each underlying's net delta
+// in the day's begin-of-day SPAN file and in the latest one, and each position's delta in both.
+const deltaView = () => sfGet("mode") === "delta";
+async function renderDeltaView(active) {
+  const B = S.meta.bod, L = S.meta.latest;
+  const syms = [...new Set(active.map((p) => p.u))];
+  // both files, whichever one the SPAN file switch shows. No BOD file: the latest is the day's first file.
+  await Promise.all(syms.flatMap((sym) => [loadContracts(contractCache.latest, false, sym),
+    B && loadContracts(contractCache.bod, true, sym)].filter(Boolean).map((x) => x.catch(() => null))));
+  if (!deltaView() || !$("#result")) return; // switched back to Margin ₹ while loading
+  const bodC = B ? contractCache.bod : contractCache.latest, latC = contractCache.latest;
+  const lbl = (f) => `${esc(f.label || SNAP[f.snap] || f.snap)}${f.date !== L.date ? ` · ${iso2date(f.date)}` : ""}`;
+  const net = (list, cache) => list.reduce((t, p) => { const d = posContract(p, cache)?.d; return t == null || d == null ? null : t + p.qty * d; }, 0);
+  const chgUnits = (a, b) => {
+    if (a == null || b == null) return '<span class="muted">–</span>';
+    const x = Math.round(a) - Math.round(b);
+    return x ? `<span class="dchg ${x > 0 ? "gain" : "loss"}">${x > 0 ? "▲ " : "▼ "}${units(x)}</span>` : `<span class="muted">0</span>`;
+  };
+  const saved = sfGet("dsym"), pick = syms.includes(saved) ? saved : syms.find(banOf) || syms[0];
+  const list = (sym) => active.filter((p) => p.u === sym);
+  const nb = net(list(pick), bodC), nl = net(list(pick), latC);
+  const cell = (d, qty) => (d == null ? '<span class="muted">–</span>' : `${num(d, 4)}<div class="posd">${units(qty * d)}</div>`);
+  const block = (sym) => {
+    const ps = list(sym), b = net(ps, bodC), l = net(ps, latC);
+    return `<div class="kv" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}</div><div class="v"></div></div>
+    <div class="scroll"><table class="compact" style="font-size:13px"><tr><th>Contract</th><th class="num">BOD</th><th class="num">Latest</th><th class="num" title="Latest less BOD: position delta (units), and below it delta per unit">Change</th></tr>
+    ${ps.map((p) => {
+      const db = posContract(p, bodC)?.d, dl = posContract(p, latC)?.d;
+      return `<tr><td class="ct" style="white-space:normal"><span class="side ${p.qty > 0 ? "b" : "s"}">${p.qty > 0 ? "B" : "S"}</span>${posLabel(p).slice(esc(p.u).length + 1)}<div class="posd">${p.lot > 1 ? `${p.lots} × ${p.lot}` : `${Math.abs(p.qty)} units`}</div></td>
+        <td class="num">${cell(db, p.qty)}</td><td class="num">${cell(dl, p.qty)}</td>
+        <td class="num">${chgUnits(dl == null ? null : p.qty * dl, db == null ? null : p.qty * db)}<div class="posd" title="Change in delta per unit">${dl == null || db == null ? "" : signed(dl - db, 4)}</div></td></tr>`;
+    }).join("")}
+    <tr><td><b>Net delta</b> <span class="muted">(units)</span></td><td class="num"><b>${b == null ? "–" : units(b)}</b></td><td class="num"><b>${l == null ? "–" : units(l)}</b></td><td class="num">${chgUnits(l, b)}</td></tr></table></div>
+    ${banBox(sym, ps)}`;
+  };
+  $("#result").innerHTML = `
+    <div class="muted" style="font-size:13px">Net delta · ${esc(pick)} <span title="Quantity × delta, added over all positions switched on (a future's delta is 1)">(units)</span>${active.length < S.positions.length ? ` · ${active.length} of ${S.positions.length} positions ticked` : ""}</div>
+    <div class="total">${nl == null ? "–" : units(nl)}</div>
+    <div class="kv">
+      <div title="${B ? esc(B.source) : "No separate begin-of-day file yet"}">BOD · ${B ? lbl(B) : "same as latest"}</div><div class="v">${nb == null ? "–" : units(nb)}</div>
+      <div title="${esc(L.source)}">Latest · ${lbl(L)}</div><div class="v">${nl == null ? "–" : units(nl)}</div>
+      <div><b>Change since BOD</b></div><div class="v">${chgUnits(nl, nb)}</div>
+    </div>
+    ${[pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
+    <p class="hint" style="margin-top:18px">Delta per unit from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). Below each, quantity × delta. ${
+      B ? "" : "No separate begin-of-day file yet: the latest file is the day's first, so there's no change to show. "}The SPAN file switch at the top doesn't change this view. Switch to <b>Margin ₹</b> to see the margin.</p>`;
 }
 
 // ------------------------------------------------------------------ shortfall: which positions to cut
