@@ -227,3 +227,6 @@ label.drop span, .drop .muted { color: var(--dim); }
 :root[data-theme=dark] .tt .moon{display:none}
 :root[data-theme=dark] .tt .sun{display:block}
 @media (max-width: 760px) { .top { padding-right: 64px; } .top .tt { position: absolute; top: 12px; right: 16px; } }
+/* header logo: heavier letter so it stays legible at 24px */
+.logo-s { stroke: var(--bg); stroke-width: 9; stroke-linejoin: round; }
+.logo { width: 26px; height: 26px; }
