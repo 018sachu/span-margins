@@ -1015,6 +1015,14 @@ class BanTests(unittest.TestCase):
         self.assertEqual(ban.contract_key("C", "20261229", 2750.0), "C|20261229|2750")
         self.assertEqual(ban.contract_key("P", "20261229", 292.5), "P|20261229|292.5")
 
+    def test_2pm_file_for_the_penalty(self):
+        from build import pm2_snapshot
+        day = lambda *xs: [{"snap": s, "created": c, "date": "20261208"} for s, c in xs]
+        got = pm2_snapshot(day(("i1", "202612072118"), ("i3", "202612081232"), ("i4", "202612081403"), ("i5", "202612081532")))
+        self.assertEqual(got["snap"], "i4")
+        self.assertIsNone(pm2_snapshot(day(("i1", "202612072118"), ("i3", "202612081232"))))  # before 2 PM: none yet
+        self.assertIsNone(pm2_snapshot(day(("s", "202612081401"))))  # only intraday files count
+
     def test_build_writes_delta_comparison(self):
         from span import ban
         tmp = Path(tempfile.mkdtemp())

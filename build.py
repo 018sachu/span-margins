@@ -740,11 +740,24 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
 
 
 # ---------------------------------------------------------------- main build
-def ban_deltas(store_file: Path, files: list[Path], latest: dict) -> dict | None:
+def pm2_snapshot(day_snaps: list[dict]) -> dict | None:
+    """
+    The latest day's 2 PM SPAN file, whose deltas NSE uses for the F&O ban penalty: of the day's intraday files
+    created 13:30-15:00, the one created nearest 14:00. None until it's out (e.g. before 2 PM).
+    day_snaps: [{"snap", "created"}] of the latest day, created as YYYYMMDDHHMM.
+    """
+    mins = lambda c: int(c[8:10]) * 60 + int(c[10:12])
+    cands = [s for s in day_snaps if s["snap"].startswith("i") and s.get("created") and len(s["created"]) >= 12
+             and s["created"][:8] == s.get("date", s["created"][:8]) and 13 * 60 + 30 <= mins(s["created"]) <= 15 * 60]
+    return min(cands, key=lambda s: abs(mins(s["created"]) - 14 * 60), default=None)
+
+
+def ban_deltas(store_file: Path, files: list[Path], latest: dict, day_snaps: list[dict] = ()) -> dict | None:
     """
     F&O ban page: for every stock in NSE's newest ban list, each contract's SPAN delta at the end of the last day
-    before the ban and at the previous day's close (the latest ones are in contracts/). Those end-of-day
-    deltas are read once from the SPAN files and kept in store/ban.json; days no longer needed are dropped.
+    before the ban, at the previous day's close and in the latest day's 2 PM file (the latest ones are in
+    contracts/). The end-of-day deltas are read once from the SPAN files and kept in store/ban.json; days no
+    longer needed are dropped. The 2 PM file is read from raw/ each build (it's the latest day's).
     """
     store = ban.load_store(store_file)
     bans = ban.current_bans(store["lists"], latest["date"])
@@ -766,16 +779,36 @@ def ban_deltas(store_file: Path, files: list[Path], latest: dict) -> dict | None
     keep = ban.needed(bans)
     store["deltas"] = {d: {s: v for s, v in m.items() if s in keep[d]} for d, m in store["deltas"].items() if d in keep}
     ban.save_store(store_file, store)
+    # the 2 PM file of the latest day, for the penalty
+    pm = pm2_snapshot(list(day_snaps))
+    pm_snap = None
+    if pm and pm["snap"] == latest["snapshot"]:
+        pm_snap = latest
+    elif pm:
+        ymd = latest["date"].replace("-", "")
+        path = next((p for p in files if snapshot_from_name(p.name) == (ymd, pm["snap"])), None)
+        try:
+            pm_snap = parse_span(path) if path else None
+        except Exception as e:  # a bad file only costs the 2 PM deltas
+            print(f"::warning::F&O ban: couldn't read the 2 PM SPAN file {path.name}: {e}")
+        if path is None:
+            print(f"::warning::F&O ban: the 2 PM SPAN file ({pm['snap']}) isn't in raw/, so no 2 PM deltas")
     out = []
     for s in bans["scrips"]:
         u = latest["underlyings"].get(s["sym"])
         base, prev = (store["deltas"].get(s[k] or "", {}).get(s["sym"]) for k in ("base", "prev"))
+        pmu = pm_snap and pm_snap["underlyings"].get(s["sym"])
+        pm2 = ban.deltas_of(pmu) if pmu else None
         keys = ban.deltas_of(u)["d"] if u else {}
         out.append({"sym": s["sym"], "since": s["since"], "sinceKnown": s["sinceKnown"],
                     "base": base and {"date": s["base"], "spot": base["spot"]},
                     "prev": prev and {"date": s["prev"], "spot": prev["spot"]},
-                    # contract -> [delta before the ban, delta at the previous close]; null = not listed then
-                    "deltas": {k: [(base or {"d": {}})["d"].get(k), (prev or {"d": {}})["d"].get(k)] for k in keys}})
+                    "pm2": pm2 and {"date": latest["date"], "snap": pm_snap["snapshot"], "created": pm_snap.get("created"),
+                                    "spot": pm2["spot"]},
+                    # contract -> [delta before the ban, delta at the previous close, delta in the 2 PM file];
+                    # null = not listed then (or no 2 PM file yet)
+                    "deltas": {k: [(base or {"d": {}})["d"].get(k), (prev or {"d": {}})["d"].get(k),
+                                   (pm2 or {"d": {}})["d"].get(k)] for k in keys}})
     return {"tradeDate": bans["tradeDate"], "spanDate": latest["date"], "snap": latest["snapshot"], "scrips": out}
 
 
@@ -1054,7 +1087,9 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         write_json(api / "bod" / "latest.json", bod)
 
     # ---- F&O ban list with the deltas it's compared with (NSE only)
-    bans = None if mcx else ban_deltas(store / "ban.json", files, latest)
+    day_snaps = [{"snap": s["snap"], "created": s.get("created"), "date": s["date"].replace("-", "")}
+                 for s in summaries if s["date"] == latest["date"]]
+    bans = None if mcx else ban_deltas(store / "ban.json", files, latest, day_snaps)
     if bans:
         write_json(api / "ban.json", bans)
         print(f"F&O ban {bans['tradeDate']}: {', '.join(s['sym'] for s in bans['scrips']) or 'none'}")

@@ -805,9 +805,45 @@ async function renderDeltaView() {
   };
   const fmtLots = (x) => `${x > 0 ? "+" : ""}${num(x, x % 1 ? 2 : 0)}`;
   const saved = sfGet("dsym"), pick = syms.includes(saved) ? saved : syms.find(banOf) || syms[0];
-  // delta breach: a stock in the F&O ban whose net delta is further from zero now than at BOD
-  const breach = (c, sym) => !!banOf(sym) && c.change != null && Math.abs(c.lat) > Math.abs(c.bod);
-  const CRY = '<span class="cry" role="img" aria-label="Delta breach" title="Delta breach: net delta further from zero than at BOD, during the F&amp;O ban">😭</span>';
+  // NSE's F&O ban penalty: FutEq open interest (quantity × delta) of the base position (BOD lots: the previous
+  // day's end) and of the position now, both with the deltas of the day's 2 PM SPAN file. If it grew, or changed
+  // sign, the violated quantity × the underlying's price is the violation value: 1% of it, at least ₹5,000 and at
+  // most ₹1,00,000 per stock per day, plus 18% GST. Before the 2 PM file is out, the latest deltas stand in.
+  const penaltyOf = (sym) => {
+    const b = banOf(sym);
+    if (!b) return null;
+    const c = calc(sym), pm = b.pm2;
+    const d2 = (p) => (pm ? b.deltas[banKey(p.kind, p.pe, p.k)]?.[2] : posContract(p, latC)?.d);
+    const sum = (q) => c.rows.reduce((t, r) => { const x = q(r); if (!x) return t; const d = d2(r.p); return t == null || d == null ? null : t + x * d; }, 0);
+    const base = sum((r) => r.bq), now = sum((r) => r.lq);
+    if (base == null || now == null) return { sym, c, pm, missing: true };
+    const B0 = Math.round(base) || 0, N0 = Math.round(now) || 0, flip = B0 * N0 < 0;
+    const qty = flip ? Math.abs(N0) : Math.max(0, Math.abs(N0) - Math.abs(B0));
+    const price = (pm && pm.spot) || latC[sym]?.spot || 0, value = qty * price;
+    const pen = qty ? Math.min(Math.max(value * 0.01, 5000), 100000) : 0, gst = pen * 0.18;
+    return { sym, c, pm, base: B0, now: N0, flip, qty, price, value, pen, gst, total: pen + gst };
+  };
+  const penBox = (P) => {
+    if (!P) return "";
+    const src = P.pm ? `2 PM file (${esc(SNAP[P.pm.snap] || P.pm.snap)}${P.pm.created ? `, created ${P.pm.created.slice(8, 10)}:${P.pm.created.slice(10, 12)}` : ""})`
+      : `<b>latest file</b>: today's 2 PM file isn't out yet, so this is an estimate`;
+    if (P.missing) return `<div class="banbox"><b>F&amp;O ban penalty</b>: some contracts have no delta in the ${src}, so it can't be worked out.</div>`;
+    return `<div class="banbox${P.qty ? " on" : ""}"><b>F&amp;O ban penalty</b> ${P.qty ? CRY : ""}
+      <div class="kv" style="margin-top:6px">
+        <div class="sub" title="BOD lots (the previous day's end-of-day position) × the deltas below">FutEq, base position</div><div class="v sub">${units(P.base)}</div>
+        <div class="sub" title="Lots now × the same deltas">FutEq, position now</div><div class="v sub">${units(P.now)}</div>
+        <div class="sub">Violated quantity${P.flip ? " (sign changed: all of it)" : P.qty ? " (increase)" : ""}</div><div class="v sub">${num(P.qty, 0)}</div>
+        ${P.qty ? `<div class="sub">× ${esc(P.sym)} price</div><div class="v sub">${num(P.price)}</div>
+        <div class="sub">Violation value</div><div class="v sub">${inr(P.value)}</div>
+        <div class="sub" title="1% of the violation value, at least ₹5,000 and at most ₹1,00,000 per stock per day">Penalty: 1%, min ₹5,000, max ₹1,00,000</div><div class="v sub">${inr(P.pen)}</div>
+        <div class="sub">GST 18%</div><div class="v sub">${inr(P.gst)}</div>` : ""}
+        <div><b>Penalty + GST</b></div><div class="v"><b>${inr(P.total)}</b></div>
+      </div>
+      <div class="muted" style="margin-top:4px">${P.qty ? "" : "No violation: FutEq didn't grow or change sign. "}Both positions use the deltas of the ${src}.${bp.syms[P.sym] ? "" : " <b>Enter the BOD lots</b> (yesterday's end-of-day position) for this to mean anything."}</div></div>`;
+  };
+  // delta breach: a penalty is due (FutEq grew or changed sign since the base position, at the 2 PM deltas)
+  const breach = (c, sym) => !!penaltyOf(sym)?.qty;
+  const CRY = '<span class="cry" role="img" aria-label="Delta breach" title="Delta breach: F&amp;O ban penalty due (FutEq grew or changed sign since the base position)">😭</span>';
   const block = (sym) => {
     const c = calc(sym);
     return `<div class="kv" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}${breach(c, sym) ? ` ${CRY}` : ""}</div><div class="v"></div></div>
@@ -824,6 +860,7 @@ async function renderDeltaView() {
     <div class="toolbar" style="margin:8px 0 0;gap:8px;justify-content:space-between;align-items:center">
       <span class="hint" style="margin:0">${c.set ? "<b>BOD lots entered</b> for today." : "BOD lots = lots now (no trades entered). Type the start-of-day lots if you traded today."}</span>
       <span style="white-space:nowrap">${c.set ? `<button class="ghost bodclr" data-s="${esc(sym)}" style="font-size:13px" title="Forget the BOD lots entered for ${esc(sym)}">Reset</button>` : ""}<button class="ghost bodcopy" data-s="${esc(sym)}" style="font-size:13px" title="Take the lots now as ${esc(sym)}'s BOD lots, e.g. before you start trading">BOD = now</button></span></div>
+    ${penBox(penaltyOf(sym))}
     ${banBox(sym, S.positions.filter((p) => p.u === sym && !p.off))}`;
   };
   const c = calc(pick), closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
@@ -836,7 +873,8 @@ async function renderDeltaView() {
       <div><b>Change since BOD</b></div><div class="v">${pill(c.change)}</div>
       <div class="sub" title="BOD lots × (latest delta − BOD delta): what the market did to the delta you started with">from deltas moving</div><div class="v sub">${pill(c.moves)}</div>
       <div class="sub" title="(lots now − BOD lots) × latest delta: what today's trades added or took away">from today's trades</div><div class="v sub">${pill(c.trades)}</div>
-      ${closer == null ? "" : `<div class="banbox${closer > 0 ? " on" : ""}">${closer < 0 ? `<b>▼ Closer to zero by ${num(-closer, 0)}</b> than at BOD.` : closer > 0 ? `${breach(c, pick) ? `${CRY} <b>Delta breach.</b> ` : ""}<b>▲ Further from zero by ${num(closer, 0)}</b> than at BOD.${banOf(pick) ? " In the F&amp;O ban, trades must bring the net delta closer to zero." : ""}` : "Same distance from zero as at BOD."}</div>`}
+      ${(() => { const P = penaltyOf(pick); return P && !P.missing ? `<div title="NSE F&amp;O ban penalty with 18% GST: details below the table"><b>Ban penalty + GST</b>${P.pm ? "" : ' <span class="muted">(estimate)</span>'}</div><div class="v"><b class="${P.qty ? "up" : "muted"}">${inr(P.total)}</b></div>` : ""; })()}
+      ${closer == null ? "" : `<div class="banbox${closer > 0 ? " on" : ""}">${closer < 0 ? `<b>▼ Closer to zero by ${num(-closer, 0)}</b> than at BOD.` : closer > 0 ? `<b>▲ Further from zero by ${num(closer, 0)}</b> than at BOD.${banOf(pick) ? " In the F&amp;O ban, trades must bring the net delta closer to zero." : ""}` : "Same distance from zero as at BOD."}</div>`}
     </div>
     ${[pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
     <p class="hint" style="margin-top:18px">Deltas from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). ${
