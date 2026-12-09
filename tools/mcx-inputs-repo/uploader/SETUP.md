@@ -142,6 +142,20 @@ the cloud's working time (weekdays 07:30-19:30), the PC uploads its own copy, wi
 `inputs/nse/` and the website rebuilds. While the cloud works, nothing is uploaded. Turn it off with
 `"nse_backup": false` in `%USERPROFILE%\.mcx_uploader\config.json`.
 
+## NSE (NFO) SPAN files by hand, when the website doesn't get them
+
+The website normally downloads NSE's F&O SPAN files itself, and this PC's backup (above) fills gaps automatically.
+If a file is still missing (for example NSE blocked both), download it in the browser into the same Downloads folder:
+
+- **SPAN files**: https://www.nseindia.com/all-reports-derivatives → *NSE Clearing* → *SPAN® Risk Parameter
+  File* (`nsccl.YYYYMMDD.i1.zip` … `i5`, end of day `.s.zip`)
+- **Exposure file** for that day, if you can: `ael_DDMMYYYY.csv` from the same page (*Exposure Limit File*)
+
+Keep NSE's file names. Within 5 minutes the uploader sends each `nsccl` file **the website doesn't have yet**
+(it checks the website first, so downloading files it already has uploads nothing), with that day's `ael_` file,
+to `inputs/nse/`. The website rebuilds a few minutes later. Turn this off with `"nse_manual": false` in
+`config.json`.
+
 ## Everyday use
 
 Download the MCX files in the browser; the rest is automatic. To check on it:
@@ -150,7 +164,7 @@ Download the MCX files in the browser; the rest is automatic. To check on it:
 python C:\MCX\mcx_upload.py status
 ```
 
-It only picks up MCX and NSE file names (`mcxrpf-…zip`, `DailyMargin_…csv`, `BhavCopyDateWise_…csv`,
+It only picks up MCX and NSE file names (NSE ones only when the website is missing them) (`mcxrpf-…zip`, `DailyMargin_…csv`, `BhavCopyDateWise_…csv`,
 `nsccl.…zip`, `ael_….csv`) from the last 45 days, checks each file is real, uploads each once, and never touches
 anything else in Downloads.
 To watch a different folder, edit `watch` in `%USERPROFILE%\.mcx_uploader\config.json`.

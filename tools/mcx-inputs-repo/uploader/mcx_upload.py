@@ -33,7 +33,9 @@ Only files from the last 45 days, each uploaded once.
 NSE backup: the website downloads NSE (NFO) SPAN files in the cloud by itself. About once an hour this PC checks
 the last 10 weekdays for NSE files the website still hasn't got 3 working hours after NSE published them, and
 uploads its own copy (with that day's exposure file) to "nse_folder" (default inputs/nse). While the cloud works it
-uploads nothing. Turn it off with "nse_backup": false in config.json. Files still downloading are left for the next run.
+uploads nothing. Turn it off with "nse_backup": false in config.json.
+NSE files downloaded by hand into the watched folder (nsccl.YYYYMMDD.*.zip, ael_DDMMYYYY.csv) are uploaded too, but only
+the SPAN files the website hasn't got (it checks first), with that day's ael_ file. "nse_manual": false turns it off. Files still downloading are left for the next run.
 
 Needs only Python 3.9+ and Git for Windows (on Ubuntu: python3, git and cron, usually there already). The key it makes is a GitHub "deploy key": the repo owner adds it to
 span-margins-inputs with write access, and it works for that one repo only. No GitHub account or password needed.
@@ -91,6 +93,7 @@ NSE_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
                              "Chrome/130.0 Safari/537.36",
                "Accept": "*/*", "Accept-Language": "en-US,en;q=0.9",
                "Referer": "https://www.nseindia.com/all-reports-derivatives"}
+SITE = "https://span-margins.pages.dev"  # the website: its history says which NSE files it already has
 NSE_PENDING = HOME / "nse_pending"  # published by NSE, not on the website yet: waiting to see if the cloud gets it
 CLOUD_HOURS = (7.5, 19.5)  # the website's own NSE downloads run on weekdays between these hours (IST)
 
@@ -428,6 +431,28 @@ def backup_due(seen: float, grace_hours: float) -> bool:
     return False
 
 
+def website_snaps(cfg: dict) -> set[str] | None:
+    """
+    "YYYY-MM-DD_snap" of every NSE SPAN file the website has processed, or None if that can't be found out now.
+    Uploading into the website's own repo: its store/summaries. Into span-margins-inputs: the public website's
+    NIFTY history (every NSE SPAN file has NIFTY in it).
+    """
+    if cfg["repo"].rstrip("/").removesuffix(".git").endswith("/span-margins"):
+        ensure_clone(cfg["repo"])
+        git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
+        out = git("ls-tree", "--name-only", "origin/main", "store/summaries/", cwd=CLONE, check=False).stdout
+        return {line.rsplit("/", 1)[-1].removesuffix(".json") for line in out.splitlines()} or None
+    url = str(cfg.get("site") or SITE).rstrip("/") + "/api/v1/history/NIFTY.json"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            rows = json.loads(r.read())
+        return {f"{x['date']}_{x['snap']}" for x in rows} or None
+    except Exception as e:  # noqa: BLE001 - offline, or the site is down: decide next run
+        log(f"couldn't check which NSE files the website has: {e}")
+        return None
+
+
 def nse_backup(cfg: dict, state: dict, force: bool = False) -> int:
     """
     Back up the website's NSE downloads: about once an hour, for the last nse_backup_days weekdays, find NSE SPAN
@@ -441,8 +466,9 @@ def nse_backup(cfg: dict, state: dict, force: bool = False) -> int:
     if not force and time.time() - last < 60 * float(cfg.get("nse_every_min", 60)) - 30:
         return 0
     state["_nse_last"] = time.time()
-    ensure_clone(cfg["repo"])
-    git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
+    have = website_snaps(cfg)
+    if have is None:
+        return 0  # can't tell what the website has: don't upload blindly
     done = state.setdefault("_nse_done", {})  # name -> "cloud" | "backup"
     seen = state.setdefault("_nse_seen", {})  # name -> when it was first found published but not on the website
     FETCHED.mkdir(parents=True, exist_ok=True)
@@ -454,8 +480,7 @@ def nse_backup(cfg: dict, state: dict, force: bool = False) -> int:
             name = f"nsccl.{ymd}.{snap}.zip"
             if name in done:
                 continue
-            if git("cat-file", "-e", f"origin/main:store/summaries/{iso}_{snap}.json", cwd=CLONE,
-                   check=False).returncode == 0:
+            if f"{iso}_{snap}" in have:
                 done[name] = "cloud"
                 seen.pop(name, None)
                 (NSE_PENDING / name).unlink(missing_ok=True)
@@ -494,16 +519,37 @@ def nse_backup(cfg: dict, state: dict, force: bool = False) -> int:
     return saved
 
 
+def manual_nse(cfg: dict, files: list[Path]) -> list[Path]:
+    """
+    NSE files someone downloaded by hand (from NSE's site) into the watched folder: an nsccl SPAN file goes up only
+    if the website hasn't got that file, with the same day's ael_ exposure file if it's there too. Normally the
+    website downloads NSE files itself, so this uploads nothing; it's for days the cloud couldn't get them.
+    """
+    if not cfg.get("nse_manual", True) or not files:
+        return []
+    have = website_snaps(cfg)
+    if have is None:
+        return []
+    out = []
+    for p in files:
+        m = re.match(r"nsccl\.(\d{4})(\d{2})(\d{2})\.(i[1-5]|s)\.zip$", p.name, re.IGNORECASE)
+        if m and f"{m[1]}-{m[2]}-{m[3]}_{m[4].lower()}" not in have:
+            out.append(p)
+    days = {file_day(p.name) for p in out}
+    out += [p for p in files if p.name.lower().startswith("ael_") and file_day(p.name) in days]
+    return out
+
+
 def candidates(watch: Path, nse: bool = False) -> list[Path]:
-    """Uploadable files in watch from the last MAX_AGE_DAYS days. NSE files only if nse (the backup's own folder)."""
+    """Uploadable files in watch from the last MAX_AGE_DAYS days. NSE files only if nse (picked out by the caller)."""
     today = dt.date.today()
     out = []
     for p in watch.iterdir() if watch.exists() else []:
         day = file_day(p.name)
         if not day or not p.is_file():
             continue
-        if not nse and p.name.lower().startswith(("nsccl.", "ael_")):
-            continue  # the website gets NSE files itself; only the backup's copies go up
+        if nse != p.name.lower().startswith(("nsccl.", "ael_")):
+            continue  # NSE files and MCX files are picked separately
         try:
             age = (today - dt.datetime.strptime(day, "%Y%m%d").date()).days
         except ValueError:
@@ -566,7 +612,18 @@ def cmd_once(force_download: bool = False) -> int:
         log(f"NSE backup: {e}")
     STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
     todo = []
-    files = candidates(Path(cfg["watch"])) + candidates(FETCHED, nse=True)
+    files = candidates(Path(cfg["watch"])) + candidates(FETCHED) + candidates(FETCHED, nse=True)
+    # NSE files downloaded by hand: only those not yet uploaded and missing from the website
+    hand = [p for p in candidates(Path(cfg["watch"]), nse=True)
+            if not str(state.get(p.name, "")).startswith(("skipped:", hashlib.sha256(p.read_bytes()).hexdigest()))]
+    try:
+        picked = manual_nse(cfg, hand)
+    except Exception as e:  # noqa: BLE001 - the MCX upload still runs
+        log(f"NSE files in {cfg['watch']}: {e}")
+        picked = []
+    for p in picked:
+        log(f"NSE {p.name}: in {Path(cfg['watch']).name}, not on the website: uploading it")
+    files += picked
     present = repo_files(cfg, state, files)
     for p in files:
         digest = hashlib.sha256(p.read_bytes()).hexdigest()

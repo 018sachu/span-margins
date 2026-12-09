@@ -8,7 +8,11 @@ MCX doesn't allow automated downloads, so a person downloads the files in a brow
 - `mcxrpf-YYYYMMDD-HHMM-NN-i.zip` / `-e.zip`: SPAN risk-parameter files (about 9 a day)
 - `DailyMargin_YYYYMMDDhhmmss.csv`: the daily margin file (tender, additional, special, delivery margins)
 
-Every upload to `mcx/` starts the site's update job (`.github/workflows/notify.yml`); the site shows the new data a
+**What goes in `inputs/nse/`**: NSE (NFO) SPAN files `nsccl.YYYYMMDD.*.zip` and exposure files `ael_DDMMYYYY.csv`,
+only when the website couldn't download them itself. The uploader puts them there (its automatic backup, or files
+downloaded by hand from NSE); files the website already has are never sent.
+
+Every upload to `mcx/` or `inputs/nse/` starts the site's update job (`.github/workflows/notify.yml`); the site shows the new data a
 few minutes later. Old files can stay: the job only reads the last 40 days.
 
 ## Ways to upload

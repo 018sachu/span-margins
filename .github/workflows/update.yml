@@ -75,9 +75,10 @@ jobs:
           echo "NSE backup files: $(ls inputs/nse | grep -ciE '^(nsccl\.|ael_)' || true)"
 
       # MCX files the team uploads to the private repo 018sachu/span-margins-inputs (folder mcx/), by hand or with
-      # its uploader. Only files dated in the last 40 days are downloaded. Needs the secret INPUTS_REPO_TOKEN:
-      # fine-grained token, repository access only span-margins-inputs, Contents = Read-only.
-      - name: Get MCX files from span-margins-inputs
+      # its uploader, and NSE files its uploader backs up (folder inputs/nse/) when the cloud download missed them.
+      # Only files dated in the last 40 days are downloaded; NSE files already in raw/ are kept. Needs the secret
+      # INPUTS_REPO_TOKEN: fine-grained token, repository access only span-margins-inputs, Contents = Read-only.
+      - name: Get MCX and backed-up NSE files from span-margins-inputs
         env:
           TOKEN: ${{ secrets.INPUTS_REPO_TOKEN }}
         run: |
@@ -86,15 +87,20 @@ jobs:
             "https://x-access-token:${TOKEN}@github.com/018sachu/span-margins-inputs.git" inputs-repo
           cd inputs-repo
           since=$(date -d '40 days ago' +%Y%m%d)
+          recent() {  # file names whose date (YYYYMMDD, or DDMMYYYY for bhavcopy/ael files) is from the last 40 days
+            awk -v s="$since" '{ if (!match($0, /[0-9]{8}/)) next; d = substr($0, RSTART, 8)
+              if (tolower($0) ~ /bhavcopy|ael_/) d = substr(d, 5, 4) substr(d, 3, 2) substr(d, 1, 2)  # DDMMYYYY
+              if (d >= s) print }'
+          }
           files=$(git ls-tree -r --name-only HEAD mcx/ \
             | grep -iE '^mcx/(mcxrpf-[0-9]{8}-[0-9]{4}-[0-9]{2}-[ie]\.zip|dailymargin_[0-9]{14}\.csv|bhavcopydatewise_[0-9]{8}\.csv)$' \
-            | awk -v s="$since" '{ if (!match($0, /[0-9]{8}/)) next; d = substr($0, RSTART, 8)
-                if (tolower($0) ~ /bhavcopy/) d = substr(d, 5, 4) substr(d, 3, 2) substr(d, 1, 2)  # DDMMYYYY
-                if (d >= s) print }' || true)
-          if [ -z "$files" ]; then echo "no MCX files from the last 40 days"; exit 0; fi
-          git checkout -q HEAD -- $files
-          cp $files ../raw/
-          echo "copied $(echo "$files" | wc -l) MCX files from span-margins-inputs"
+            | recent || true)
+          nse=$(git ls-tree -r --name-only HEAD inputs/nse/ 2>/dev/null \
+            | grep -iE '^inputs/nse/(nsccl\.[0-9]{8}\.(i[1-5]|s)\.zip|ael_[0-9]{8}\.csv)$' | recent || true)
+          if [ -z "$files$nse" ]; then echo "no MCX or NSE files from the last 40 days"; exit 0; fi
+          git checkout -q HEAD -- $files $nse
+          [ -z "$files" ] || { cp $files ../raw/; echo "copied $(echo "$files" | wc -l) MCX files from span-margins-inputs"; }
+          [ -z "$nse" ] || { cp -n $nse ../raw/; echo "NSE backup files from span-margins-inputs: $(echo "$nse" | wc -l)"; }
 
       - name: Build
         id: build

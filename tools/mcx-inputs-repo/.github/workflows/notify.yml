@@ -1,4 +1,4 @@
-# When MCX files arrive in mcx/, start the "update" job in 018sachu/span-margins, which reads them,
+# When MCX files arrive in mcx/ (or NSE backup files in inputs/nse/), start the "update" job in 018sachu/span-margins, which reads them,
 # rebuilds the site and publishes https://span-margins.pages.dev.
 #
 # Needs one secret in THIS repo (Settings > Secrets and variables > Actions):
@@ -9,7 +9,7 @@ name: notify span-margins
 on:
   push:
     branches: [main]
-    paths: ["mcx/**"]
+    paths: ["mcx/**", "inputs/nse/**"]
   workflow_dispatch:
 
 permissions: {}
