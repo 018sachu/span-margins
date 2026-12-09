@@ -32,12 +32,13 @@ def load_store(path: Path) -> dict:
         d = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         d = {}
-    return {"lists": d.get("lists", {}), "deltas": d.get("deltas", {})}
+    # deltas saved before own deltas were used (no "delta": "own") are dropped, so the days are read again
+    return {"lists": d.get("lists", {}), "deltas": d.get("deltas", {}) if d.get("delta") == "own" else {}}
 
 
 def save_store(path: Path, store: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({k: dict(sorted(store[k].items())) for k in ("lists", "deltas")},
+    path.write_text(json.dumps({"delta": "own", **{k: dict(sorted(store[k].items())) for k in ("lists", "deltas")}},
                                separators=(",", ":")) + "\n", encoding="utf-8")
 
 
@@ -86,7 +87,7 @@ def contract_key(kind: str, pe: str, k=None) -> str:
 
 
 def deltas_of(u: dict) -> dict:
-    """One underlying of a parsed SPAN file -> its price and every contract's delta."""
+    """One underlying of a parsed SPAN file -> its price and every contract's own delta."""
     return {"spot": round(u["spot"], 2) if u["spot"] else None,
-            "d": {**{contract_key("F", f["pe"]): f["d"] for f in u["futures"]},
-                  **{contract_key(o["o"], o["pe"], o["k"]): o["d"] for o in u["options"]}}}
+            "d": {**{contract_key("F", f["pe"]): f.get("od", f["d"]) for f in u["futures"]},
+                  **{contract_key(o["o"], o["pe"], o["k"]): o.get("od", o["d"]) for o in u["options"]}}}

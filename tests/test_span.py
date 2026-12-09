@@ -49,6 +49,49 @@ class ParserTests(unittest.TestCase):
         self.assertTrue(self.nifty["spreads"])
 
 
+class DeltaKindTests(unittest.TestCase):
+    """Each contract has two deltas in the SPAN file: its own <d> (shown, and used for delta and F&O ban checks)
+    and the composite one in <ra> (SPAN's scenario-weighted delta, used only for the margin's spread charges)."""
+
+    def test_own_and_composite_delta(self):
+        from span import ban
+        snap = parse_span(FIXTURE)
+        nifty = snap["underlyings"]["NIFTY"]
+        o = next(o for o in nifty["options"] if o["pe"] == "20261201" and o["o"] == "C" and o["k"] == 24850)
+        self.assertEqual((o["d"], o["od"]), (0.7978, 0.9834))
+        self.assertEqual(ban.deltas_of(nifty)["d"]["C|20261201|24850"], 0.9834)  # ban checks: own delta
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            raw = tmp / "raw"; raw.mkdir()
+            shutil.copy(FIXTURE, raw / FIXTURE.name)
+            api = tmp / "api"
+            build(raw, api=api, store=tmp / "store")
+            c = json.loads((api / "contracts" / "NIFTY.json").read_text())
+            i = next(i for i, r in enumerate(c["options"]["20261201"]) if r[0] == "C" and r[1] == 24850)
+            self.assertEqual(c["options"]["20261201"][i][3], 0.9834)  # shown: own delta
+            self.assertEqual(c["cd"]["20261201"][i], 0.7978)  # margin: composite delta
+            if not shutil.which("node"):
+                self.skipTest("Node.js not installed")
+            f = nifty["futures"]
+            cases = [  # calendar spreads and an option against a future: the spread charge uses the delta
+                [{"u": "NIFTY", "kind": "F", "pe": f[0]["pe"], "qty": 75}, {"u": "NIFTY", "kind": "F", "pe": f[1]["pe"], "qty": -75}],
+                [{"u": "NIFTY", "kind": "C", "pe": "20261201", "k": 24850, "qty": -75}, {"u": "NIFTY", "kind": "F", "pe": f[1]["pe"], "qty": 75}],
+            ]
+            meta = json.loads((api / "meta.json").read_text())
+            js = f"""
+              import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+              import fs from "fs";
+              const u = {{ NIFTY: expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(api / "contracts" / "NIFTY.json"))}))) }};
+              const o = u.NIFTY.options.find((x) => x.pe === "20261201" && x.o === "C" && x.k === 24850);
+              console.log(JSON.stringify({{ d: o.d, cd: o.cd, m: {json.dumps(cases)}.map((c) => portfolioMargin(u, c, {json.dumps(meta["config"])})) }}));"""
+            out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True).stdout)
+            self.assertEqual((out["d"], out["cd"]), (0.9834, 0.7978))
+            for case, j in zip(cases, out["m"]):
+                py = portfolio_margin(snap, case, meta["config"])
+                for key in ("span", "exposure", "total"):
+                    self.assertAlmostEqual(py[key], j[key], places=2, msg=f"{key} for {case}")
+
+
 class MarginTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
