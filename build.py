@@ -245,8 +245,13 @@ def snap_key(date: str, snap: str) -> tuple:
 def summarise(snapshot: dict, include_expiries: bool = False) -> dict:
     """One small row per underlying: what the history and change pages need."""
     rows = {}
+    mcx = str(snapshot.get("source", "")).upper().startswith("MCX")
     for sym, u in snapshot["underlyings"].items():
-        spot = u["spot"] or (u["futures"][0]["p"] if u["futures"] else 0)
+        # MCX: the "000000" physical price is not a tradable contract; use the near-month future instead
+        if mcx and u["futures"]:
+            spot = u["futures"][0]["p"]
+        else:
+            spot = u["spot"] or (u["futures"][0]["p"] if u["futures"] else 0)
         row = {
             "spot": rnd(spot),
             "priceScan": rnd(u["priceScan"]),
@@ -273,7 +278,10 @@ def summarise(snapshot: dict, include_expiries: bool = False) -> dict:
         if u["options"] and spot:
             first = u["options"][0]["pe"]
             near = [o for o in u["options"] if o["pe"] == first]
-            k = min({o["k"] for o in near}, key=lambda s: abs(s - spot))
+            ref = spot
+            if mcx and near[0].get("upe"):      # MCX options are on a future: centre ATM on that future's price
+                ref = next((f["p"] for f in u["futures"] if f["pe"] == near[0]["upe"]), spot)
+            k = min({o["k"] for o in near}, key=lambda s: abs(s - ref))
             atm = [o for o in near if o["k"] == k]
             ivs = [o["v"] for o in atm if o["v"]]
             if ivs:
@@ -857,7 +865,8 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     latest = None
     skipped = []
     for p in sorted(files, key=fkey, reverse=True):
-        stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}-expiries-v1"  # v1: summaries keep every futures contract
+        # v1: summaries keep every futures contract; mcx-v2: MCX price = near-month future, not the 000000 physical
+        stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}-expiries-v1" + ("-mcx-v2" if mcx else "")
         if latest is not None and manifest.get(p.name) == stamp:
             continue
         try:

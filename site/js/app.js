@@ -1,4 +1,4 @@
-import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS, skipDelivery } from "./margin.js";
+import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS, skipDelivery, underlyingPrice } from "./margin.js";
 import { isLongOption, isOtmShort, planDelta, planReduction, unhedgedUnits } from "./shortfall.js";
 import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
 import { banCheck } from "./banrules.js";
@@ -368,8 +368,10 @@ async function calculatorPage() {
     fK.disabled = kind === "F";
     if (kind === "F") fK.innerHTML = "<option>–</option>";
     else {
-      const ks = [...new Set(c.options.filter((o) => o.pe === fPe.value && o.o === kind).map((o) => o.k))].sort((a, b) => a - b);
-      const atm = ks.reduce((b, k) => (Math.abs(k - c.spot) < Math.abs(b - c.spot) ? k : b), ks[0]);
+      const os = c.options.filter((o) => o.pe === fPe.value && o.o === kind), ks = [...new Set(os.map((o) => o.k))].sort((a, b) => a - b);
+      // at the money against the option's own underlying: MCX options are on a future (not the physical spot)
+      const ref = os.length ? underlyingPrice(c, os[0]) : c.spot;
+      const atm = ks.reduce((b, k) => (Math.abs(k - ref) < Math.abs(b - ref) ? k : b), ks[0]);
       fK.innerHTML = ks.map((k) => `<option value="${k}" ${k === atm ? "selected" : ""}>${strk(k)}</option>`).join("");
     }
     if (exps.length) updateInfo();
@@ -387,7 +389,9 @@ async function calculatorPage() {
     const pos = { kind: fKind.value, pe: fPe.value, k: fK.value };
     const ct = pos.kind === "F" ? c.futures.find((f) => f.pe === pos.pe)
       : c.options.find((o) => o.pe === pos.pe && o.o === pos.kind && o.k === Number(pos.k));
-    $("#fInfo").innerHTML = ct ? `Price <b>${num(ct.p)}</b> · delta ${num(ct.d, 2)}${ct.v ? ` · IV ${num(ct.v * 100, 1)}%` : ""} · spot ${num(c.spot)}${banInfo(sym, pos, ct)}` : "";
+    // MCX: options are on a future of a given expiry; show that future's price rather than the physical spot
+    const und = MCX ? (pos.kind === "F" ? "" : ct?.upe ? ` · ${pe2date(ct.upe)} future ${num(underlyingPrice(c, ct))}` : "") : ` · spot ${num(c.spot)}`;
+    $("#fInfo").innerHTML = ct ? `Price <b>${num(ct.p)}</b> · delta ${num(ct.d, 2)}${ct.v ? ` · IV ${num(ct.v * 100, 1)}%` : ""}${und}${banInfo(sym, pos, ct)}` : "";
   }
 
   function banInfo(sym, pos, ct) {
@@ -1161,7 +1165,11 @@ async function shortfallPage() {
   // rows in the order the plan cuts them: suggested ones first; nearest expiry; unhedged (if set); OTM shorts, least premium first
   const isOtm = active.map((p) => isOtmShort(S.contracts[p.u], p));
   const group = (i) => (nakedBox.checked && !naked[i] ? 2 : 0) + (isOtm[i] ? 0 : 1);
-  const left = (i) => (isOtm[i] ? price(active[i]) / (S.contracts[active[i].u].spot || 1) : 0);
+  const left = (i) => {
+    if (!isOtm[i]) return 0;
+    const c = S.contracts[active[i].u], o = posContract(active[i]);
+    return price(active[i]) / ((o && underlyingPrice(c, o)) || c.spot || 1); // MCX: the option's future, not the spot
+  };
   const idealFirst = (x, y) => (suggested[y] > 0) - (suggested[x] > 0) || active[x].pe.localeCompare(active[y].pe) || group(x) - group(y) || left(x) - left(y) || x - y;
   // why a position is cut where it is, under its name in the plan
   const why = (p, i) => {
@@ -1392,7 +1400,7 @@ async function changesPage() {
     const maxPct = Math.max(...ch.rows.map((r) => r.scanPct || 0));
     $("#chT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}<th></th></tr>` +
       rows.map((r) => `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
-        <td><b>${esc(r.sym)}</b>${banTag(r.sym)}${caTag(r.ca)}</td><td class="num">${num(r.spot)}</td><td class="num">${num(r.scanPct)}%</td>
+        <td><b>${esc(r.sym)}</b>${banTag(r.sym)}${caTag(r.ca)}</td><td class="num">${num(MCX && r.fut != null ? r.fut : r.spot)}</td><td class="num">${num(r.scanPct)}%</td>
         <td class="num">${signed(r.dPrevSnap)}</td><td class="num">${signed(r.dIntraday)}</td><td class="num">${signed(r.dPrevDay)}</td>
         <td class="num">${num(r.atmIv, 1)}</td><td class="num">${signed(r.dIvPrevDay, 1)}</td>
         <td style="width:90px"><div class="bar" style="width:${((r.scanPct || 0) / maxPct) * 80}px"></div></td></tr>`).join("") ||
