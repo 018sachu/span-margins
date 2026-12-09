@@ -872,27 +872,31 @@ async function renderDeltaView() {
     const b = banOf(sym);
     if (!b) return null;
     const c = calc(sym), pm = b.pm2;
-    const d2 = (p) => (pm ? b.deltas[banKey(p.kind, p.pe, p.k)]?.[2] : posContract(p, latC)?.d);
+    // a contract missing from the 2 PM file (e.g. listed later) takes its latest delta; a future's is always 1
+    const d2 = (p) => (p.kind === "F" ? 1 : (pm ? b.deltas[banKey(p.kind, p.pe, p.k)]?.[2] : null) ?? posContract(p, latC)?.d);
     const sum = (q) => c.rows.reduce((t, r) => { const x = q(r); if (!x) return t; const d = d2(r.p); return t == null || d == null ? null : t + x * d; }, 0);
     const base = sum((r) => r.bq), now = sum((r) => r.lq);
     if (base == null || now == null) return { sym, c, pm, missing: true, fresh: [] };
     const B0 = Math.round(base) || 0, N0 = Math.round(now) || 0, flip = B0 * N0 < 0;
     // only trades can cause a violation: with no change in positions, a move in the deltas alone doesn't
     const traded = c.rows.some((r) => r.bq !== r.lq);
-    // a contract added since BOD (lots grew, or changed side) is allowed only if it reduces the delta: e.g. net
-    // long, so short calls can be added until the net delta reaches 0. One that adds delta the same way as the
-    // BOD net delta (or any, if BOD was flat) is a breach, even if other contracts were cut meanwhile.
+    // contracts added since BOD (lots grew, or changed side) are allowed if, taken together, they reduce the
+    // delta: e.g. net long, so short calls can be added until the net delta reaches 0, and a future bought along
+    // with enough short calls is fine. If together they add delta the same way as the BOD net delta (or any, if
+    // BOD was flat), it's a breach, even if other contracts were cut meanwhile; the ones adding delta are listed.
     const dir = Math.sign(B0);
-    const fresh = c.rows.map((r) => {
+    const adds = c.rows.map((r) => {
       if (!r.lq || !(Math.abs(r.lq) > Math.abs(r.bq) || r.lq * r.bq < 0)) return null;
       const added = r.lq * r.bq < 0 ? r.lq : r.lq - r.bq, d = d2(r.p);
-      const ad = d == null ? null : added * d;
-      return ad != null && (dir ? Math.sign(ad) === dir : Math.round(ad) !== 0) ? { ...r, ad } : null;
+      return { ...r, ad: d == null ? null : added * d };
     }).filter(Boolean);
+    const addSum = adds.some((r) => r.ad == null) ? null : Math.round(adds.reduce((t, r) => t + r.ad, 0));
+    const fresh = addSum == null || !(dir ? Math.sign(addSum) === dir : addSum !== 0) ? []
+      : adds.filter((r) => (dir ? Math.sign(r.ad) === dir : Math.round(r.ad) !== 0));
     const qty = !traded ? 0 : flip ? Math.abs(N0) : Math.max(0, Math.abs(N0) - Math.abs(B0));
     const price = (pm && pm.spot) || latC[sym]?.spot || 0, value = qty * price;
     const pen = qty ? Math.min(Math.max(value * 0.01, 5000), 100000) : 0, gst = pen * 0.18;
-    return { sym, c, pm, base: B0, now: N0, flip, traded, fresh, qty, price, value, pen, gst, total: pen + gst };
+    return { sym, c, pm, base: B0, now: N0, flip, traded, fresh, adds, addSum, qty, price, value, pen, gst, total: pen + gst };
   };
   const penBox = (P) => {
     if (!P) return "";
@@ -900,8 +904,8 @@ async function renderDeltaView() {
       : `<b>latest file</b>: today's 2 PM file isn't out yet, so this is an estimate`;
     if (P.missing) return `<div class="banbox"><b>F&amp;O ban penalty</b>: some contracts have no delta in the ${src}, so it can't be worked out.</div>`;
     const lotsTxt = (r, q) => { const lot = r.p.lot || lotFor(r.p.u, r.p.pe) || 1, n = q / lot; return `${n > 0 ? "+" : ""}${num(n, n % 1 ? 2 : 0)}`; };
-    const freshTxt = P.fresh?.length ? `<div class="banbox on" style="margin:0 0 8px"><b>Contract added that increases delta</b> ${CRY}<div style="margin-top:4px">${P.fresh.map((r) => `${posLabel(r.p).slice(esc(r.p.u).length + 1)}: ${lotsTxt(r, r.bq)} → <b>${lotsTxt(r, r.lq)}</b> lots, adds <b>${units(Math.round(r.ad))}</b> delta`).join("<br>")}</div>
-      <div class="muted" style="margin-top:4px">During the F&amp;O ban a contract may be added only if it reduces the delta (net ${units(P.base)} at BOD): e.g. with long calls, short calls can be added until the net delta reaches 0. ${P.fresh.length > 1 ? "These add" : "This adds"} delta the same way instead, so it's a ban violation even though other contracts were cut.${P.qty ? "" : " NSE's penalty below is worked out on the net FutEq, which didn't grow here."}</div></div>` : "";
+    const freshTxt = P.fresh?.length ? `<div class="banbox on" style="margin:0 0 8px"><b>Contract added that increases delta</b> ${CRY}<div style="margin-top:4px">${P.adds.map((r) => `${posLabel(r.p).slice(esc(r.p.u).length + 1)}: ${lotsTxt(r, r.bq)} → <b>${lotsTxt(r, r.lq)}</b> lots, ${P.fresh.includes(r) ? "<b>" : ""}${units(Math.round(r.ad))}${P.fresh.includes(r) ? "</b>" : ""} delta`).join("<br>")}${P.adds.length > 1 ? `<br>Added today, together: <b>${units(P.addSum)}</b> delta` : ""}</div>
+      <div class="muted" style="margin-top:4px">During the F&amp;O ban, contracts may be added only if together they reduce the delta (net ${units(P.base)} at BOD): e.g. with long calls, short calls can be added until the net delta reaches 0. Today's additions add delta the same way instead, so it's a ban violation even though other contracts were cut.${P.qty ? "" : " NSE's penalty below is worked out on the net FutEq, which didn't grow here."}</div></div>` : "";
     return `${freshTxt}<div class="banbox${P.qty ? " on" : ""}"><b>F&amp;O ban penalty</b> ${P.qty ? CRY : ""}
       <div class="kv" style="margin-top:6px">
         <div class="sub" title="BOD lots (the previous day's end-of-day position) × the deltas below">FutEq, base position</div><div class="v sub">${units(P.base)}</div>
