@@ -892,9 +892,18 @@ async function renderDeltaView() {
   // at the 2 PM deltas). No change in positions: no breach, whatever the deltas did.
   const breach = (c, sym) => !!penaltyOf(sym)?.qty;
   const CRY = `<span class="warnfx" role="img" aria-label="Delta breach" title="Delta breach: F&amp;O ban penalty due (FutEq grew or changed sign since the base position)"><svg viewBox="0 0 24 22" aria-hidden="true"><path class="tri" d="M12 2.2 22.4 20H1.6Z"/><path class="bang" d="M12 8.3v5.6"/><circle class="dot" cx="12" cy="16.9" r="1.15"/></svg><b>WARNING</b></span>`;
+  const closerBox = (c, sym) => {
+    const closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
+    return closer == null ? "" : `<div class="banbox${closer > 0 ? " on" : ""}">${closer < 0 ? `<b>▼ Closer to zero by ${num(-closer, 0)}</b> than at BOD.` : closer > 0 ? `<b>▲ Further from zero by ${num(closer, 0)}</b> than at BOD.${banOf(sym) ? " In the F&amp;O ban, trades must bring the net delta closer to zero." : ""}` : "Same distance from zero as at BOD."}</div>`;
+  };
+  const splitKv = (c) => `
+      <div><b>Change since BOD</b></div><div class="v">${pill(c.change)}</div>
+      <div class="sub" title="BOD lots × (latest delta − BOD delta): what the market did to the delta you started with">from deltas moving</div><div class="v sub">${pill(c.moves)}</div>
+      <div class="sub" title="(lots now − BOD lots) × latest delta: what today's trades added or took away">from today's trades</div><div class="v sub">${pill(c.trades)}</div>`;
+  const many = syms.length > 1;
   const block = (sym) => {
     const c = calc(sym);
-    return `<div class="kv" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}${breach(c, sym) ? ` ${CRY}` : ""}</div><div class="v"></div></div>
+    return `<div class="kv" id="dsym-${esc(sym)}" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}${breach(c, sym) ? ` ${CRY}` : ""}</div><div class="v"></div></div>
     <div class="scroll"><table class="compact dtab" style="font-size:13px"><tr><th>Contract</th>
       <th class="num" title="Lots held at the start of the day (minus = sold) and quantity × BOD delta">BOD lots</th><th class="num" title="Lots now, from Positions (minus = sold; a position switched off counts as 0) and quantity × latest delta">Now lots</th><th class="num" title="Now less BOD: position delta (units), and below it delta per unit">Change</th></tr>
     ${c.rows.map((r) => {
@@ -908,27 +917,51 @@ async function renderDeltaView() {
     <div class="toolbar" style="margin:8px 0 0;gap:8px;justify-content:space-between;align-items:center">
       <span class="hint" style="margin:0">${c.set ? "<b>BOD lots entered</b> for today." : "BOD lots = lots now (no trades entered). Type the start-of-day lots if you traded today."}</span>
       <span style="white-space:nowrap">${c.set ? `<button class="ghost bodclr" data-s="${esc(sym)}" style="font-size:13px" title="Forget the BOD lots entered for ${esc(sym)}">Reset</button>` : ""}<button class="ghost bodcopy" data-s="${esc(sym)}" style="font-size:13px" title="Take the lots now as ${esc(sym)}'s BOD lots, e.g. before you start trading">BOD = now</button></span></div>
+    ${many ? `<div class="kv" style="margin-top:8px">${splitKv(c)}${closerBox(c, sym)}</div>` : ""}
     ${penBox(penaltyOf(sym))}
     ${banBox(sym, S.positions.filter((p) => p.u === sym && !p.off))}`;
   };
-  const c = calc(pick), closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
-  $("#result").innerHTML = `
+  const penLine = (P) => (P && !P.missing ? `<b class="${P.qty ? "up" : "muted"}">${inr(P.total)}</b>${P.pm ? "" : ' <span class="muted" title="Today\'s 2 PM file isn\'t out yet: latest deltas">(est.)</span>'}` : '<span class="muted">–</span>');
+  const fileLines = `
+      <div title="${B ? esc(B.source) : "No separate begin-of-day file yet: the latest file is the day's first"}" class="sub">BOD · positions at start × ${B ? lbl(B) : lbl(L)} delta</div><div class="v sub"></div>
+      <div title="${esc(L.source)}" class="sub">Now · positions now × ${lbl(L)} delta</div><div class="v sub"></div>`;
+  let top;
+  if (many) {
+    // several underlyings: one line each, ban stocks first, and the day's total ban penalty
+    const order = [...syms].sort((a, b) => (banOf(b) ? 1 : 0) - (banOf(a) ? 1 : 0) || a.localeCompare(b));
+    const Ps = order.map((u) => [u, calc(u), penaltyOf(u)]);
+    const tot = Ps.reduce((t, [, , P]) => t + (P && !P.missing ? P.total : 0), 0), bans = Ps.filter(([, , P]) => P).length;
+    const hits = Ps.filter(([, , P]) => P?.qty).length;
+    top = `
+    <div class="muted" style="font-size:13px">Net delta · ${syms.length} underlyings <span title="Quantity × delta, added over the positions switched on (a future's delta is 1)">(units)</span></div>
+    ${bans ? `<div class="total">${inr(tot)}${hits ? ` ${CRY}` : ""}</div><div class="muted" style="font-size:13px;margin-top:-4px">Ban penalty + GST, ${bans} F&amp;O ban stock${bans > 1 ? "s" : ""}${hits ? ` · <b class="up">${hits} in breach</b>` : ""}</div>` : ""}
+    <div class="scroll" style="margin-top:10px"><table class="compact dtab" style="font-size:13px"><tr><th>Underlying</th><th class="num">BOD</th><th class="num">Now</th><th class="num">Change</th>${bans ? '<th class="num" title="F&amp;O ban penalty + 18% GST">Penalty</th>' : ""}</tr>
+    ${Ps.map(([u, c, P]) => {
+      const closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
+      return `<tr><td class="ct"><a href="#dsym-${esc(u)}" class="dsymjump">${esc(u)}</a>${banTag(u)}<div class="posd">${closer == null || !closer ? "same distance from zero" : closer < 0 ? `closer to zero by ${num(-closer, 0)}` : `<span class="up">further from zero by ${num(closer, 0)}</span>`}</div></td>
+        <td class="num">${c.bod == null ? "–" : units(c.bod)}</td><td class="num"><b>${c.lat == null ? "–" : units(c.lat)}</b></td><td class="num">${pill(c.change)}</td>${bans ? `<td class="num">${P ? penLine(P) : '<span class="muted">–</span>'}</td>` : ""}</tr>`;
+    }).join("")}</table></div>
+    <div class="kv">${fileLines}</div>`;
+  } else {
+    const c = calc(pick), P = penaltyOf(pick);
+    top = `
     <div class="muted" style="font-size:13px">Net delta now · ${esc(pick)} <span title="Quantity × delta, added over the positions switched on (a future's delta is 1)">(units)</span></div>
     <div class="total">${c.lat == null ? "–" : units(c.lat)}${breach(c, pick) ? ` ${CRY}` : ""}</div>
     <div class="kv">
       <div title="${B ? esc(B.source) : "No separate begin-of-day file yet: the latest file is the day's first"}">BOD · positions at start × ${B ? lbl(B) : lbl(L)} delta</div><div class="v">${c.bod == null ? "–" : units(c.bod)}</div>
       <div title="${esc(L.source)}">Now · positions now × ${lbl(L)} delta</div><div class="v">${c.lat == null ? "–" : units(c.lat)}</div>
-      <div><b>Change since BOD</b></div><div class="v">${pill(c.change)}</div>
-      <div class="sub" title="BOD lots × (latest delta − BOD delta): what the market did to the delta you started with">from deltas moving</div><div class="v sub">${pill(c.moves)}</div>
-      <div class="sub" title="(lots now − BOD lots) × latest delta: what today's trades added or took away">from today's trades</div><div class="v sub">${pill(c.trades)}</div>
-      ${(() => { const P = penaltyOf(pick); return P && !P.missing ? `<div title="NSE F&amp;O ban penalty with 18% GST: details below the table"><b>Ban penalty + GST</b>${P.pm ? "" : ' <span class="muted">(estimate)</span>'}</div><div class="v"><b class="${P.qty ? "up" : "muted"}">${inr(P.total)}</b></div>` : ""; })()}
-      ${closer == null ? "" : `<div class="banbox${closer > 0 ? " on" : ""}">${closer < 0 ? `<b>▼ Closer to zero by ${num(-closer, 0)}</b> than at BOD.` : closer > 0 ? `<b>▲ Further from zero by ${num(closer, 0)}</b> than at BOD.${banOf(pick) ? " In the F&amp;O ban, trades must bring the net delta closer to zero." : ""}` : "Same distance from zero as at BOD."}</div>`}
-    </div>
+      ${splitKv(c)}
+      ${P && !P.missing ? `<div title="NSE F&amp;O ban penalty with 18% GST: details below the table"><b>Ban penalty + GST</b>${P.pm ? "" : ' <span class="muted">(estimate)</span>'}</div><div class="v"><b class="${P.qty ? "up" : "muted"}">${inr(P.total)}</b></div>` : ""}
+      ${closerBox(c, pick)}
+    </div>`;
+  }
+  $("#result").innerHTML = `${top}
     ${[pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
     <p class="hint" style="margin-top:18px">Deltas from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). ${
       B ? "" : "No separate begin-of-day file yet: the latest file is the day's first, so deltas haven't moved. "}A position you closed today: keep it in Positions switched off (now 0 lots) and type its BOD lots here. BOD lots are kept in this browser for today only. The SPAN file switch at the top doesn't change this view. Switch to <b>Margin ₹</b> to see the margin.</p>`;
 
   const r = $("#result");
+  r.querySelectorAll(".dsymjump").forEach((x) => (x.onclick = (e) => { e.preventDefault(); document.getElementById(x.getAttribute("href").slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" }); }));
   r.querySelectorAll(".bodin").forEach((x) => (x.onchange = () => {
     const v = bodPositions(), [sym] = x.dataset.k.split("|");
     if (!v.syms[sym]) v.syms[sym] = Object.fromEntries(calc(sym).rows.filter((q) => q.lq).map((q) => [posKey(q.p), q.lq]));
