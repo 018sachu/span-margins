@@ -637,6 +637,19 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(got[0], [[26000, 300, 150], [25000, -300, -300], [24000, 150, 0]])  # closed today: kept
         self.assertEqual(got[1], [[26000, 300, 150]])
 
+    def test_delta_report_with_underlying_first(self):
+        """The RMS delta report has an Underlying column before tradingsymbol: the full contract name wins."""
+        got = self._run("""
+          const csv = "silo,account_id,exchange,product,Underlying,tradingsymbol,overnight_qty,open_qty,lot_size,delta\\n" +
+            'i,ZS1,NFO,NRML,NIFTY,Z=====Summary=====Z,"1,050","1,050",75,\\n' +
+            "i,ZS1,NFO,NRML,NIFTY,NIFTY26DEC26000CE,150,300,75,0.64\\n";
+          const ocr = ["silo account_id exchange product Underlying tradingsymbol overnight_qty open_qty lot_size delta",
+                       "i ZS1 NFO NRML NIFTY NIFTY26DEC26000CE 150 300 75 0.64"];
+          console.log(JSON.stringify([I.candidatesFromCSV(csv, syms).candidates.map((c) => [c.u, c.k, c.bodQty, c.qty, c.error || null]),
+            I.candidatesFromText(ocr, syms).map((c) => [c.u, c.k, c.bodQty, c.qty])]));""")
+        self.assertEqual(got[0], [["NIFTY", 26000, 150, 300, None]])
+        self.assertEqual(got[1], [["NIFTY", 26000, 150, 300]])
+
     def test_zerodha_weekly_marks(self):
         """Kite prints "3rd" with a raised "rd" and a tiny "w" icon; OCR turns those into stray marks."""
         got = self._run("""console.log(JSON.stringify([

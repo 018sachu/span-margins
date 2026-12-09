@@ -164,7 +164,12 @@ export function candidatesFromCSV(text, syms) {
   if (hi < 0) return { error: "Couldn't find a header row with an instrument/symbol column and a quantity column." };
   const h = rows[hi].map(head);
   const col = (key) => h.findIndex((c) => COLS[key].test(c));
-  const ci = { inst: col("inst"), qty: col("qty"), side: col("side"), type: col("type"), expiry: col("expiry"), strike: col("strike"),
+  // a full contract name (trading symbol, instrument) beats a bare underlying or symbol column next to it
+  const instCol = () => {
+    const strong = h.findIndex((c) => /^(trading ?symbol|tradingsymbol|instrument( ?name)?|contract( ?name)?|scrip|script|security)$/i.test(c));
+    return strong >= 0 ? strong : col("inst");
+  };
+  const ci = { inst: instCol(), qty: col("qty"), side: col("side"), type: col("type"), expiry: col("expiry"), strike: col("strike"),
     bod: col("bod") };
   if (ci.inst < 0 || ci.qty < 0) return { error: "The CSV needs an instrument/symbol column and a quantity column." };
   const qtyIsLots = /lot/i.test(h[ci.qty]);
@@ -172,7 +177,7 @@ export function candidatesFromCSV(text, syms) {
   for (const r of rows.slice(hi + 1)) {
     const cell = (i) => (i >= 0 ? r[i] || "" : "");
     const text = [cell(ci.inst), cell(ci.expiry), cell(ci.strike), cell(ci.type)].join(" ").trim();
-    if (!text || /SUMMARY|^TOTAL\b/i.test(cell(ci.inst))) continue; // summary / total rows
+    if (!text || /SUMMARY|^TOTAL\b/i.test(cell(ci.inst)) || r.some((c) => /^Z?=+\s*SUMMARY\s*=+Z?$/i.test(c))) continue; // summary / total rows
     const num = (i) => { const x = Number(String(cell(i)).replace(/[,\s]/g, "")); return String(cell(i)).trim() && Number.isFinite(x) ? x : null; };
     let qty = num(ci.qty);
     const bodQty = ci.bod >= 0 ? num(ci.bod) ?? 0 : undefined;
