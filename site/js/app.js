@@ -230,6 +230,7 @@ async function calculatorPage() {
       ${XN} Clearing's ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}.
       Hedged positions get the same offset ${XN} gives.</p>
     ${basisToggle()}
+    <div id="glance" class="glance" hidden aria-live="polite"></div>
     <div class="grid2">
       <div>
         <div class="card" id="impCard">
@@ -302,6 +303,7 @@ async function calculatorPage() {
     $("#qTitle").textContent = d ? "Reduce delta?" : "Margin shortfall?";
     $("#qSym").hidden = !d;
     $("#bodImpCard").hidden = !d;
+    if (!d && $("#glance")) $("#glance").hidden = true;
     $("#bodFromPos").onclick = () => {
       const v = bodPositions(), on = S.positions.filter((p) => !p.off);
       for (const u of new Set(on.map((p) => p.u))) v.syms[u] = Object.fromEntries(on.filter((p) => p.u === u).map((p) => [posKey(p), p.qty]));
@@ -980,6 +982,46 @@ async function renderDeltaView() {
     })() : [pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
     <p class="hint" style="margin-top:18px">Deltas from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). ${
       B ? "" : "No separate begin-of-day file yet: the latest file is the day's first, so deltas haven't moved. "}BOD positions are fixed for the day (kept in this browser for today only); lots now come from Positions: a contract removed or switched off there counts as closed (0 now). The SPAN file switch at the top doesn't change this view. Switch to <b>Margin ₹</b> to see the margin.</p>`;
+
+  // one-glance bar: every F&O ban stock held, its state, BOD -> now and the penalty; tap to jump to it
+  const gl = $("#glance");
+  if (gl) {
+    const bans = syms.filter(banOf).sort();
+    gl.hidden = !bans.length;
+    gl.innerHTML = bans.map((u) => {
+      const c = calc(u), P = penaltyOf(u), set = !!bp.syms[u];
+      const st = !set ? "nobod" : P?.missing ? "nobod" : hit(P) ? "bad" : "ok";
+      const word = st === "bad" ? "Breach" : st === "ok" ? "OK" : P?.missing ? "No delta" : "Set BOD";
+      const tip = st === "bad" ? (P.qty ? `FutEq ${P.flip ? "changed sign" : "grew"}: penalty ${inr(P.total)} with GST` : `contracts added today add ${units(P.addSum)} delta`)
+        : st === "ok" ? "within the ban rules" : P?.missing ? "a contract has no delta" : "no BOD positions: set them to check this stock";
+      return `<a href="#dsym-${esc(u)}" class="gchip ${st}" data-s="${esc(u)}" title="${esc(u)}: ${tip}">
+        <span class="gdot" aria-hidden="true"></span><b>${esc(u)}</b><span class="gword">${word}</span>
+        <span class="gnums">${c.bod == null || !set ? "" : `<span class="gbod">${units(c.bod)} → </span>`}<b>${c.lat == null ? "–" : units(c.lat)}</b></span>${P && !P.missing && P.total ? `<span class="gpen">${inr(P.total)}</span>` : ""}</a>`;
+    }).join("");
+    gl.querySelectorAll(".gchip").forEach((a) => (a.onclick = (e) => {
+      e.preventDefault();
+      sfSet("dsym", a.dataset.s);
+      const t = document.getElementById(`dsym-${a.dataset.s}`);
+      t?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
+  }
+  // plan cuts: for the picked stock, how much to reduce to get back to its BOD delta (cuts never go past zero)
+  const qh = $("#qHint");
+  if (qh) {
+    const u = $("#qSym")?.value || pick, c = syms.includes(u) ? calc(u) : null, P = syms.includes(u) ? penaltyOf(u) : null;
+    // FutEq further from zero than at BOD (or past zero): cut at least the difference, never past zero
+    const need = !c || !bp.syms[u] || c.lat == null || c.bod == null ? 0
+      : Math.max(Math.abs(c.lat) - Math.abs(c.bod), c.lat * c.bod < 0 ? Math.abs(c.lat) : 0);
+    const amt = Math.min(Math.ceil(need), Math.ceil(Math.abs(c?.lat || 0)));
+    // contracts added today that add delta: cutting other contracts doesn't clear that; cut them, or add reducing ones
+    const fr = P?.fresh?.length ? `<div style="margin-top:6px"><span class="up"><b>Added today, together ${units(P.addSum)} delta:</b></span> cut ${P.fresh.map((r) => `<b>${posLabel(r.p).slice(esc(r.p.u).length + 1)}</b>`).join(", ")} in Positions, or add contracts that reduce delta by at least ${num(Math.abs(P.addSum), 0)}. Cutting other contracts doesn't clear this.</div>` : "";
+    qh.innerHTML = (amt > 0
+      ? `<b>${esc(u)}</b>: reduce by at least <b>${num(amt, 0)}</b> to get back to the BOD delta (${units(c.bod)}), and at most ${num(Math.abs(Math.round(c.lat)), 0)} (to zero). <button class="ghost" id="qUse" style="font-size:13px;padding:2px 8px">Use ${num(amt, 0)}</button>`
+      : c && bp.syms[u] ? `<b>${esc(u)}</b> is within its BOD delta (${units(c.bod)}): ${fr ? "" : "cuts are optional, "}at most ${num(Math.abs(Math.round(c.lat || 0)), 0)} (to zero).`
+      : "Finds which positions in that underlying to cut to bring its net delta that much closer to zero, nearest expiry and OTM shorts first.") + fr;
+    const qu = $("#qUse");
+    if (qu) qu.onclick = () => { $("#qAmt").value = String(amt); sfSet("damt", String(amt)); sfSet("dsym", u); };
+  }
 
   const r = $("#result");
   r.querySelectorAll(".dsymjump").forEach((x) => (x.onclick = (e) => {
@@ -1806,5 +1848,9 @@ if (MCX) document.title = "SPAN Margins · MCX commodity margin calculator, hist
   expiryFilter.disabled = false;
   expiryFilter.onchange = () => setExpiry(expiryFilter.value);
   window.addEventListener("hashchange", route);
+  // the one-glance bar sits just under the sticky top menu, whose height changes when it wraps (phones)
+  const topH = () => { const t = document.querySelector(".top"); document.documentElement.style.setProperty("--topH", `${t && getComputedStyle(t).position === "sticky" ? t.offsetHeight : 0}px`); };
+  topH();
+  window.addEventListener("resize", topH);
   route();
 })();

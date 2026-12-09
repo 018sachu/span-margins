@@ -276,3 +276,32 @@ a.stat.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accen
 .dsum th, .dsum td { padding-left: 6px; padding-right: 6px; }
 .dsum td.num { white-space: nowrap; }
 .dsum .ct .tag, .dsum .ct .bantag { white-space: nowrap; }
+
+/* one-glance bar of the F&O ban stocks held (delta view): pinned under the top menu */
+.glance { position: sticky; top: var(--topH, 60px); z-index: 4; display: flex; flex-wrap: wrap; gap: 8px;
+  margin: 0 0 14px; padding: 8px 0; background: var(--bg, var(--panel)); }
+.glance::-webkit-scrollbar { display: none; }
+.glance[hidden] { display: none; }
+.gchip { flex: none; display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px; font-size: 13px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); text-decoration: none; white-space: nowrap; }
+.gchip:hover { text-decoration: none; border-color: var(--accent); }
+.gchip .gdot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+.gchip .gword { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; background: var(--chip); color: var(--dim); }
+.gchip .gnums { font-family: var(--mono); font-size: 12.5px; color: var(--dim); }
+.gchip .gnums b { color: var(--ink); font-weight: 600; }
+.gchip .gpen { font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--up); }
+.gchip.ok { border-color: color-mix(in srgb, var(--down) 45%, var(--line)); }
+.gchip.ok .gdot { background: var(--down); }
+.gchip.ok .gword { background: color-mix(in srgb, var(--down) 15%, transparent); color: var(--down); }
+.gchip.bad { border-color: var(--up); background: color-mix(in srgb, var(--up) 9%, var(--panel)); }
+.gchip.bad .gdot { background: var(--up); animation: gpulse 1.4s ease-out infinite; }
+.gchip.bad .gword { background: var(--up); color: #fff; }
+@keyframes gpulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--up) 70%, transparent); } 100% { box-shadow: 0 0 0 8px transparent; } }
+@media (prefers-reduced-motion: reduce) { .gchip.bad .gdot { animation: none; } }
+/* phones: the tall top menu scrolls away, the bar stays at the very top; chips shrink to fit */
+@media (max-width: 640px) {
+  .top { position: static; }
+  .glance { top: 0; margin-left: -4px; margin-right: -4px; padding: 6px 4px; }
+  .gchip { padding: 5px 9px; gap: 5px; font-size: 12.5px; }
+  .gchip .gbod { display: none; }
+}
