@@ -39,7 +39,8 @@
   "2026-12-03",
   "2026-12-04",
   "2026-12-07",
-  "2026-12-08"
+  "2026-12-08",
+  "2026-12-09"
  ],
  "actions": [
   {
@@ -1331,6 +1332,18 @@
    "exDate": "2026-12-10",
    "recordDate": "2026-12-10",
    "purpose": "FVSPLT FRM RS 10 TO RS 2"
+  },
+  {
+   "sym": "HINDWAREAP",
+   "exDate": "2026-12-11",
+   "recordDate": "2026-12-11",
+   "purpose": "MERGER/DEMERGER"
+  },
+  {
+   "sym": "MLKFOOD",
+   "exDate": "2026-12-11",
+   "recordDate": "2026-12-11",
+   "purpose": "INTDIV - RS 1.25 PER SH"
   },
   {
    "sym": "PATANJALI",
