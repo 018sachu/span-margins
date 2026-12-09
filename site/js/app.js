@@ -806,6 +806,7 @@ function bodPositions() {
 }
 const saveBodPositions = (v) => { try { localStorage.setItem(BODPOS_KEY, JSON.stringify(v)); } catch {} };
 
+let deltaOthersOpen = false; // the folded "other underlyings" stay as the user left them across redraws
 async function renderDeltaView() {
   const B = S.meta.bod, L = S.meta.latest, bp = bodPositions();
   // a contract held at BOD but since removed from the list still counts: rebuild it from its key
@@ -921,26 +922,31 @@ async function renderDeltaView() {
     ${penBox(penaltyOf(sym))}
     ${banBox(sym, S.positions.filter((p) => p.u === sym && !p.off))}`;
   };
-  const penLine = (P) => (P && !P.missing ? `<b class="${P.qty ? "up" : "muted"}">${inr(P.total)}</b>${P.pm ? "" : ' <span class="muted" title="Today\'s 2 PM file isn\'t out yet: latest deltas">(est.)</span>'}` : '<span class="muted">–</span>');
+  const penLine = (P) => (P && !P.missing ? `<b class="${P.qty ? "up" : "muted"}">${inr(P.total)}</b>` : '<span class="muted">–</span>');
   const fileLines = `
       <div title="${B ? esc(B.source) : "No separate begin-of-day file yet: the latest file is the day's first"}" class="sub">BOD · positions at start × ${B ? lbl(B) : lbl(L)} delta</div><div class="v sub"></div>
       <div title="${esc(L.source)}" class="sub">Now · positions now × ${lbl(L)} delta</div><div class="v sub"></div>`;
   let top;
   if (many) {
     // several underlyings: one line each, ban stocks first, and the day's total ban penalty
-    const order = [...syms].sort((a, b) => (banOf(b) ? 1 : 0) - (banOf(a) ? 1 : 0) || a.localeCompare(b));
-    const Ps = order.map((u) => [u, calc(u), penaltyOf(u)]);
-    const tot = Ps.reduce((t, [, , P]) => t + (P && !P.missing ? P.total : 0), 0), bans = Ps.filter(([, , P]) => P).length;
-    const hits = Ps.filter(([, , P]) => P?.qty).length;
+    // F&O ban stocks one line each; the rest as one line of their net deltas added up, so a long list stays short
+    const order = [...syms].sort((a, b) => a.localeCompare(b)), banned = order.filter(banOf), rest = order.filter((u) => !banOf(u));
+    const Ps = banned.map((u) => [u, calc(u), penaltyOf(u)]);
+    const tot = Ps.reduce((t, [, , P]) => t + (P && !P.missing ? P.total : 0), 0), bans = Ps.length;
+    const hits = Ps.filter(([, , P]) => P?.qty).length, est = Ps.some(([, , P]) => P && !P.pm);
+    const add = (f) => rest.reduce((t, u) => { const v = f(calc(u)); return t == null || v == null ? null : t + v; }, 0);
+    const oB = add((c) => c.bod), oN = add((c) => c.lat), oC = oB == null || oN == null ? null : oN - oB;
     top = `
     <div class="muted" style="font-size:13px">Net delta · ${syms.length} underlyings <span title="Quantity × delta, added over the positions switched on (a future's delta is 1)">(units)</span></div>
-    ${bans ? `<div class="total">${inr(tot)}${hits ? ` ${CRY}` : ""}</div><div class="muted" style="font-size:13px;margin-top:-4px">Ban penalty + GST, ${bans} F&amp;O ban stock${bans > 1 ? "s" : ""}${hits ? ` · <b class="up">${hits} in breach</b>` : ""}</div>` : ""}
-    <div class="scroll" style="margin-top:10px"><table class="compact dtab" style="font-size:13px"><tr><th>Underlying</th><th class="num">BOD</th><th class="num">Now</th><th class="num">Change</th>${bans ? '<th class="num" title="F&amp;O ban penalty + 18% GST">Penalty</th>' : ""}</tr>
+    ${bans ? `<div class="total">${inr(tot)}${hits ? ` ${CRY}` : ""}</div><div class="muted" style="font-size:13px;margin-top:-4px">Ban penalty + GST, ${bans} F&amp;O ban stock${bans > 1 ? "s" : ""}${hits ? ` · <b class="up">${hits} in breach</b>` : ""}${est ? ' · <span title="Today\'s 2 PM file isn\'t out yet: the latest deltas stand in">estimate</span>' : ""}</div>` : ""}
+    <div class="scroll" style="margin-top:10px"><table class="compact dtab dsum" style="font-size:13px"><tr><th>Underlying</th><th class="num">BOD</th><th class="num">Now</th><th class="num">Change</th>${bans ? '<th class="num" title="F&amp;O ban penalty + 18% GST">Penalty</th>' : ""}</tr>
     ${Ps.map(([u, c, P]) => {
       const closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
-      return `<tr><td class="ct"><a href="#dsym-${esc(u)}" class="dsymjump">${esc(u)}</a>${banTag(u)}<div class="posd">${closer == null || !closer ? "same distance from zero" : closer < 0 ? `closer to zero by ${num(-closer, 0)}` : `<span class="up">further from zero by ${num(closer, 0)}</span>`}</div></td>
-        <td class="num">${c.bod == null ? "–" : units(c.bod)}</td><td class="num"><b>${c.lat == null ? "–" : units(c.lat)}</b></td><td class="num">${pill(c.change)}</td>${bans ? `<td class="num">${P ? penLine(P) : '<span class="muted">–</span>'}</td>` : ""}</tr>`;
-    }).join("")}</table></div>
+      return `<tr><td class="ct" style="white-space:normal"><a href="#dsym-${esc(u)}" class="dsymjump">${esc(u)}</a>${banTag(u)}<div class="posd">${closer == null || !closer ? "same distance from zero" : closer < 0 ? `closer to zero by ${num(-closer, 0)}` : `<span class="up">further from zero by ${num(closer, 0)}</span>`}</div></td>
+        <td class="num">${c.bod == null ? "–" : units(c.bod)}</td><td class="num"><b>${c.lat == null ? "–" : units(c.lat)}</b></td><td class="num">${pill(c.change)}</td>${bans ? `<td class="num">${penLine(P)}</td>` : ""}</tr>`;
+    }).join("")}
+    ${rest.length ? `<tr><td class="ct" style="white-space:normal"><a href="#dsym-others" class="dsymjump">${bans ? "Other underlyings" : "All underlyings"} (${rest.length})</a><div class="posd" title="${esc(rest.join(", "))}">not in the F&amp;O ban · net deltas added up</div></td>
+        <td class="num">${oB == null ? "–" : units(oB)}</td><td class="num"><b>${oN == null ? "–" : units(oN)}</b></td><td class="num">${pill(oC)}</td>${bans ? '<td class="num"><span class="muted">–</span></td>' : ""}</tr>` : ""}</table></div>
     <div class="kv">${fileLines}</div>`;
   } else {
     const c = calc(pick), P = penaltyOf(pick);
@@ -956,12 +962,22 @@ async function renderDeltaView() {
     </div>`;
   }
   $("#result").innerHTML = `${top}
-    ${[pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
+    ${many ? (() => {
+      const banned = syms.filter(banOf).sort(), rest = syms.filter((u) => !banOf(u)).sort();
+      return banned.map(block).join("") + (rest.length ? `<details id="dsym-others" class="dothers" style="margin-top:18px"${deltaOthersOpen ? " open" : ""}><summary style="cursor:pointer"><b>${banned.length ? "Other underlyings" : "All underlyings"} (${rest.length})</b> <span class="muted">· not in the F&amp;O ban: ${esc(rest.join(", "))}</span></summary>${rest.map(block).join("")}</details>` : "");
+    })() : [pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
     <p class="hint" style="margin-top:18px">Deltas from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). ${
       B ? "" : "No separate begin-of-day file yet: the latest file is the day's first, so deltas haven't moved. "}A position you closed today: keep it in Positions switched off (now 0 lots) and type its BOD lots here. BOD lots are kept in this browser for today only. The SPAN file switch at the top doesn't change this view. Switch to <b>Margin ₹</b> to see the margin.</p>`;
 
   const r = $("#result");
-  r.querySelectorAll(".dsymjump").forEach((x) => (x.onclick = (e) => { e.preventDefault(); document.getElementById(x.getAttribute("href").slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" }); }));
+  r.querySelectorAll(".dsymjump").forEach((x) => (x.onclick = (e) => {
+    e.preventDefault();
+    const t = document.getElementById(x.getAttribute("href").slice(1)), d = t?.closest("details");
+    if (d) d.open = true;
+    t?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }));
+  const dO = r.querySelector(".dothers");
+  if (dO) dO.ontoggle = () => (deltaOthersOpen = dO.open);
   r.querySelectorAll(".bodin").forEach((x) => (x.onchange = () => {
     const v = bodPositions(), [sym] = x.dataset.k.split("|");
     if (!v.syms[sym]) v.syms[sym] = Object.fromEntries(calc(sym).rows.filter((q) => q.lq).map((q) => [posKey(q.p), q.lq]));

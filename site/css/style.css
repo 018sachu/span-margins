@@ -271,3 +271,8 @@ a.stat.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accen
 /* text-only buttons */
 .linkbtn { border: 0; background: none; padding: 2px 0; color: var(--accent); font-size: 12px; }
 #sfMore { margin-top: 10px; font-size: 13px; }
+
+/* delta view: the summary of underlyings fits a narrow card */
+.dsum th, .dsum td { padding-left: 6px; padding-right: 6px; }
+.dsum td.num { white-space: nowrap; }
+.dsum .ct .tag, .dsum .ct .bantag { white-space: nowrap; }
