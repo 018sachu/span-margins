@@ -1,6 +1,7 @@
 import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS, skipDelivery } from "./margin.js";
 import { isLongOption, isOtmShort, planDelta, planReduction, unhedgedUnits } from "./shortfall.js";
 import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
+import { banCheck } from "./banrules.js";
 
 // Exchange: ?ex=mcx in the address, else the last one picked (NSE by default). MCX data is in api/v1/mcx/.
 const EX = (() => {
@@ -874,29 +875,11 @@ async function renderDeltaView() {
     const c = calc(sym), pm = b.pm2;
     // a contract missing from the 2 PM file (e.g. listed later) takes its latest delta; a future's is always 1
     const d2 = (p) => (p.kind === "F" ? 1 : (pm ? b.deltas[banKey(p.kind, p.pe, p.k)]?.[2] : null) ?? posContract(p, latC)?.d);
-    const sum = (q) => c.rows.reduce((t, r) => { const x = q(r); if (!x) return t; const d = d2(r.p); return t == null || d == null ? null : t + x * d; }, 0);
-    const base = sum((r) => r.bq), now = sum((r) => r.lq);
-    if (base == null || now == null) return { sym, c, pm, missing: true, fresh: [] };
-    const B0 = Math.round(base) || 0, N0 = Math.round(now) || 0, flip = B0 * N0 < 0;
-    // only trades can cause a violation: with no change in positions, a move in the deltas alone doesn't
-    const traded = c.rows.some((r) => r.bq !== r.lq);
-    // contracts added since BOD (lots grew, or changed side) are allowed if, taken together, they reduce the
-    // delta: e.g. net long, so short calls can be added until the net delta reaches 0, and a future bought along
-    // with enough short calls is fine. If together they add delta the same way as the BOD net delta (or any, if
-    // BOD was flat), it's a breach, even if other contracts were cut meanwhile; the ones adding delta are listed.
-    const dir = Math.sign(B0);
-    const adds = c.rows.map((r) => {
-      if (!r.lq || !(Math.abs(r.lq) > Math.abs(r.bq) || r.lq * r.bq < 0)) return null;
-      const added = r.lq * r.bq < 0 ? r.lq : r.lq - r.bq, d = d2(r.p);
-      return { ...r, ad: d == null ? null : added * d };
-    }).filter(Boolean);
-    const addSum = adds.some((r) => r.ad == null) ? null : Math.round(adds.reduce((t, r) => t + r.ad, 0));
-    const fresh = addSum == null || !(dir ? Math.sign(addSum) === dir : addSum !== 0) ? []
-      : adds.filter((r) => (dir ? Math.sign(r.ad) === dir : Math.round(r.ad) !== 0));
-    const qty = !traded ? 0 : flip ? Math.abs(N0) : Math.max(0, Math.abs(N0) - Math.abs(B0));
-    const price = (pm && pm.spot) || latC[sym]?.spot || 0, value = qty * price;
-    const pen = qty ? Math.min(Math.max(value * 0.01, 5000), 100000) : 0, gst = pen * 0.18;
-    return { sym, c, pm, base: B0, now: N0, flip, traded, fresh, adds, addSum, qty, price, value, pen, gst, total: pen + gst };
+    const R = banCheck(c.rows.map((r) => ({ bq: r.bq, lq: r.lq, d: d2(r.p) })), (pm && pm.spot) || latC[sym]?.spot || 0);
+    // the additions carry their row, for the box that lists them
+    const row = (a) => ({ ...c.rows[a.i], ad: a.ad });
+    const adds = R.adds.map(row), fresh = adds.filter((r, j) => R.fresh.includes(R.adds[j]));
+    return { sym, c, pm, ...R, adds, fresh };
   };
   const penBox = (P) => {
     if (!P) return "";
@@ -921,7 +904,7 @@ async function renderDeltaView() {
   };
   // delta breach: positions changed and a penalty is due (FutEq grew or changed sign since the base position,
   // at the 2 PM deltas). No change in positions: no breach, whatever the deltas did.
-  const hit = (P) => !!(P && (P.qty || P.fresh?.length));
+  const hit = (P) => !!P?.breach;
   const breach = (c, sym) => hit(penaltyOf(sym));
   const CRY = `<span class="warnfx" role="img" aria-label="Delta breach" title="Delta breach: F&amp;O ban penalty due (FutEq grew or changed sign since the base position)"><svg viewBox="0 0 24 22" aria-hidden="true"><path class="tri" d="M12 2.2 22.4 20H1.6Z"/><path class="bang" d="M12 8.3v5.6"/><circle class="dot" cx="12" cy="16.9" r="1.15"/></svg><b>WARNING</b></span>`;
   const closerBox = (c, sym) => {
@@ -971,7 +954,7 @@ async function renderDeltaView() {
     <div class="scroll" style="margin-top:10px"><table class="compact dtab dsum" style="font-size:13px"><tr><th>Underlying</th><th class="num">BOD</th><th class="num">Now</th><th class="num">Change</th>${bans ? '<th class="num" title="F&amp;O ban penalty + 18% GST">Penalty</th>' : ""}</tr>
     ${Ps.map(([u, c, P]) => {
       const closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
-      return `<tr><td class="ct" style="white-space:normal"><a href="#dsym-${esc(u)}" class="dsymjump">${esc(u)}</a>${banTag(u)}<div class="posd">${P?.fresh?.length ? '<span class="up">contract adds delta</span> · ' : ""}${closer == null || !closer ? "same distance from zero" : closer < 0 ? `closer to zero by ${num(-closer, 0)}` : `<span class="up">further from zero by ${num(closer, 0)}</span>`}</div></td>
+      return `<tr><td class="ct" style="white-space:normal"><a href="#dsym-${esc(u)}" class="dsymjump">${esc(u)}</a>${banTag(u)}<div class="posd">${P?.fresh?.length ? '<span class="up">contract adds delta</span> · ' : ""}${closer == null || !closer ? "same distance from zero" : closer < 0 ? `closer to zero by ${num(-closer, 0)}` : `<span class="${hit(P) ? "up" : ""}">further from zero by ${num(closer, 0)}</span>`}</div></td>
         <td class="num">${c.bod == null ? "–" : units(c.bod)}</td><td class="num"><b>${c.lat == null ? "–" : units(c.lat)}</b></td><td class="num">${pill(c.change)}</td>${bans ? `<td class="num">${penLine(P)}</td>` : ""}</tr>`;
     }).join("")}
     ${rest.length ? `<tr><td class="ct" style="white-space:normal"><a href="#dsym-others" class="dsymjump">${bans ? "Other underlyings" : "All underlyings"} (${rest.length})</a><div class="posd" title="${esc(rest.join(", "))}">not in the F&amp;O ban · net deltas added up</div></td>
