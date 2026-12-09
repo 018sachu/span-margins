@@ -53,6 +53,13 @@ class DeltaKindTests(unittest.TestCase):
     """Each contract has two deltas in the SPAN file: its own <d> (shown, and used for delta and F&O ban checks)
     and the composite one in <ra> (SPAN's scenario-weighted delta, used only for the margin's spread charges)."""
 
+    def test_mcx_has_no_own_delta(self):
+        # MCX files carry <d>0</d> for every contract: the shown delta falls back to the composite one
+        u = parse_span(ROOT / "tests" / "fixtures" / "MCXRPF-20261130-0300-01-I.spn")["underlyings"]["GOLD"]
+        self.assertTrue(any(o["od"] for o in u["options"]))
+        for r in u["options"] + u["futures"]:
+            self.assertEqual(r["od"], r["d"])
+
     def test_own_and_composite_delta(self):
         from span import ban
         snap = parse_span(FIXTURE)

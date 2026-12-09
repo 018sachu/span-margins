@@ -243,6 +243,11 @@ def parse_span(path: str | Path) -> dict:
             continue
         u["futures"].sort(key=lambda r: r["pe"])
         u["options"].sort(key=lambda r: (r["pe"], r["k"], r["o"]))
+        # MCX files carry <d>0</d> for every contract (no own delta): use the composite one instead
+        for rows in (u["futures"], u["options"]):
+            if rows and not any(r["od"] for r in rows) and any(r["d"] for r in rows):
+                for r in rows:
+                    r["od"] = r["d"]
         unders[cd["cc"]] = u
 
     pd = pit_date or date or ""
