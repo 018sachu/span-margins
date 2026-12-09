@@ -240,8 +240,26 @@ label.drop span, .drop .muted { color: var(--dim); }
 .dchg.gain.big, .dchg.loss.big { background: color-mix(in srgb, currentColor 22%, transparent); }
 .posd { font-size: 11.5px; color: var(--dim); }
 .banbox { grid-column: span 2; font-size: 13px; line-height: 1.5; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); }
-.cry { font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; font-size: .9em; }
-.total .cry { font-size: 40px; vertical-align: 6px; }
+/* delta breach: a glowing, pulsing warning sign in the accent orange (light and dark themes) */
+.warnfx { display: inline-flex; align-items: center; gap: .4em; vertical-align: middle; color: var(--accent);
+  font: 700 11px/1 var(--mono); letter-spacing: .16em; padding: .35em .6em .35em .45em; border: 1.5px solid currentColor;
+  border-radius: 6px; background: color-mix(in srgb, currentColor 10%, transparent);
+  box-shadow: 0 0 .3em color-mix(in srgb, currentColor 35%, transparent), inset 0 0 .35em color-mix(in srgb, currentColor 20%, transparent);
+  animation: warnglow 1.4s ease-in-out infinite; }
+.warnfx b { font-weight: 700; text-shadow: 0 0 .45em color-mix(in srgb, currentColor 60%, transparent); }
+.warnfx svg { width: 1.6em; height: 1.45em; overflow: visible; filter: drop-shadow(0 0 2px currentColor);
+  animation: warnpulse 1.4s ease-in-out infinite; transform-origin: 50% 60%; }
+.warnfx .tri { fill: color-mix(in srgb, currentColor 16%, transparent); stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+.warnfx .bang { stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; }
+.warnfx .dot { fill: currentColor; animation: warnblink 1.4s steps(1, end) infinite; }
+.total .warnfx { font-size: 15px; margin-left: 14px; vertical-align: 12px; }
+@keyframes warnglow {
+  0%, 100% { box-shadow: 0 0 .25em color-mix(in srgb, currentColor 30%, transparent), inset 0 0 .3em color-mix(in srgb, currentColor 15%, transparent); }
+  50% { box-shadow: 0 0 1em color-mix(in srgb, currentColor 70%, transparent), inset 0 0 .6em color-mix(in srgb, currentColor 35%, transparent); }
+}
+@keyframes warnpulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+@keyframes warnblink { 0%, 60% { opacity: 1; } 61%, 80% { opacity: .25; } 81%, 100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .warnfx, .warnfx svg, .warnfx .dot { animation: none; } }
 .banbox.on { background: color-mix(in srgb, #f59e0b 14%, transparent); border-color: #f59e0b; }
 a.stat { color: inherit; }
 a.stat.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

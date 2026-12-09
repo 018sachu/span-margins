@@ -623,6 +623,20 @@ class ImporterTests(unittest.TestCase):
                                   ["BANKNIFTY", "P", None, 12, None, 52000, -30],  # qty from the "Qty." line below
                                   ["BANKNIFTY", "F", None, 12, None, None, 30]])   # 30 is the qty, not the year 2030
 
+    def test_overnight_and_open_quantities(self):
+        """A delta report with overnight_qty (start of day) and open_qty (now): both are read; summary rows skipped."""
+        got = self._run("""
+          const csv = "tradingsymbol,Underlying,overnight_qty,open_qty,delta,lot_size\\n" +
+            "Z=====Summary=====Z,NIFTY,150,0,,75\\nNIFTY26DEC26000CE,NIFTY,300,150,0.12,75\\n" +
+            "NIFTY26DEC25000CE,NIFTY,-300,-300,0.27,75\\nNIFTY26DEC24000CE,NIFTY,150,0,0.5,75\\n";
+          const ocr = ["tradingsymbol Underlying overnight_qty open_qty delta", "Z=====Summary=====Z NIFTY 150 0 18.03",
+                       "NIFTY26DEC26000CE NIFTY 300 150 0.12 37.05"];
+          const q = (r) => r.candidates.map((c) => [c.k, c.bodQty, c.qty]);
+          console.log(JSON.stringify([q(I.candidatesFromCSV(csv, syms)),
+            I.candidatesFromText(ocr, syms).map((c) => [c.k, c.bodQty, c.qty])]));""")
+        self.assertEqual(got[0], [[26000, 300, 150], [25000, -300, -300], [24000, 150, 0]])  # closed today: kept
+        self.assertEqual(got[1], [[26000, 300, 150]])
+
     def test_zerodha_weekly_marks(self):
         """Kite prints "3rd" with a raised "rd" and a tiny "w" icon; OCR turns those into stray marks."""
         got = self._run("""console.log(JSON.stringify([

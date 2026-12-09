@@ -548,89 +548,134 @@ async function showReview(cands, fileName) {
     return { ...c, pe, lot: lotFor(c.u, pe) || 1, ok: true };
   });
   const good = rows.filter((r) => r.ok);
-  for (const r of good) { r.n = r.qty ? Math.abs(r.qty) : 0; r.side = r.qty < 0 ? -1 : 1; r.on = !!r.qty; } // editable state
+  // a file with a start-of-day (overnight) quantity as well as the current one sets both: positions and BOD lots
+  const two = good.some((r) => r.bodQty !== undefined);
+  for (const r of good) { // editable state: two = signed quantities (minus = sold), else size + side
+    if (two) { r.q = r.qty ?? 0; r.b = r.bodQty ?? 0; r.on = !!(r.q || r.b); }
+    else { r.n = r.qty ? Math.abs(r.qty) : 0; r.side = r.qty < 0 ? -1 : 1; r.on = !!r.qty; }
+  }
   // quantities from brokers are usually in units; if they don't fit whole lots, they're probably lots
+  const qs = good.flatMap((r) => [[r, r.qty], [r, r.bodQty]]).filter(([, q]) => q);
   let inLots = rows.some((r) => r.qtyIsLots) ||
-    (good.some((r) => r.qty) && good.filter((r) => r.qty).every((r) => r.lot > 1 && r.qty % r.lot !== 0 && Math.abs(r.qty) < r.lot));
+    (qs.length > 0 && qs.every(([r, q]) => r.lot > 1 && q % r.lot !== 0 && Math.abs(q) < r.lot));
   const label = (r) => `${esc(r.u)} ${pe2date(r.pe)} ${r.kind === "F" ? "FUT" : strk(r.k) + (r.kind === "C" ? " CE" : " PE")}`;
-
-  impStatus(`Read <b>${rows.length}</b> row${rows.length === 1 ? "" : "s"} from ${esc(fileName)}: ${good.length} matched.
-    Check the quantities, especially from screenshots, then ${IMP.bod ? "use them as BOD positions" : "add them"}.`);
   const bod = IMP.bod, review = $(IMP.review);
+  impStatus(`Read <b>${rows.length}</b> row${rows.length === 1 ? "" : "s"} from ${esc(fileName)}: ${good.length} matched${
+    two ? `, with <b>${bod ? "overnight" : "overnight (BOD) and open (now)"}</b> quantities` : ""}.
+    Check the quantities, especially from screenshots, then ${bod ? "use them as BOD positions" : "add them"}.`);
   review.innerHTML = `
     <div class="toolbar" style="margin:10px 0 6px;font-size:13px">
       <span class="muted">Quantities are in</span>
       <div class="chips"><button id="impUnits">units</button><button id="impLots">lots</button></div>
+      ${two ? '<span class="muted">· minus = sold</span>' : ""}
     </div>
     <div class="scroll"><table id="impT"></table></div>
     <div class="toolbar" style="margin-top:10px">
       ${bod ? '<button class="primary" id="impBod" title="For each underlying in the file, its BOD lots become these (other contracts of it: 0). Underlyings not in the file keep theirs.">Use as BOD positions</button>'
+        : two ? '<button class="primary" id="impAdd" title="Open quantities are added to Positions; overnight quantities become the BOD lots of each underlying in the file">Add to positions + set BOD</button><button id="impReplace">Replace positions + set BOD</button>'
         : '<button class="primary" id="impAdd">Add to positions</button><button id="impReplace">Replace my positions</button>'}
       <button class="ghost" id="impCancel" style="font-size:14px">Cancel</button>
     </div>`;
 
-  const check = (r) => (!r.n ? '<span class="up">quantity not found: enter it</span>'
-    : !inLots && r.n % r.lot ? '<span class="up">not a whole number of lots</span>' : "ok");
+  // a quantity must be a whole number of lots: in units a multiple of the lot size, in lots a whole number
+  const whole = (r, v) => !v || (inLots ? Number.isInteger(v) : r.lot <= 1 || v % r.lot === 0);
+  const check = (r) => {
+    if (two) {
+      if (!r.q && !r.b) return '<span class="up">both quantities 0</span>';
+      return whole(r, r.b) && whole(r, r.q) ? "ok" : `<span class="up">not a whole number of lots (lot ${r.lot})</span>`;
+    }
+    return !r.n ? '<span class="up">quantity not found: enter it</span>'
+      : !whole(r, r.n) ? `<span class="up">not a whole number of lots (lot ${r.lot})</span>` : "ok";
+  };
   const draw = () => {
     $("#impUnits").className = inLots ? "" : "on";
     $("#impLots").className = inLots ? "on" : "";
-    $("#impT").innerHTML = `<tr><th></th><th>Contract</th><th>Side</th><th class="num">Qty (${inLots ? "lots" : "units"})</th><th>Check</th></tr>` +
+    const u = inLots ? "lots" : "units", step = inLots ? 1 : "any";
+    $("#impT").innerHTML = (two
+      ? `<tr><th></th><th>Contract</th><th class="num">BOD (overnight)<br>${u}</th><th class="num">Now (open)<br>${u}</th><th>Check</th></tr>`
+      : `<tr><th></th><th>Contract</th><th>Side</th><th class="num">Qty (${u})</th><th>Check</th></tr>`) +
       rows.map((r, i) => r.ok ? `<tr>
           <td><input type="checkbox" data-i="${i}" class="impOn" ${r.on ? "checked" : ""}></td>
           <td>${label(r)} <span class="muted" style="font-size:12px">lot ${r.lot}</span></td>
-          <td><select data-i="${i}" class="impSide"><option value="1" ${r.side > 0 ? "selected" : ""}>Buy</option>
+          ${two ? `<td class="num"><input type="number" data-i="${i}" class="impB" step="${step}" style="width:90px" value="${r.b}"></td>
+          <td class="num"><input type="number" data-i="${i}" class="impQ" step="${step}" style="width:90px" value="${r.q}"></td>`
+          : `<td><select data-i="${i}" class="impSide"><option value="1" ${r.side > 0 ? "selected" : ""}>Buy</option>
             <option value="-1" ${r.side < 0 ? "selected" : ""}>Sell</option></select></td>
-          <td class="num"><input type="number" min="1" data-i="${i}" class="impQty" style="width:90px" value="${r.n || ""}"></td>
+          <td class="num"><input type="number" min="1" step="${step}" data-i="${i}" class="impQty" style="width:90px" value="${r.n || ""}"></td>`}
           <td class="muted" style="font-size:12px">${check(r)}</td></tr>`
         : `<tr><td></td><td colspan="3"><span class="muted">${esc(String(r.raw).slice(0, 90))}</span></td>
           <td style="font-size:12px"><span class="up">${esc(r.why)}</span></td></tr>`).join("");
   };
+  // says what the numbers are in (the file's own unit); they aren't converted
+  const convert = (toLots) => { sync(); inLots = toLots; draw(); };
   draw();
   // typing a quantity ticks the row and refreshes its check
   $("#impT").oninput = (e) => {
-    if (!e.target.classList.contains("impQty")) return;
+    if (!/\bimp(Qty|Q|B)\b/.test(e.target.className)) return;
     sync();
     const r = rows[+e.target.dataset.i], tr = e.target.closest("tr");
-    r.on = r.n > 0;
+    r.on = two ? !!(r.q || r.b) : r.n > 0;
     tr.querySelector(".impOn").checked = r.on;
     tr.lastElementChild.innerHTML = check(r);
   };
   const sync = () => $("#impT").querySelectorAll("[data-i]").forEach((el) => {
     const r = rows[+el.dataset.i];
     if (el.classList.contains("impQty")) r.n = Number(el.value) || 0;
+    if (el.classList.contains("impQ")) r.q = Number(el.value) || 0;
+    if (el.classList.contains("impB")) r.b = Number(el.value) || 0;
     if (el.classList.contains("impSide")) r.side = +el.value;
     if (el.classList.contains("impOn")) r.on = el.checked;
   });
-  const toPositions = () => {
-    sync();
-    return rows.filter((r) => r.ok && r.on && r.n > 0).map((r) => {
-      const units = Math.round(inLots ? r.n * r.lot : r.n);
-      return { u: r.u, kind: r.kind, pe: r.pe, k: r.kind === "F" ? null : r.k, qty: r.side * units, lots: units / r.lot, lot: r.lot };
-    });
+  const ticked = () => { sync(); return rows.filter((r) => r.ok && r.on); };
+  // refuses (with a message) when a ticked row isn't a whole number of lots
+  const lotsOk = (list) => {
+    const bad = list.filter((r) => check(r) !== "ok" && !(two ? false : !r.n));
+    if (!bad.length) return true;
+    impStatus(`<span class="up">Not a whole number of lots:</span> ${bad.map((r) => `${label(r)} (lot ${r.lot})`).join(", ")}.
+      ${inLots ? "Lots must be whole numbers." : "Units must be a multiple of the lot size."} Fix ${bad.length === 1 ? "it" : "them"} or untick ${bad.length === 1 ? "it" : "them"}.`);
+    return false;
+  };
+  const pos = (r, signed) => {
+    const units = Math.round(inLots ? signed * r.lot : signed);
+    return { u: r.u, kind: r.kind, pe: r.pe, k: r.kind === "F" ? null : r.k, qty: units, lots: Math.abs(units) / r.lot, lot: r.lot };
+  };
+  const toPositions = (list) => list.filter((r) => (two ? r.q : r.n > 0)).map((r) => pos(r, two ? r.q : r.side * r.n));
+  // BOD lots of every underlying in the list: its rows' BOD (overnight) quantity, or the quantity in single mode
+  const setBod = (list) => {
+    const v = bodPositions(), syms = [...new Set(list.map((r) => r.u))];
+    for (const sym of syms) v.syms[sym] = {};
+    for (const r of list) {
+      const p = pos(r, two ? r.b : r.side * r.n);
+      if (p.qty) v.syms[p.u][posKey(p)] = (v.syms[p.u][posKey(p)] || 0) + p.qty;
+    }
+    saveBodPositions(v);
+    if (!syms.includes(sfGet("dsym"))) sfSet("dsym", syms[0]);
+    return syms;
   };
   const commit = (replace) => {
-    const add = toPositions();
-    if (!add.length) { impStatus("Nothing selected to add. Tick the rows and fill in any missing quantities."); return; }
+    const list = ticked();
+    if (!lotsOk(list)) return;
+    const add = toPositions(list);
+    if (!add.length && !two) { impStatus("Nothing selected to add. Tick the rows and fill in any missing quantities."); return; }
     S.positions = mergePositions(replace ? add : S.positions.concat(add));
     savePositions();
+    const syms = two ? setBod(list) : [];
     review.innerHTML = "";
-    impStatus(`Added ${add.length} position${add.length === 1 ? "" : "s"}${replace ? ", replacing the previous ones" : ""}.`);
+    impStatus(`Added ${add.length} position${add.length === 1 ? "" : "s"}${replace ? ", replacing the previous ones" : ""}${
+      syms.length ? `, and set the BOD lots of ${syms.map(esc).join(", ")} from the overnight quantities` : ""}.`);
     renderPositions();
   };
   const commitBod = () => {
-    const add = toPositions();
-    if (!add.length) { impStatus("Nothing selected. Tick the rows and fill in any missing quantities."); return; }
-    const v = bodPositions(), syms = [...new Set(add.map((p) => p.u))];
-    for (const sym of syms) v.syms[sym] = {};
-    for (const p of mergePositions(add)) v.syms[p.u][posKey(p)] = p.qty;
-    saveBodPositions(v);
-    if (!syms.includes(sfGet("dsym"))) sfSet("dsym", syms[0]);
+    const list = ticked().filter((r) => (two ? true : r.n > 0));
+    if (!list.length) { impStatus("Nothing selected. Tick the rows and fill in any missing quantities."); return; }
+    if (!lotsOk(list)) return;
+    const syms = setBod(list);
     review.innerHTML = "";
-    impStatus(`BOD positions set for ${syms.map(esc).join(", ")}: ${add.length} contract${add.length === 1 ? "" : "s"}.`);
+    impStatus(`BOD positions set for ${syms.map(esc).join(", ")}: ${list.length} contract${list.length === 1 ? "" : "s"}.`);
     renderPositions();
   };
-  $("#impUnits").onclick = () => { sync(); inLots = false; draw(); };
-  $("#impLots").onclick = () => { sync(); inLots = true; draw(); };
+  $("#impUnits").onclick = () => convert(false);
+  $("#impLots").onclick = () => convert(true);
   if (bod) $("#impBod").onclick = commitBod;
   else { $("#impAdd").onclick = () => commit(false); $("#impReplace").onclick = () => commit(true); }
   $("#impCancel").onclick = () => { review.innerHTML = ""; impStatus(""); };
@@ -846,7 +891,7 @@ async function renderDeltaView() {
   // delta breach: positions changed and a penalty is due (FutEq grew or changed sign since the base position,
   // at the 2 PM deltas). No change in positions: no breach, whatever the deltas did.
   const breach = (c, sym) => !!penaltyOf(sym)?.qty;
-  const CRY = '<span class="cry" role="img" aria-label="Delta breach" title="Delta breach: F&amp;O ban penalty due (FutEq grew or changed sign since the base position)">😭</span>';
+  const CRY = `<span class="warnfx" role="img" aria-label="Delta breach" title="Delta breach: F&amp;O ban penalty due (FutEq grew or changed sign since the base position)"><svg viewBox="0 0 24 22" aria-hidden="true"><path class="tri" d="M12 2.2 22.4 20H1.6Z"/><path class="bang" d="M12 8.3v5.6"/><circle class="dot" cx="12" cy="16.9" r="1.15"/></svg><b>WARNING</b></span>`;
   const block = (sym) => {
     const c = calc(sym);
     return `<div class="kv" style="margin-top:18px"><div><b>${esc(sym)}</b>${banTag(sym)}${breach(c, sym) ? ` ${CRY}` : ""}</div><div class="v"></div></div>
@@ -855,7 +900,7 @@ async function renderDeltaView() {
     ${c.rows.map((r) => {
       const b = lotsOf(r, r.bq), l = lotsOf(r, r.lq), unit = (q, d) => (q ? (d == null ? "–" : units(q * d)) : "0");
       return `<tr><td class="ct" style="white-space:normal">${posLabel(r.p).slice(esc(r.p.u).length + 1)}<div class="posd">${b.lot > 1 ? `lot ${b.lot}` : "units"}${r.db != null && r.dl != null ? ` · Δ ${num(r.db, 4)} → ${num(r.dl, 4)}` : ""}</div></td>
-        <td class="num"><input type="number" class="lotin bodin" data-k="${esc(posKey(r.p))}" data-lot="${b.lot}" step="1" value="${num(b.n, b.n % 1 ? 2 : 0).replace(/,/g, "")}" aria-label="BOD lots of ${esc(posLabel(r.p))}, minus for sold" title="Lots at the start of the day: minus for sold, 0 if you had none"><div class="posd">${unit(r.bq, r.db)}</div></td>
+        <td class="num"><input type="number" class="lotin bodin" data-k="${esc(posKey(r.p))}" data-lot="${b.lot}" step="1" value="${Math.round(b.n)}" aria-label="BOD lots of ${esc(posLabel(r.p))}, minus for sold" title="Lots at the start of the day: minus for sold, 0 if you had none"><div class="posd">${unit(r.bq, r.db)}</div></td>
         <td class="num">${fmtLots(l.n)}<div class="posd">${unit(r.lq, r.dl)}</div></td>
         <td class="num">${pill(rowChange(r))}<div class="posd" title="Change in delta per unit">${r.dl == null || r.db == null ? "" : signed(r.dl - r.db, 4)}</div></td></tr>`;
     }).join("")}
@@ -871,7 +916,7 @@ async function renderDeltaView() {
     <div class="muted" style="font-size:13px">Net delta now · ${esc(pick)} <span title="Quantity × delta, added over the positions switched on (a future's delta is 1)">(units)</span></div>
     <div class="total">${c.lat == null ? "–" : units(c.lat)}${breach(c, pick) ? ` ${CRY}` : ""}</div>
     <div class="kv">
-      <div title="${B ? esc(B.source) : "No separate begin-of-day file yet"}">BOD · positions at start × ${B ? lbl(B) : "latest"} delta</div><div class="v">${c.bod == null ? "–" : units(c.bod)}</div>
+      <div title="${B ? esc(B.source) : "No separate begin-of-day file yet: the latest file is the day's first"}">BOD · positions at start × ${B ? lbl(B) : lbl(L)} delta</div><div class="v">${c.bod == null ? "–" : units(c.bod)}</div>
       <div title="${esc(L.source)}">Now · positions now × ${lbl(L)} delta</div><div class="v">${c.lat == null ? "–" : units(c.lat)}</div>
       <div><b>Change since BOD</b></div><div class="v">${pill(c.change)}</div>
       <div class="sub" title="BOD lots × (latest delta − BOD delta): what the market did to the delta you started with">from deltas moving</div><div class="v sub">${pill(c.moves)}</div>
@@ -887,7 +932,7 @@ async function renderDeltaView() {
   r.querySelectorAll(".bodin").forEach((x) => (x.onchange = () => {
     const v = bodPositions(), [sym] = x.dataset.k.split("|");
     if (!v.syms[sym]) v.syms[sym] = Object.fromEntries(calc(sym).rows.filter((q) => q.lq).map((q) => [posKey(q.p), q.lq]));
-    const q = Math.round((Number(x.value) || 0) * Number(x.dataset.lot));
+    const q = Math.round(Number(x.value) || 0) * Number(x.dataset.lot); // whole lots only
     if (q) v.syms[sym][x.dataset.k] = q; else delete v.syms[sym][x.dataset.k];
     saveBodPositions(v);
     renderDeltaView();

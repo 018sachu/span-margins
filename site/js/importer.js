@@ -2,7 +2,8 @@
 // Pure functions, no DOM: used by the calculator page and by the tests (run under Node).
 //
 // A "candidate" is what we could read from one row/line:
-//   { raw, u, kind: "F"|"C"|"P", year, month (1-12), day, k, qty (signed, null if not found), qtyIsLots }
+//   { raw, u, kind: "F"|"C"|"P", year, month (1-12), day, k, qty (signed, null if not found), qtyIsLots,
+//     bodQty (signed quantity at the start of the day, only from files that have one, e.g. overnight_qty) }
 // Turning it into an exact contract (expiry date, strike in the SPAN file) is resolveExpiry() plus the page,
 // which knows each underlying's expiries.
 
@@ -146,7 +147,9 @@ export function parseCSV(text) {
 
 const COLS = {
   inst: /^(instrument|symbol|trading ?symbol|tradingsymbol|scrip|script|contract|contract ?name|security|instrument ?name|name|underlying)$/i,
-  qty: /^(net ?qty\.?|net ?quantity|qty\.?|quantity|net|position|open ?qty\.?|lots?|no\.? of lots)$/i,
+  qty: /^(net ?qty\.?|net ?quantity|qty\.?|quantity|net|position|open ?qty\.?|current ?qty\.?|lots?|no\.? of lots)$/i,
+  // quantity at the start of the day (the base position): overnight / carry-forward / BOD quantity
+  bod: /^(overnight ?(qty\.?|quantity)?|carry ?forward ?(qty\.?|quantity)?|cf ?qty\.?|bod ?(qty\.?|quantity)?|day ?start ?qty\.?)$/i,
   side: /^(side|buy\/sell|b\/s|transaction ?type|trade ?type|action|direction)$/i,
   type: /^(type|option ?type|opt ?type|instrument ?type|ce\/pe|call\/put)$/i,
   expiry: /expiry/i,
@@ -156,26 +159,30 @@ const COLS = {
 /** Candidates from a CSV: broker exports (Instrument + Qty) or the template (Symbol, Type, Expiry, Strike, Qty). */
 export function candidatesFromCSV(text, syms) {
   const rows = parseCSV(text);
-  const hi = rows.findIndex((r) => r.filter((c) => Object.values(COLS).some((re) => re.test(c))).length >= 2);
+  const head = (c) => String(c).replace(/[_.]+/g, " ").replace(/\s+/g, " ").trim(); // open_qty -> open qty
+  const hi = rows.findIndex((r) => r.filter((c) => Object.values(COLS).some((re) => re.test(head(c)))).length >= 2);
   if (hi < 0) return { error: "Couldn't find a header row with an instrument/symbol column and a quantity column." };
-  const h = rows[hi];
+  const h = rows[hi].map(head);
   const col = (key) => h.findIndex((c) => COLS[key].test(c));
-  const ci = { inst: col("inst"), qty: col("qty"), side: col("side"), type: col("type"), expiry: col("expiry"), strike: col("strike") };
+  const ci = { inst: col("inst"), qty: col("qty"), side: col("side"), type: col("type"), expiry: col("expiry"), strike: col("strike"),
+    bod: col("bod") };
   if (ci.inst < 0 || ci.qty < 0) return { error: "The CSV needs an instrument/symbol column and a quantity column." };
   const qtyIsLots = /lot/i.test(h[ci.qty]);
   const out = [];
   for (const r of rows.slice(hi + 1)) {
     const cell = (i) => (i >= 0 ? r[i] || "" : "");
     const text = [cell(ci.inst), cell(ci.expiry), cell(ci.strike), cell(ci.type)].join(" ").trim();
-    if (!text) continue;
-    let qty = Number(String(cell(ci.qty)).replace(/[,\s]/g, ""));
-    if (!Number.isFinite(qty)) qty = null;
-    if (qty === 0) continue; // closed position
+    if (!text || /SUMMARY|^TOTAL\b/i.test(cell(ci.inst))) continue; // summary / total rows
+    const num = (i) => { const x = Number(String(cell(i)).replace(/[,\s]/g, "")); return String(cell(i)).trim() && Number.isFinite(x) ? x : null; };
+    let qty = num(ci.qty);
+    const bodQty = ci.bod >= 0 ? num(ci.bod) ?? 0 : undefined;
+    if (qty === 0 && !bodQty) continue; // closed, and not held at the start of the day either
     const side = norm(cell(ci.side));
     if (qty != null && /^(S|SELL|SHORT|SLD|SOLD)$/.test(side)) qty = -Math.abs(qty);
     if (qty != null && /^(B|BUY|LONG|BOT|BOUGHT)$/.test(side)) qty = Math.abs(qty);
     const p = parseContract(text, syms);
-    out.push(p ? { raw: r.join(", "), ...p.contract, qty, qtyIsLots } : { raw: r.join(", "), error: "Contract not recognised" });
+    out.push(p ? { raw: r.join(", "), ...p.contract, qty, qtyIsLots, ...(bodQty !== undefined ? { bodQty } : {}) }
+      : { raw: r.join(", "), error: "Contract not recognised" });
   }
   return { candidates: out };
 }
@@ -188,9 +195,22 @@ export function candidatesFromText(lines, syms) {
   const out = [];
   const src = lines.map((l) => String(l ?? "")).filter((l) => l.trim());
   const L = src.map(norm);
+  // a table with an overnight (start of day) and an open (now) quantity column, in that order: the first two whole
+  // numbers on a row are those two (e.g. tradingsymbol, underlying, overnight_qty, open_qty, delta, ...)
+  const hdr = L.find((l) => /OVERNIGHT|CARRY ?FORWARD|BOD ?QTY/.test(l) && /OPEN|CURRENT|NET/.test(l));
+  const twoQty = hdr && hdr.search(/OVERNIGHT|CARRY ?FORWARD|BOD ?QTY/) < hdr.search(/OPEN|CURRENT|NET/);
   L.forEach((line, i) => {
+    if (/SUMMARY/.test(line)) return;
     const p = parseContract(line, syms);
     if (!p) return;
+    if (twoQty) {
+      const ints = (norm(p.rest).match(/(?:^|\s)([-+]?\d{1,3}(?:,\d{2,3})+|[-+]?\d+)(?=$|\s)/g) || [])
+        .map((t) => +t.trim().replace(/,/g, ""));
+      if (ints.length >= 2) {
+        out.push({ raw: src[i].trim(), ...p.contract, bodQty: ints[0], qty: ints[1], qtyIsLots: false });
+        return;
+      }
+    }
     let qty = findQty(p.rest);
     if (qty == null) {
       for (const near of [L[i + 1], L[i - 1], L[i + 2]]) {
@@ -202,7 +222,7 @@ export function candidatesFromText(lines, syms) {
   // the same contract read twice (e.g. a name line and a symbol line) counts once
   const seen = new Set();
   return out.filter((c) => {
-    const key = [c.u, c.kind, c.year, c.month, c.day, c.k, c.qty].join("|");
+    const key = [c.u, c.kind, c.year, c.month, c.day, c.k, c.qty, c.bodQty].join("|");
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
