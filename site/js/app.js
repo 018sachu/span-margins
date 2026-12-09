@@ -866,8 +866,16 @@ async function renderDeltaView() {
     const B0 = Math.round(base) || 0, N0 = Math.round(now) || 0, flip = B0 * N0 < 0;
     // only trades can cause a violation: with no change in positions, a move in the deltas alone doesn't
     const traded = c.rows.some((r) => r.bq !== r.lq);
-    // brokers' RMS also flag a fresh position: any contract whose quantity grew, or changed side, since BOD
-    const fresh = c.rows.filter((r) => r.lq && (Math.abs(r.lq) > Math.abs(r.bq) || r.lq * r.bq < 0));
+    // a contract added since BOD (lots grew, or changed side) is allowed only if it reduces the delta: e.g. net
+    // long, so short calls can be added until the net delta reaches 0. One that adds delta the same way as the
+    // BOD net delta (or any, if BOD was flat) is a breach, even if other contracts were cut meanwhile.
+    const dir = Math.sign(B0);
+    const fresh = c.rows.map((r) => {
+      if (!r.lq || !(Math.abs(r.lq) > Math.abs(r.bq) || r.lq * r.bq < 0)) return null;
+      const added = r.lq * r.bq < 0 ? r.lq : r.lq - r.bq, d = d2(r.p);
+      const ad = d == null ? null : added * d;
+      return ad != null && (dir ? Math.sign(ad) === dir : Math.round(ad) !== 0) ? { ...r, ad } : null;
+    }).filter(Boolean);
     const qty = !traded ? 0 : flip ? Math.abs(N0) : Math.max(0, Math.abs(N0) - Math.abs(B0));
     const price = (pm && pm.spot) || latC[sym]?.spot || 0, value = qty * price;
     const pen = qty ? Math.min(Math.max(value * 0.01, 5000), 100000) : 0, gst = pen * 0.18;
@@ -879,8 +887,8 @@ async function renderDeltaView() {
       : `<b>latest file</b>: today's 2 PM file isn't out yet, so this is an estimate`;
     if (P.missing) return `<div class="banbox"><b>F&amp;O ban penalty</b>: some contracts have no delta in the ${src}, so it can't be worked out.</div>`;
     const lotsTxt = (r, q) => { const lot = r.p.lot || lotFor(r.p.u, r.p.pe) || 1, n = q / lot; return `${n > 0 ? "+" : ""}${num(n, n % 1 ? 2 : 0)}`; };
-    const freshTxt = P.fresh?.length ? `<div class="banbox on" style="margin:0 0 8px"><b>Fresh position in a ban stock</b> ${CRY}<div style="margin-top:4px">${P.fresh.map((r) => `${posLabel(r.p).slice(esc(r.p.u).length + 1)}: ${lotsTxt(r, r.bq)} → <b>${lotsTxt(r, r.lq)}</b> lots`).join("<br>")}</div>
-      <div class="muted" style="margin-top:4px">During the F&amp;O ban only positions that reduce are allowed: a contract whose lots grew, or changed side, since BOD is a fresh position, and brokers' RMS flag it as a ban violation.${P.qty ? "" : " NSE's penalty below is worked out on the net FutEq, which didn't grow here."}</div></div>` : "";
+    const freshTxt = P.fresh?.length ? `<div class="banbox on" style="margin:0 0 8px"><b>Contract added that increases delta</b> ${CRY}<div style="margin-top:4px">${P.fresh.map((r) => `${posLabel(r.p).slice(esc(r.p.u).length + 1)}: ${lotsTxt(r, r.bq)} → <b>${lotsTxt(r, r.lq)}</b> lots, adds <b>${units(Math.round(r.ad))}</b> delta`).join("<br>")}</div>
+      <div class="muted" style="margin-top:4px">During the F&amp;O ban a contract may be added only if it reduces the delta (net ${units(P.base)} at BOD): e.g. with long calls, short calls can be added until the net delta reaches 0. ${P.fresh.length > 1 ? "These add" : "This adds"} delta the same way instead, so it's a ban violation even though other contracts were cut.${P.qty ? "" : " NSE's penalty below is worked out on the net FutEq, which didn't grow here."}</div></div>` : "";
     return `${freshTxt}<div class="banbox${P.qty ? " on" : ""}"><b>F&amp;O ban penalty</b> ${P.qty ? CRY : ""}
       <div class="kv" style="margin-top:6px">
         <div class="sub" title="BOD lots (the previous day's end-of-day position) × the deltas below">FutEq, base position</div><div class="v sub">${units(P.base)}</div>
@@ -948,7 +956,7 @@ async function renderDeltaView() {
     <div class="scroll" style="margin-top:10px"><table class="compact dtab dsum" style="font-size:13px"><tr><th>Underlying</th><th class="num">BOD</th><th class="num">Now</th><th class="num">Change</th>${bans ? '<th class="num" title="F&amp;O ban penalty + 18% GST">Penalty</th>' : ""}</tr>
     ${Ps.map(([u, c, P]) => {
       const closer = c.change == null ? null : Math.abs(c.lat) - Math.abs(c.bod);
-      return `<tr><td class="ct" style="white-space:normal"><a href="#dsym-${esc(u)}" class="dsymjump">${esc(u)}</a>${banTag(u)}<div class="posd">${P?.fresh?.length ? '<span class="up">fresh position</span> · ' : ""}${closer == null || !closer ? "same distance from zero" : closer < 0 ? `closer to zero by ${num(-closer, 0)}` : `<span class="up">further from zero by ${num(closer, 0)}</span>`}</div></td>
+      return `<tr><td class="ct" style="white-space:normal"><a href="#dsym-${esc(u)}" class="dsymjump">${esc(u)}</a>${banTag(u)}<div class="posd">${P?.fresh?.length ? '<span class="up">contract adds delta</span> · ' : ""}${closer == null || !closer ? "same distance from zero" : closer < 0 ? `closer to zero by ${num(-closer, 0)}` : `<span class="up">further from zero by ${num(closer, 0)}</span>`}</div></td>
         <td class="num">${c.bod == null ? "–" : units(c.bod)}</td><td class="num"><b>${c.lat == null ? "–" : units(c.lat)}</b></td><td class="num">${pill(c.change)}</td>${bans ? `<td class="num">${penLine(P)}</td>` : ""}</tr>`;
     }).join("")}
     ${rest.length ? `<tr><td class="ct" style="white-space:normal"><a href="#dsym-others" class="dsymjump">${bans ? "Other underlyings" : "All underlyings"} (${rest.length})</a><div class="posd" title="${esc(rest.join(", "))}">not in the F&amp;O ban · net deltas added up</div></td>
