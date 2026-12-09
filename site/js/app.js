@@ -70,10 +70,23 @@ const contractCache = { latest: S.contracts, bod: {} };
 async function loadContracts(cache, bod, sym) {
   // an underlying missing from the BOD file (rare: listed during the day) comes from the latest file
   const dir = bod && S.meta.bod.underlyings?.includes(sym) ? "contracts_bod" : "contracts";
-  if (!cache[sym]) cache[sym] = expandUnderlying(await getJSON(`${dir}/${encodeURIComponent(sym)}.json`));
+  if (!cache[sym]) cache[sym] = nseOnly(sym, expandUnderlying(await getJSON(`${dir}/${encodeURIComponent(sym)}.json`)));
   return cache[sym];
 }
 const contracts = (sym) => loadContracts(S.contracts, useBod(), sym);
+// NSE's SPAN file also lists BSE (BFO) expiries of the same stocks and indices (e.g. Thursday 31 Dec next to
+// NSE's Tuesday 29 Dec). Positions here are NFO ones, so those are left out; BSE-only underlyings (SENSEX,
+// BANKEX, ...) keep all theirs. With no NSE lot file to tell them apart, nothing is dropped.
+function nseOnly(sym, u) {
+  if (MCX || S.meta.bse?.includes(sym)) return u;
+  // NSE's lot file lists NSE's exact expiry dates; without it, NSE's expiry weekday (Tuesday, or Monday after
+  // a holiday) tells them apart, as the Python side does
+  const nseDates = Object.keys(S.lots[sym] || {}).filter((k) => /^\d{8}$/.test(k));
+  const wd = (pe) => new Date(Date.UTC(+pe.slice(0, 4), +pe.slice(4, 6) - 1, +pe.slice(6, 8))).getUTCDay();
+  const keep = nseDates.length ? (pe) => nseDates.includes(pe) : (pe) => wd(pe) === 1 || wd(pe) === 2;
+  const futures = u.futures.filter((f) => keep(f.pe)), options = u.options.filter((o) => keep(o.pe));
+  return futures.length || options.length ? { ...u, futures, options } : u;
+}
 function basisToggle() {
   const b = S.meta.bod, L = S.meta.latest;
   const t = (f) => `${iso2date(f.date)} · ${esc(f.label || SNAP[f.snap] || f.snap)}${f.created ? ` · created ${esc(f.created)}` : ""} · ${esc(f.source || "")}`;
@@ -1422,21 +1435,27 @@ async function banPage(arg) {
         <select id="bPe" aria-label="Expiry" style="width:auto">${exps.map((x) => `<option value="${x}"${x === pe ? " selected" : ""}>${pe2date(x)}${isBse(b.sym, x) ? " · BSE" : ""}</option>`).join("")}</select>
         <div class="chips" id="bKind"><button data-k="all" class="on">All</button><button data-k="C">Calls</button><button data-k="P">Puts</button></div>
         <label class="chk"><input type="checkbox" class="switch" role="switch" id="bNear" checked> Only deltas from 0.05 to 0.95</label>
+        <input id="bQ" type="search" inputmode="search" autocomplete="off" placeholder="Search strike, e.g. 1760 or 1760 CE" aria-label="Search options by strike" style="flex:1;min-width:180px;max-width:280px">
       </div>
       <div class="scroll"><table id="bT" class="compact"></table></div>
       <p class="hint"><span class="dchg gain">▲ +0.0100</span> delta increased &nbsp; <span class="dchg loss">▼ -0.0100</span> delta decreased &nbsp; <span class="dchg gain big">▲ +0.0500</span> <span class="dchg loss big">▼ -0.0500</span> by 0.05 or more &nbsp; – not listed then.
         A put's delta is negative, so a decrease (say -0.40 to -0.45) means it moves more with the price.</p></div>`;
+  let q = "";
   function draw() {
-    const rows = c.options.filter((o) => o.pe === pe && (kind === "all" || o.o === kind) && (!near || (Math.abs(o.d) >= 0.05 && Math.abs(o.d) <= 0.95)))
+    // search: a strike (or its start: "17" finds 1700, 1720, ...), optionally with CE / PE; it overrides the delta range
+    const qs = q.toUpperCase().replace(/,/g, ""), qk = (qs.match(/\d+(?:\.\d+)?/) || [""])[0], qo = /\b(CE|C|CALLS?)\b/.test(qs) ? "C" : /\b(PE|P|PUTS?)\b/.test(qs) ? "P" : "";
+    const rows = c.options.filter((o) => o.pe === pe && (kind === "all" || o.o === kind) && (!qo || o.o === qo)
+      && (qk ? String(strk(o.k)).replace(/,/g, "").startsWith(qk) : !near || (Math.abs(o.d) >= 0.05 && Math.abs(o.d) <= 0.95)))
       .sort((x, y) => x.k - y.k || x.o.localeCompare(y.o));
     $("#bT").innerHTML = `<tr><th>Option</th><th class="num">Price</th><th class="num">Delta before ban</th><th class="num">Delta prev close</th><th class="num">Delta now</th>
       <th class="num">Change since ban began</th><th class="num">Change vs prev close</th></tr>` + (rows.map((o) => {
       const [was, prev] = b.deltas[banKey(o.o, o.pe, o.k)] || [];
       return `<tr><td><b>${strk(o.k)}</b> ${o.o === "C" ? "CE" : "PE"}</td><td class="num">${num(o.p)}</td><td class="num">${num(was, 4)}</td><td class="num">${num(prev, 4)}</td>
         <td class="num"><b>${num(o.d, 4)}</b></td><td class="num">${deltaChg(o.d, was)}</td><td class="num">${deltaChg(o.d, prev)}</td></tr>`;
-    }).join("") || `<tr><td class="empty" colspan="7">No options to show.</td></tr>`);
+    }).join("") || `<tr><td class="empty" colspan="7">${q ? `No ${esc(pe2date(pe))} option matches “${esc(q)}”.` : "No options to show."}</td></tr>`);
   }
   $("#bPe").onchange = (e) => { pe = e.target.value; draw(); };
+  $("#bQ").oninput = (e) => { q = e.target.value.trim(); draw(); };
   $("#bNear").onchange = (e) => { near = e.target.checked; draw(); };
   document.querySelectorAll("#bKind button").forEach((x) => (x.onclick = () => {
     kind = x.dataset.k; document.querySelectorAll("#bKind button").forEach((y) => y.classList.toggle("on", y === x)); draw();

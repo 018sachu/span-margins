@@ -65,15 +65,24 @@ const EXTRA_KEYS = ["elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "d
 
 export function expandUnderlying(c) {
   // an optional last element is the contract's ELM % (NSE contract-wise ELM file)
-  const futures = c.futures.map(([pe, p, d, ra, elm]) => (elm != null ? { pe, p, d, ra, elm } : { pe, p, d, ra }));
+  // d = the contract's own delta (shown, and used for delta checks); cd = SPAN's composite delta, used only for
+  // the margin's spread charges (older data has no cd: d is the composite one there)
+  const fcd = c.fcd || [];
+  const futures = c.futures.map(([pe, p, d, ra, elm], i) => {
+    const f = { pe, p, d, ra, cd: fcd[i] ?? d };
+    if (elm != null) f.elm = elm;
+    return f;
+  });
   const options = [];
   for (const [pe, rows] of Object.entries(c.options)) {
     const upe = (c.optionUnder || {})[pe]; // options on futures (MCX): the future each expiry is on
-    for (const [o, k, p, d, v, ra, elm] of rows) {
+    const cds = (c.cd || {})[pe] || [];
+    rows.forEach(([o, k, p, d, v, ra, elm], i) => {
       const opt = upe ? { pe, o, k, p, d, v, ra, upe } : { pe, o, k, p, d, v, ra };
+      opt.cd = cds[i] ?? d;
       if (elm != null) opt.elm = elm;
       options.push(opt);
-    }
+    });
   }
   let extra = null; // MCX: per-future margin % from the DailyMargin file
   if (c.extra) {
@@ -191,7 +200,7 @@ export function underlyingMargin(sym, under, positions, cfg) {
     const q = Number(pos.qty);
     for (let i = 0; i < 16; i++) scen[i] += q * c.ra[i];
     const period = c.upe || c.pe; // options on futures count in their future's month
-    deltas[period] = (deltas[period] || 0) + q * c.d;
+    deltas[period] = (deltas[period] || 0) + q * (c.cd ?? c.d); // spread charges use SPAN's composite delta
     if (pos.kind === "F") {
       hasFut = true;
       const x = extraRates(c.pe);

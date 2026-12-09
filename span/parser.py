@@ -20,8 +20,10 @@ Output (a plain dict, JSON-ready):
       "spreads": [ {"rate": 32.0, "legs": [{"pe": "20261229", "rs": "A", "i": 1.0}, ...]} ],
                                  # MCX names expiry ranges ("tiers") instead: {"sPe": "20261204", "ePe": "20270205", "rs", "i"}
       "som": 0.0,                # short option minimum per unit
-      "futures": [ {"pe": "20261229", "p": 1401.2, "d": 1.0, "ps": 198.26, "ra": [16 floats]} ],
-      "options": [ {"pe": "20261229", "o": "C", "k": 1400.0, "p": 31.5, "d": 0.52, "v": 0.24, "ps": 198.26, "ra": [16 floats]} ]
+      "futures": [ {"pe": "20261229", "p": 1401.2, "d": 1.0, "od": 1.0, "ps": 198.26, "ra": [16 floats]} ],
+      "options": [ {"pe": "20261229", "o": "C", "k": 1400.0, "p": 31.5, "d": 0.52, "od": 0.49, "v": 0.24, "ps": 198.26, "ra": [16 floats]} ]
+    d is the composite delta in <ra> (SPAN's scenario-weighted one, used for the margin's spread charges);
+    od is the contract's own delta (its <d> element: what brokers and the F&O ban rules use).
                                  # options on futures (MCX) also carry "upe": the underlying future's expiry
     }
   }
@@ -89,6 +91,15 @@ def _ra(el):
     return vals, _f(ra, "d", 0.0)
 
 
+def _own_d(el, composite: float) -> float:
+    """A contract's own delta: its <d> element (not the one inside <ra>); the composite one if it has none."""
+    x = el.find("d")
+    try:
+        return round(float(x.text), 4) if x is not None and x.text and x.text.strip() else composite
+    except ValueError:
+        return composite
+
+
 def parse_span(path: str | Path) -> dict:
     path = Path(path)
     fh, inner_name = _open(path)
@@ -139,6 +150,7 @@ def parse_span(path: str | Path) -> dict:
                         "pe": _s(c, "pe"),
                         "p": _f(c, "p"),
                         "d": d,
+                        "od": _own_d(c, d),
                         "ps": _f(sr, "priceScan") if sr is not None else 0.0,
                         "ra": ra,
                     })
@@ -163,6 +175,7 @@ def parse_span(path: str | Path) -> dict:
                             "k": _f(o, "k"),
                             "p": _f(o, "p"),
                             "d": d,
+                            "od": _own_d(o, d),
                             "v": _f(o, "v"),
                             "ps": ps,
                             "ra": ra,

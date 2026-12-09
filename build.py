@@ -295,10 +295,13 @@ EXTRA_KEYS = ("elmL", "elmS", "addL", "addS", "splL", "splS", "tender", "deliver
 def compact_contracts(u: dict) -> dict:
     """Calculator format: small arrays instead of dicts (about 3x smaller JSON)."""
     opts: dict[str, list] = {}
+    cd: dict[str, list] = {}  # composite deltas, row for row, for the margin's spread charges
     under: dict[str, str] = {}  # options on futures (MCX): option expiry -> its future's expiry
     for o in u["options"]:
-        opts.setdefault(o["pe"], []).append([o["o"], o["k"], o["p"], o["d"], o["v"], o["ra"]]
+        # the delta shown and used for delta checks is the contract's own (od); SPAN's composite one is in cd
+        opts.setdefault(o["pe"], []).append([o["o"], o["k"], o["p"], o.get("od", o["d"]), o["v"], o["ra"]]
                                             + ([o["elm"]] if o.get("elm") is not None else []))
+        cd.setdefault(o["pe"], []).append(o["d"])
         if o.get("upe"):
             under[o["pe"]] = o["upe"]
     extra = {pe: [m.get(k) for k in EXTRA_KEYS] for pe, m in u.get("extra", {}).items()}
@@ -307,9 +310,11 @@ def compact_contracts(u: dict) -> dict:
         **({"extra": extra} if extra else {}),
         "spot": u["spot"], "priceScan": u["priceScan"], "volScan": u["volScan"], "som": u["som"],
         "spreads": u["spreads"],
-        "futures": [[f["pe"], f["p"], f["d"], f["ra"]] + ([f["elm"]] if f.get("elm") is not None else [])
+        "futures": [[f["pe"], f["p"], f.get("od", f["d"]), f["ra"]] + ([f["elm"]] if f.get("elm") is not None else [])
                     for f in u["futures"]],
+        "fcd": [f["d"] for f in u["futures"]],
         "options": opts,
+        "cd": cd,
     }
 
 
@@ -1155,12 +1160,15 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
 
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["sym", "type", "expiry", "strike", "price", "delta", "iv", "priceScan"] + [f"ra{i}" for i in range(1, 17)])
+    # delta = the contract's own delta; compositeDelta = SPAN's scenario-weighted one (margin spread charges)
+    w.writerow(["sym", "type", "expiry", "strike", "price", "delta", "iv", "priceScan"] + [f"ra{i}" for i in range(1, 17)]
+               + ["compositeDelta"])
     for sym, u in sorted(latest["underlyings"].items()):
         for f in u["futures"]:
-            w.writerow([sym, "FUT", f["pe"], "", f["p"], f["d"], "", f["ps"]] + f["ra"])
+            w.writerow([sym, "FUT", f["pe"], "", f["p"], f.get("od", f["d"]), "", f["ps"]] + f["ra"] + [f["d"]])
         for o in u["options"]:
-            w.writerow([sym, "CE" if o["o"] == "C" else "PE", o["pe"], o["k"], o["p"], o["d"], o["v"], o["ps"]] + o["ra"])
+            w.writerow([sym, "CE" if o["o"] == "C" else "PE", o["pe"], o["k"], o["p"], o.get("od", o["d"]), o["v"], o["ps"]] + o["ra"]
+                       + [o["d"]])
     name = f"span_contracts_{cur['date']}_{cur['snap']}"
     with zipfile.ZipFile(exp / "latest_contracts.zip", "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(name + ".csv", buf.getvalue())
