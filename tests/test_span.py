@@ -650,6 +650,55 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(got[0], [["NIFTY", 26000, 150, 300, None]])
         self.assertEqual(got[1], [["NIFTY", 26000, 150, 300]])
 
+    def _ban(self, cases):
+        """banCheck on each case: [rows [[bq, lq, d], ...], spot] -> the fields that matter."""
+        js = f"""
+          import {{ banCheck }} from {json.dumps((ROOT / "site/js/banrules.js").as_uri())};
+          const cases = {json.dumps(cases)};
+          console.log(JSON.stringify(cases.map(([rows, spot]) => {{
+            const r = banCheck(rows.map(([bq, lq, d]) => ({{ bq, lq, d }})), spot);
+            return {{ breach: r.breach, base: r.base ?? null, now: r.now ?? null, addSum: r.addSum ?? null,
+              fresh: r.fresh.map((a) => a.i), qty: r.qty, total: Math.round(r.total * 100) / 100, missing: !!r.missing }};
+          }})));"""
+        out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_ban_rules(self):
+        """F&O ban: the user's APLAPOLLO cases (lot 350, spot 1,613.50) and the edges of the rules."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        C1500, C1520, FUT, C1620 = 0.6897, 0.6608, 1, 0.51
+        bod = [[350, 350, C1500], [700, 700, C1520]]  # BOD: 1 lot 1500 CE, 2 lots 1520 CE, FutEq +704
+        got = self._ban([
+            # calls closed, a future bought: FutEq fell, but the only addition adds delta -> breach, no penalty
+            [[[350, 0, C1500], [700, 0, C1520], [0, 350, FUT]], 1613.5],
+            # calls kept, future bought and 4 lots of 1620 CE sold: additions together -364 -> fine
+            [bod + [[0, 350, FUT], [0, -1400, C1620]], 1613.5],
+            # the same without the future: FutEq +704 -> -10 changes sign -> 10 violated, min Rs 5,000 + GST
+            [bod + [[0, -1400, C1620]], 1613.5],
+            # no trades: deltas moving alone is never a breach
+            [[[350, 350, 0.9], [700, 700, 0.9]], 1613.5],
+            # flat at BOD, a future sold: any addition is a breach; 350 x 1613.5 -> 1% = 5,647.25 + GST
+            [[[0, -350, FUT]], 1613.5],
+            # FutEq grows 100x: penalty capped at Rs 1,00,000 + GST
+            [[[350, 35000, FUT]], 1613.5],
+            # a delta missing: can't be worked out, no breach claimed
+            [[[350, 700, None]], 1613.5],
+            # part of a position closed: not an addition, FutEq fell
+            [[[700, 350, C1520]], 1613.5],
+            # a long call turned short: the new side is an addition; FutEq changes sign
+            [[[700, -350, C1520]], 1613.5],
+        ])
+        self.assertEqual(got[0], {"breach": True, "base": 704, "now": 350, "addSum": 350, "fresh": [2], "qty": 0, "total": 0, "missing": False})
+        self.assertEqual(got[1], {"breach": False, "base": 704, "now": 340, "addSum": -364, "fresh": [], "qty": 0, "total": 0, "missing": False})
+        self.assertEqual(got[2], {"breach": True, "base": 704, "now": -10, "addSum": -714, "fresh": [], "qty": 10, "total": 5900, "missing": False})
+        self.assertEqual(got[3], {"breach": False, "base": 945, "now": 945, "addSum": 0, "fresh": [], "qty": 0, "total": 0, "missing": False})
+        self.assertEqual(got[4], {"breach": True, "base": 0, "now": -350, "addSum": -350, "fresh": [0], "qty": 350, "total": 6663.76, "missing": False})
+        self.assertEqual(got[5], {"breach": True, "base": 350, "now": 35000, "addSum": 34650, "fresh": [0], "qty": 34650, "total": 118000, "missing": False})
+        self.assertEqual(got[6], {"breach": False, "base": None, "now": None, "addSum": None, "fresh": [], "qty": 0, "total": 0, "missing": True})
+        self.assertEqual(got[7], {"breach": False, "base": 463, "now": 231, "addSum": 0, "fresh": [], "qty": 0, "total": 0, "missing": False})
+        self.assertEqual(got[8], {"breach": True, "base": 463, "now": -231, "addSum": -231, "fresh": [], "qty": 231, "total": 5900, "missing": False})
+
     def test_zerodha_weekly_marks(self):
         """Kite prints "3rd" with a raised "rd" and a tiny "w" icon; OCR turns those into stray marks."""
         got = self._run("""console.log(JSON.stringify([
