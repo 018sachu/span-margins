@@ -276,11 +276,12 @@ async function calculatorPage() {
         <div class="card" id="bodImpCard" hidden>
           <h2 style="margin:0 0 6px">BOD positions</h2>
           <div class="formfoot" style="margin-top:0">
-            <div class="hint" style="margin:0">Your positions at the start of the day, from the broker's CSV or a screenshot. They set the <b>BOD lots</b> below for the underlyings in the file.</div>
+            <div class="hint" style="margin:0"><b>1.</b> Set the start-of-day positions once: import the broker's CSV or screenshot, or take the positions now. They stay fixed for the day and are also added to <b>Positions</b>.<br><b>2.</b> Then make every change in <b>Positions</b> (add, change lots, remove): the delta change is worked out from there.</div>
             <label class="drop" id="bodImpDrop" title="A positions CSV or screenshot from the start of the day. It's read in your browser: nothing is uploaded. You check what was read before it's used.">
               <input type="file" id="bodImpFile" accept=".csv,.txt,text/csv,text/plain,image/*">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>
               <b>Import BOD CSV or screenshot</b></label></div>
+          <div class="toolbar" style="margin:8px 0 0;gap:8px"><button class="ghost" id="bodFromPos" style="font-size:13px" title="The positions switched on now become the BOD positions of their underlyings">BOD = positions now</button><button class="ghost" id="bodClear" style="font-size:13px" title="Forget today's BOD positions">Clear BOD</button></div>
           <div id="bodImpStatus" class="hint"></div>
           <div id="bodImpReview"></div>
         </div>
@@ -300,6 +301,14 @@ async function calculatorPage() {
     $("#qTitle").textContent = d ? "Reduce delta?" : "Margin shortfall?";
     $("#qSym").hidden = !d;
     $("#bodImpCard").hidden = !d;
+    $("#bodFromPos").onclick = () => {
+      const v = bodPositions(), on = S.positions.filter((p) => !p.off);
+      for (const u of new Set(on.map((p) => p.u))) v.syms[u] = Object.fromEntries(on.filter((p) => p.u === u).map((p) => [posKey(p), p.qty]));
+      saveBodPositions(v);
+      $("#bodImpStatus").innerHTML = on.length ? `BOD positions set from Positions: ${[...new Set(on.map((p) => esc(p.u)))].join(", ")}.` : "No positions switched on.";
+      renderPositions();
+    };
+    $("#bodClear").onclick = () => { saveBodPositions({ ...bodPositions(), syms: {} }); $("#bodImpStatus").innerHTML = "BOD positions cleared."; renderPositions(); };
     $("#qAmt").placeholder = d ? "Net delta to reduce, e.g. 500" : "Paste or type the shortfall, e.g. 2,50,000";
     $("#qAmt").setAttribute("aria-label", d ? "Net delta to reduce, in units" : "Margin shortfall in rupees");
     $("#qHint").textContent = d ? "Finds which positions in that underlying to cut to bring its net delta that much closer to zero, nearest expiry and OTM shorts first."
@@ -670,8 +679,12 @@ async function showReview(cands, fileName) {
     if (!list.length) { impStatus("Nothing selected. Tick the rows and fill in any missing quantities."); return; }
     if (!lotsOk(list)) return;
     const syms = setBod(list);
+    // the day starts from these: any of them not in Positions yet is added there, so changes are made in one place
+    const have = new Set(S.positions.map(posKey));
+    const add = toPositions(list.map((r) => (two ? { ...r, q: r.b } : r))).filter((p) => p.qty && !have.has(posKey(p)));
+    if (add.length) { S.positions = mergePositions(S.positions.concat(add)); savePositions(); }
     review.innerHTML = "";
-    impStatus(`BOD positions set for ${syms.map(esc).join(", ")}: ${list.length} contract${list.length === 1 ? "" : "s"}.`);
+    impStatus(`BOD positions set for ${syms.map(esc).join(", ")}: ${list.length} contract${list.length === 1 ? "" : "s"}${add.length ? `. ${add.length} added to Positions: change them there` : ""}.`);
     renderPositions();
   };
   $("#impUnits").onclick = () => convert(false);
@@ -924,14 +937,12 @@ async function renderDeltaView() {
     ${c.rows.map((r) => {
       const b = lotsOf(r, r.bq), l = lotsOf(r, r.lq), unit = (q, d) => (q ? (d == null ? "–" : units(q * d)) : "0");
       return `<tr><td class="ct" style="white-space:normal">${posLabel(r.p).slice(esc(r.p.u).length + 1)}<div class="posd">${b.lot > 1 ? `lot ${b.lot}` : "units"}${r.db != null && r.dl != null ? ` · Δ ${num(r.db, 4)} → ${num(r.dl, 4)}` : ""}</div></td>
-        <td class="num"><input type="number" class="lotin bodin" data-k="${esc(posKey(r.p))}" data-lot="${b.lot}" step="1" value="${Math.round(b.n)}" aria-label="BOD lots of ${esc(posLabel(r.p))}, minus for sold" title="Lots at the start of the day: minus for sold, 0 if you had none"><div class="posd">${unit(r.bq, r.db)}</div></td>
+        <td class="num">${fmtLots(Math.round(b.n))}<div class="posd">${unit(r.bq, r.db)}</div></td>
         <td class="num">${fmtLots(l.n)}<div class="posd">${unit(r.lq, r.dl)}</div></td>
         <td class="num">${pill(rowChange(r))}<div class="posd" title="Change in delta per unit">${r.dl == null || r.db == null ? "" : signed(r.dl - r.db, 4)}</div></td></tr>`;
     }).join("")}
     <tr><td><b>Net delta</b> <span class="muted">(units)</span></td><td class="num"><b>${c.bod == null ? "–" : units(c.bod)}</b></td><td class="num"><b>${c.lat == null ? "–" : units(c.lat)}</b></td><td class="num">${pill(c.change)}</td></tr></table></div>
-    <div class="toolbar" style="margin:8px 0 0;gap:8px;justify-content:space-between;align-items:center">
-      <span class="hint" style="margin:0">${c.set ? "<b>BOD lots entered</b> for today." : "BOD lots = lots now (no trades entered). Type the start-of-day lots if you traded today."}</span>
-      <span style="white-space:nowrap">${c.set ? `<button class="ghost bodclr" data-s="${esc(sym)}" style="font-size:13px" title="Forget the BOD lots entered for ${esc(sym)}">Reset</button>` : ""}<button class="ghost bodcopy" data-s="${esc(sym)}" style="font-size:13px" title="Take the lots now as ${esc(sym)}'s BOD lots, e.g. before you start trading">BOD = now</button></span></div>
+    ${c.set ? "" : `<div class="hint" style="margin:6px 0 0">No BOD positions for ${esc(sym)}: BOD is taken as the positions now. Set them in <b>BOD positions</b> above.</div>`}
     ${many ? `<div class="kv" style="margin-top:8px">${splitKv(c)}${closerBox(c, sym)}</div>` : ""}
     ${penBox(penaltyOf(sym))}
     ${banBox(sym, S.positions.filter((p) => p.u === sym && !p.off))}`;
@@ -981,7 +992,7 @@ async function renderDeltaView() {
       return banned.map(block).join("") + (rest.length ? `<details id="dsym-others" class="dothers" style="margin-top:18px"${deltaOthersOpen ? " open" : ""}><summary style="cursor:pointer"><b>${banned.length ? "Other underlyings" : "All underlyings"} (${rest.length})</b> <span class="muted">· not in the F&amp;O ban: ${esc(rest.join(", "))}</span></summary>${rest.map(block).join("")}</details>` : "");
     })() : [pick, ...syms.filter((u) => u !== pick)].map(block).join("")}
     <p class="hint" style="margin-top:18px">Deltas from ${XN} Clearing's SPAN files: the day's begin-of-day file${B ? ` (<code>${esc(B.source)}</code>)` : ""} and the latest (<code>${esc(L.source)}</code>). ${
-      B ? "" : "No separate begin-of-day file yet: the latest file is the day's first, so deltas haven't moved. "}A position you closed today: keep it in Positions switched off (now 0 lots) and type its BOD lots here. BOD lots are kept in this browser for today only. The SPAN file switch at the top doesn't change this view. Switch to <b>Margin ₹</b> to see the margin.</p>`;
+      B ? "" : "No separate begin-of-day file yet: the latest file is the day's first, so deltas haven't moved. "}BOD positions are fixed for the day (kept in this browser for today only); lots now come from Positions: a contract removed or switched off there counts as closed (0 now). The SPAN file switch at the top doesn't change this view. Switch to <b>Margin ₹</b> to see the margin.</p>`;
 
   const r = $("#result");
   r.querySelectorAll(".dsymjump").forEach((x) => (x.onclick = (e) => {
@@ -992,26 +1003,6 @@ async function renderDeltaView() {
   }));
   const dO = r.querySelector(".dothers");
   if (dO) dO.ontoggle = () => (deltaOthersOpen = dO.open);
-  r.querySelectorAll(".bodin").forEach((x) => (x.onchange = () => {
-    const v = bodPositions(), [sym] = x.dataset.k.split("|");
-    if (!v.syms[sym]) v.syms[sym] = Object.fromEntries(calc(sym).rows.filter((q) => q.lq).map((q) => [posKey(q.p), q.lq]));
-    const q = Math.round(Number(x.value) || 0) * Number(x.dataset.lot); // whole lots only
-    if (q) v.syms[sym][x.dataset.k] = q; else delete v.syms[sym][x.dataset.k];
-    saveBodPositions(v);
-    renderDeltaView();
-  }));
-  r.querySelectorAll(".bodcopy").forEach((x) => (x.onclick = () => {
-    const v = bodPositions();
-    v.syms[x.dataset.s] = Object.fromEntries(S.positions.filter((p) => p.u === x.dataset.s && !p.off).map((p) => [posKey(p), p.qty]));
-    saveBodPositions(v);
-    renderDeltaView();
-  }));
-  r.querySelectorAll(".bodclr").forEach((x) => (x.onclick = () => {
-    const v = bodPositions();
-    delete v.syms[x.dataset.s];
-    saveBodPositions(v);
-    renderDeltaView();
-  }));
 }
 
 // ------------------------------------------------------------------ shortfall: which positions to cut
