@@ -4,7 +4,8 @@ MCX file uploader: copies MCX Clearing files you download in your browser to the
 
     python mcx_upload.py setup       one time: makes this PC's upload key and prints the public half
     python mcx_upload.py once        upload any new MCX files now (shows what it did)
-    python mcx_upload.py install     run "once" every 5 minutes in the background (Windows Task Scheduler)
+    python mcx_upload.py install     run "once" every 5 minutes in the background (Windows Task Scheduler;
+                                     on Ubuntu/Linux, the user's crontab)
     python mcx_upload.py uninstall   stop the background task
     python mcx_upload.py status      show settings, the last uploads and the log
     python mcx_upload.py download    download new MCX files now, then upload them (normally automatic)
@@ -34,7 +35,7 @@ the last 10 weekdays for NSE files the website still hasn't got 3 working hours 
 uploads its own copy (with that day's exposure file) to "nse_folder" (default inputs/nse). While the cloud works it
 uploads nothing. Turn it off with "nse_backup": false in config.json. Files still downloading are left for the next run.
 
-Needs only Python 3.9+ and Git for Windows. The key it makes is a GitHub "deploy key": the repo owner adds it to
+Needs only Python 3.9+ and Git for Windows (on Ubuntu: python3, git and cron, usually there already). The key it makes is a GitHub "deploy key": the repo owner adds it to
 span-margins-inputs with write access, and it works for that one repo only. No GitHub account or password needed.
 """
 from __future__ import annotations
@@ -46,6 +47,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -58,6 +60,8 @@ REPO_SSH = "git@github.com:018sachu/span-margins-inputs.git"
 GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 TASK_NAME = "MCX upload to span-margins"
 
+IS_WIN = os.name == "nt"
+PC_NAME = os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc"
 HOME = Path(os.environ.get("USERPROFILE") or Path.home()) / ".mcx_uploader"
 KEY = HOME / "deploy_key"
 KNOWN_HOSTS = HOME / "known_hosts"
@@ -126,7 +130,8 @@ def git_exe() -> str:
     for c in (shutil.which("git"), r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe"):
         if c and Path(c).exists():
             return c
-    sys.exit("Git for Windows isn't installed. Get it from https://git-scm.com/download/win, then run this again.")
+    sys.exit("Git for Windows isn't installed. Get it from https://git-scm.com/download/win, then run this again."
+             if IS_WIN else "Git isn't installed. Run:  sudo apt install git   then run this again.")
 
 
 def ssh_exe() -> str:
@@ -155,8 +160,20 @@ def load_json(path: Path, default):
         return default
 
 
+def downloads_dir() -> Path:
+    """The browser's download folder: Downloads, or on Linux its local name (e.g. Téléchargements) from xdg-user-dir."""
+    if not IS_WIN and shutil.which("xdg-user-dir"):
+        try:
+            d = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=10).stdout.strip()
+            if d and d != str(Path.home()) and Path(d).is_dir():
+                return Path(d)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"
+
+
 def config() -> dict:
-    cfg = {"watch": str(Path(os.environ.get("USERPROFILE") or Path.home()) / "Downloads"), "repo": REPO_SSH,
+    cfg = {"watch": str(downloads_dir()), "repo": REPO_SSH,
            "folder": "mcx", "auto_download": False, "download_every_min": 15, "catchup_days": 22,
            "nse_backup": True, "nse_folder": "inputs/nse", "nse_every_min": 60, "nse_backup_days": 10,
            "nse_grace_hours": 3}
@@ -173,13 +190,15 @@ def cmd_setup() -> None:
         CONFIG.write_text(json.dumps(config(), indent=2), encoding="utf-8")
     if not KEY.exists():
         keygen = shutil.which("ssh-keygen") or r"C:\Program Files\Git\usr\bin\ssh-keygen.exe"
-        subprocess.run([keygen, "-t", "ed25519", "-N", "", "-C", f"mcx-uploader {os.environ.get('COMPUTERNAME', '')}",
+        if not IS_WIN and not shutil.which("ssh-keygen"):
+            sys.exit("ssh-keygen isn't installed. Run:  sudo apt install openssh-client   then run this again.")
+        subprocess.run([keygen, "-t", "ed25519", "-N", "", "-C", f"mcx-uploader {PC_NAME}",
                         "-f", str(KEY)], check=True, capture_output=True)
     print("\nSetup done. Send this ONE line (the public key; it's safe to share) to the repo owner:\n")
     print(KEY.with_suffix(".pub").read_text().strip())
     repo_name = config()["repo"].rsplit("/", 1)[-1].removesuffix(".git")
     print(f"\nThey add it in GitHub: {repo_name} > Settings > Deploy keys > Add deploy key,")
-    print("tick 'Allow write access'. Then run:  python mcx_upload.py once")
+    print(f"tick 'Allow write access'. Then run:  {'python' if IS_WIN else 'python3'} {Path(__file__).resolve()} once")
     print(f"\nWatching: {config()['watch']}  (change it in {CONFIG})")
 
 
@@ -533,7 +552,7 @@ def ensure_clone(repo: str) -> None:
     git("checkout", "-q", "main", cwd=CLONE)
     git("config", "core.autocrlf", "false", cwd=CLONE)  # upload files byte for byte as MCX published them
     git("config", "user.name", "MCX uploader", cwd=CLONE)
-    git("config", "user.email", f"mcx-uploader@{os.environ.get('COMPUTERNAME', 'pc').lower()}.invalid", cwd=CLONE)
+    git("config", "user.email", f"mcx-uploader@{re.sub(r'[^a-z0-9-]', '-', PC_NAME.lower())}.invalid", cwd=CLONE)
 
 
 def cmd_once(force_download: bool = False) -> int:
@@ -627,11 +646,37 @@ def repo_files(cfg: dict, state: dict, files: list[Path]) -> set[str] | None:
     return names
 
 
+CRON_TAG = "# mcx-uploader (span-margins)"
+
+
+def crontab_lines() -> list[str]:
+    if not shutil.which("crontab"):
+        sys.exit("cron isn't installed. Run:  sudo apt install cron   then run this again.")
+    p = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    return p.stdout.splitlines() if p.returncode == 0 else []  # no crontab yet: "no crontab for user"
+
+
+def write_crontab(lines: list[str]) -> None:
+    subprocess.run(["crontab", "-"], input="".join(line + "\n" for line in lines), text=True, check=True)
+
+
 def cmd_install() -> None:
     """
     Run "once" every 5 minutes. From an administrator Command Prompt the task runs whether or not anyone is logged
     in (after a power cut the PC only has to switch back on); otherwise only while you're logged in.
+    On Linux: a line in this user's crontab, which cron runs whether or not anyone is logged in.
     """
+    if not IS_WIN:
+        HOME.mkdir(parents=True, exist_ok=True)
+        # flock: a run still busy (a big catch-up) makes the next one skip instead of running twice
+        run = f'"{sys.executable}" "{Path(__file__).resolve()}" once'
+        flock = shutil.which("flock")
+        cmd = f'"{flock}" -n "{HOME / "lock"}" {run}' if flock else run
+        lines = [line for line in crontab_lines() if CRON_TAG not in line]
+        write_crontab(lines + [f"*/5 * * * * {cmd} >/dev/null 2>&1 {CRON_TAG}"])
+        print("Runs every 5 minutes (cron), whether or not anyone is logged in. Log: " + str(LOG))
+        print("Check it with:  crontab -l")
+        return
     pyw = Path(sys.executable).with_name("pythonw.exe")
     exe = pyw if pyw.exists() else Path(sys.executable)
     tr = f'"{exe}" "{Path(__file__).resolve()}" once'
@@ -652,6 +697,12 @@ def cmd_install() -> None:
 
 
 def cmd_uninstall() -> None:
+    if not IS_WIN:
+        lines = crontab_lines()
+        keep = [line for line in lines if CRON_TAG not in line]
+        write_crontab(keep)
+        print("Stopped: removed from crontab." if len(keep) < len(lines) else "It wasn't installed.")
+        return
     p = subprocess.run(["schtasks", "/Delete", "/F", "/TN", TASK_NAME], capture_output=True, text=True)
     print(p.stdout or p.stderr)
 

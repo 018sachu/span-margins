@@ -1,4 +1,4 @@
-# MCX uploader: one-time setup on the PC that downloads MCX files
+# MCX uploader: one-time setup on the PC that downloads MCX files (Windows or Ubuntu)
 
 MCX refuses automated downloads (HTTP 403, even from a home connection), so MCX files are downloaded in a normal
 browser. After this setup that's the only manual step: every 5 minutes the uploader sends new MCX files from the
@@ -66,6 +66,33 @@ python C:\MCX\mcx_upload.py install
 
 It should say it runs every 5 minutes *even when nobody is logged in*. (From a normal Command Prompt it still works,
 but only while you're logged in.)
+
+## On Ubuntu (or another Linux) instead of Windows
+
+The same uploader works; only the commands differ. No GitHub account needed here either.
+
+1. Install what's needed (usually there already):
+   ```
+   sudo apt install python3 git openssh-client cron
+   ```
+2. Save `mcx_upload.py` somewhere permanent, for example `~/mcx/mcx_upload.py`.
+3. Make this PC's key and send the printed `ssh-ed25519 …` line to the repo owner (step 4 above):
+   ```
+   python3 ~/mcx/mcx_upload.py setup
+   ```
+4. Once the owner has added the key, download any MCX file into Downloads, then test:
+   ```
+   python3 ~/mcx/mcx_upload.py once
+   ```
+5. Switch on the background upload. No `sudo` needed: it adds one line to your own crontab, and cron runs it every
+   5 minutes whether or not anyone is logged in.
+   ```
+   python3 ~/mcx/mcx_upload.py install
+   ```
+   `crontab -l` shows the line; `python3 ~/mcx/mcx_upload.py uninstall` removes it; `… status` shows the last uploads.
+
+It watches the browser's download folder (`~/Downloads`, or its local name). Settings and the log are in
+`~/.mcx_uploader/`. The *Automatic MCX download through Edge* option below is for Windows only.
 
 ## Automatic MCX download through Edge (optional)
 
