@@ -2,6 +2,12 @@
   Access-Control-Allow-Origin: *
   Cache-Control: public, max-age=60
 
+/js/*
+  Cache-Control: no-cache
+
+/css/*
+  Cache-Control: no-cache
+
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
