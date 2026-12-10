@@ -83,8 +83,12 @@ jobs:
           TOKEN: ${{ secrets.INPUTS_REPO_TOKEN }}
         run: |
           if [ -z "$TOKEN" ]; then echo "INPUTS_REPO_TOKEN not set: skipping"; exit 0; fi
-          git clone -q --depth 1 --filter=blob:none --no-checkout \
-            "https://x-access-token:${TOKEN}@github.com/018sachu/span-margins-inputs.git" inputs-repo
+          # a wrong or expired token only skips the drop box: NSE and the rest of the site still update
+          if ! git clone -q --depth 1 --filter=blob:none --no-checkout \
+            "https://x-access-token:${TOKEN}@github.com/018sachu/span-margins-inputs.git" inputs-repo; then
+            echo "::warning::Couldn't read span-margins-inputs: INPUTS_REPO_TOKEN is wrong or expired. Team uploads are skipped until it's updated."
+            exit 0
+          fi
           cd inputs-repo
           since=$(date -d '40 days ago' +%Y%m%d)
           recent() {  # file names whose date (YYYYMMDD, or DDMMYYYY for bhavcopy/ael files) is from the last 40 days
