@@ -149,8 +149,16 @@ def git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.C
     env["GIT_SSH_COMMAND"] = (f'"{ssh_exe()}" -i "{KEY}" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes '
                               f'-o UserKnownHostsFile="{KNOWN_HOSTS}" -o BatchMode=yes')
     env["GIT_TERMINAL_PROMPT"] = "0"
-    p = subprocess.run([git_exe(), *args], cwd=cwd, env=env, capture_output=True, text=True,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    # Git for Windows asks "Unlink of file ... failed. Should I try again? (y/n)" when a file is locked (antivirus
+    # scanning a new folder, say) and waits for an answer nobody sees: answer "no" and never read the keyboard
+    env["GIT_ASK_YESNO"] = "false"
+    try:
+        p = subprocess.run([git_exe(), *args], cwd=cwd, env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=600,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"git {args[0]} took more than 10 minutes and was stopped: check the internet connection, "
+                           "then run this again") from None
     if check and p.returncode:
         raise RuntimeError(f"git {' '.join(args)} failed: {(p.stderr or p.stdout).strip()[-400:]}")
     return p
@@ -647,7 +655,9 @@ def cmd_once(force_download: bool = False) -> int:
     git("fetch", "-q", "--depth", "1", "origin", "main", cwd=CLONE)
     # start from the latest commit (index = its files, so nothing uploaded elsewhere is lost); the working
     # folder holds only README.md because of the sparse checkout
-    git("reset", "-q", "origin/main", cwd=CLONE)
+    if git("reset", "-q", "origin/main", cwd=CLONE, check=False).returncode:
+        time.sleep(5)                                   # a file was locked (antivirus, say): try once more
+        git("reset", "-q", "origin/main", cwd=CLONE)
     added = []
     for p, digest in todo:
         rel = f"{target_folder(cfg, p.name)}/{p.name}"
