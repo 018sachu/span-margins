@@ -305,3 +305,21 @@ a.stat.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accen
   .gchip { padding: 5px 9px; gap: 5px; font-size: 12.5px; }
   .gchip .gbod { display: none; }
 }
+/* BOD vs BOD summary: rows = rupees per lot, SPAN + exposure %; columns = up, down, biggest rise, biggest fall */
+.bodsum { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 6px 18px; margin: 16px 0 20px; }
+.bodsum .row { display: grid; grid-template-columns: 150px 80px 80px minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 12px 0; }
+.bodsum .row + .row { border-top: 1px solid var(--line); }
+.bodsum .head { padding: 8px 0 4px; font: 10.5px/1.4 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.bodsum .h { font-size: 13px; color: var(--dim); }
+.bodsum .c { font: 400 26px/1.2 var(--serif); }
+.bodsum .c.w { font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bodsum .c.w > span { font: 12.5px var(--mono); margin-left: 4px; }
+/* phones: each row becomes a block, its four figures two by two, each with its own label */
+@media (max-width: 640px) {
+  .bodsum .head { display: none; }
+  .bodsum .row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); row-gap: 10px; }
+  .bodsum .h { grid-column: 1 / -1; font-weight: 600; color: var(--ink); }
+  .bodsum .c::before { content: attr(data-h); display: block; font: 10px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+  .bodsum .c.w { font-size: 17px; white-space: normal; }
+  .bodsum .c.w > span { display: block; margin: 2px 0 0; }
+}

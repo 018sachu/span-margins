@@ -1489,20 +1489,38 @@ async function bodPage() {
   const rowsFor = (m) => (selectedExpiry
     ? Object.values(Object.fromEntries(months.flat().filter((r) => r.futExpiry === selectedExpiry).map((r) => [r.sym, r])))
     : months[m] || []);
-  bod = { ...bod, rows: rowsFor(month) };
+  // contracts with no margin on either day (no lot size, e.g. BSE index futures in NSE Clearing's file) are left out.
+  // spanChg + restChg = totalChg: the margin change split into SPAN and exposure (MCX: ELM and other margins)
+  const sub = (a, b) => (a != null && b != null ? b - a : null);
+  bod = { ...bod, rows: rowsFor(month).filter((r) => r.total != null || r.totalPrev != null).map((r) => {
+    const spanChg = sub(r.spanLotPrev, r.spanLot);
+    // margin as a share of price: SPAN % + exposure % (ELM % on MCX), so a price move alone doesn't show as a change
+    const mPct = r.spanPct != null && r.expPct != null ? r.spanPct + r.expPct : null;
+    const mPctPrev = r.spanPctPrev != null && r.expPctPrev != null ? r.spanPctPrev + r.expPctPrev : null;
+    return { ...r, spanChg, restChg: r.totalChg != null && spanChg != null ? r.totalChg - spanChg : null, mPct, mPctChg: sub(mPctPrev, mPct) };
+  }) };
+  const REST = MCX ? "ELM + other" : EXPO;
   const d1 = iso2date(bod.prevDate), d2 = iso2date(bod.date);
   const monthLabel = selectedExpiry ? `future expiring ${pe2date(selectedExpiry)}` : `${MONTH_NAMES[month].toLowerCase()} future`;
-  const withT = bod.rows.filter((r) => r.totalChgPct != null);
-  const ups = withT.filter((r) => r.totalChgPct > 0.005).length, downs = withT.filter((r) => r.totalChgPct < -0.005).length;
-  const byChg = [...withT].sort((a, b) => b.totalChgPct - a.totalChgPct);
-  const rise = byChg[0]?.totalChgPct > 0.005 ? byChg[0] : null;
-  const fall = byChg.at(-1)?.totalChgPct < -0.005 ? byChg.at(-1) : null;
+  // the top boxes, two ways: margin per lot in rupees (moves with the price too) and SPAN + exposure % of price
+  const tally = (k) => {
+    const w = bod.rows.filter((r) => r[k] != null), by = [...w].sort((a, b) => b[k] - a[k]);
+    return { k, ups: w.filter((r) => r[k] > 0.005).length, downs: w.filter((r) => r[k] < -0.005).length,
+      rise: by[0]?.[k] > 0.005 ? by[0] : null, fall: by.at(-1)?.[k] < -0.005 ? by.at(-1) : null };
+  };
+  const TR = tally("totalChgPct"), TP = tally("mPctChg");
+  const MP = `SPAN + ${MCX ? "ELM" : "exp"} %`;
+  // summary: one row per way of measuring, Up / Down / Biggest rise / Biggest fall across
+  const who = (x, k, unit) => (x ? `<b>${esc(x.sym)}</b> ${signed(x[k], 2, unit)}${caTag(x.ca)}` : '<span class="muted">none</span>');
+  const sumRow = (t, label, hint, unit) => `<div class="row"><div class="h" title="${hint}">${label}</div>
+    <div class="c" data-h="Up"><span class="up">${t.ups}</span></div><div class="c" data-h="Down"><span class="down">${t.downs}</span></div>
+    <div class="c w" data-h="Biggest rise">${who(t.rise, t.k, unit)}</div><div class="c w" data-h="Biggest fall">${who(t.fall, t.k, unit)}</div></div>`;
   const pchg = (x) => (x == null ? '<span class="muted">–</span>'
     : `<span class="${x > 0 ? "gain" : x < 0 ? "loss" : "muted"}">${x > 0 ? "+" : ""}${num(x)}%</span>`);
   const money = (x) => (x == null ? "–" : inr(x));
   const moneyChg = (x) => (x == null ? '<span class="muted">–</span>'
     : `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : x < 0 ? "−" : ""}${inr(Math.abs(x))}</span>`);
-  let filter = "all", q = "", sortKey = "totalChgPct", dir = -1;
+  let filter = "all", q = "", sortKey = "mPctChg", dir = -1;
   // corporate actions of F&O stocks with an ex-date from the previous BOD onwards (NSE's daily bc file)
   let caLine = "";
   if (!MCX) {
@@ -1526,11 +1544,10 @@ async function bodPage() {
     ${MCX && (!bod.prevMarginFile || !bod.marginFile) ? `<p class="hint">Daily Margin CSV missing for
       ${[!bod.prevMarginFile && d1, !bod.marginFile && d2].filter(Boolean).join(" and ")}.
       Those figures use the configured ELM and omit tender, additional, special and delivery margins.</p>` : ""}
-    <div class="stats" style="margin-top:16px">
-      <div class="stat"><div class="l">Margin up</div><div class="n up">${ups}</div></div>
-      <div class="stat"><div class="l">Margin down</div><div class="n down">${downs}</div></div>
-      <div class="stat"><div class="l">Biggest rise</div><div class="n">${rise ? esc(rise.sym) : "–"}</div><div class="l">${rise ? signed(rise.totalChgPct, 2, "%") + caTag(rise.ca) : "none"}</div></div>
-      <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall.totalChgPct, 2, "%") + caTag(fall.ca) : "none"}</div></div>
+    <div class="bodsum">
+      <div class="row head"><div></div><div>Up</div><div>Down</div><div>Biggest rise</div><div>Biggest fall</div></div>
+      ${sumRow(TR, "Margin ₹ / lot", "Rupee margin on one lot. Moves with the price as well as with SPAN and exposure rates", "%")}
+      ${sumRow(TP, MP, `${MP} of price: changes only when the exchange's rates change`, " pp")}
     </div>
     <div class="card">
       <div class="toolbar" style="margin-bottom:10px">
@@ -1549,16 +1566,16 @@ async function bodPage() {
 
   const idx = new Set(S.meta.underlyings.filter((u) => u.index).map((u) => u.sym));
   // margins first, so the key figures are visible without scrolling; headings wrap onto two lines
-  const cols = [
+  const cols = () => [
     ["sym", "Symbol"], ["totalPrev", "Margin/lot<br>Prev day BOD"], ["total", "Margin/lot<br>Today BOD"],
-    ["totalChg", "Margin<br>chg"], ["totalChgPct", "Margin<br>chg %"],
+    ["totalChg", "Margin<br>chg"], ["totalChgPct", "Margin<br>chg %"], ["mPct", `SPAN + ${MCX ? "ELM" : "exp"}<br>%`], ["mPctChg", `SPAN + ${MCX ? "ELM" : "exp"}<br>chg`],
     ["price", "Price"], ["priceChgPct", "Price<br>chg"], ["spanPct", "SPAN<br>%"], ["spanPctChg", "SPAN<br>chg"],
     ["expPct", `${EXPO}<br>%`], ["iv", "ATM<br>IV %"], ["ivChg", "IV<br>chg"],
   ];
   function draw() {
     let rows = bod.rows.filter((r) => (filter === "all" || (filter === "index") === idx.has(r.sym)) && r.sym.includes(q));
     rows.sort((a, b) => (sortKey === "sym" ? dir * a.sym.localeCompare(b.sym) : dir * ((a[sortKey] ?? -1e15) - (b[sortKey] ?? -1e15))));
-    $("#bodT").innerHTML = `<tr>${cols.map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>` +
+    $("#bodT").innerHTML = `<tr>${cols().map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>` +
       rows.map((r) => {
         const tags = [r.futExpiry ? `<span class="muted" title="Futures contract compared">${pe2date(r.futExpiry).replace(/ \d{4}$/, "")}</span>` : "",
           r.lot ? `<span class="muted">×${r.lot}</span>` : "", caTag(r.ca).trim(),
@@ -1569,14 +1586,16 @@ async function bodPage() {
         return `<tr style="cursor:pointer" data-s="${esc(r.sym)}">
         <td><b>${esc(r.sym)}</b>${tags ? `<div class="tags">${tags}</div>` : ""}${expiry ? `<div class="tags">${expiry.replace(/^<br>/, "").replaceAll("<br>", " ")}</div>` : ""}</td>
         <td class="num">${money(r.totalPrev)}</td><td class="num"><b>${money(r.total)}</b></td>
-        <td class="num">${moneyChg(r.totalChg)}</td><td class="num">${signed(r.totalChgPct, 2, "%")}</td>
+        <td class="num" title="${r.spanChg != null && r.restChg != null ? `SPAN ${r.spanChg < 0 ? "−" : "+"}${inr(Math.abs(r.spanChg))} · ${REST} ${r.restChg < 0 ? "−" : "+"}${inr(Math.abs(r.restChg))}` : ""}">${moneyChg(r.totalChg)}</td>
+        <td class="num">${signed(r.totalChgPct, 2, "%")}</td>
+        <td class="num">${r.mPct != null ? num(r.mPct) + "%" : "–"}</td><td class="num"><b>${signed(r.mPctChg, 2, " pp")}</b></td>
         <td class="num">${num(r.price)}</td><td class="num">${pchg(r.priceChgPct)}</td>
         <td class="num">${num(r.spanPct)}%</td><td class="num">${signed(r.spanPctChg, 2, " pp")}</td>
         <td class="num">${r.expPct != null ? num(r.expPct) + "%" : "–"}${r.expPctPrev != null && r.expPct !== r.expPctPrev
           ? `<br><span class="muted" style="font-size:11px">was ${num(r.expPctPrev)}%</span>` : ""}</td>
         <td class="num">${num(r.iv, 1)}</td><td class="num">${signed(r.ivChg, 2, " pp")}</td></tr>`;
       }).join("") ||
-      `<tr><td class="empty" colspan="${cols.length}">Nothing matches.</td></tr>`;
+      `<tr><td class="empty" colspan="${cols().length}">Nothing matches.</td></tr>`;
     edgeFade($("#bodBox"));
     app.querySelectorAll("#bodMonth button[data-m]").forEach((b) => (b.onclick = () => {
       try { localStorage.setItem(`span-bod-month-${EX}`, b.dataset.m); } catch {}
