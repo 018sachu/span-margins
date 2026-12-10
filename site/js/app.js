@@ -1067,7 +1067,7 @@ async function shortfallPage() {
   app.innerHTML = `
     <h1>Cover a shortfall or reduce delta</h1>
     <p class="lede">Enter the margin shortfall your broker shows, or switch to Delta and enter how much net delta to reduce. This picks the ideal calculator positions to cut, one lot
-      at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
+      at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest. A sold call and a sold put of the same expiry (a strangle, an iron condor) are cut together, lot for lot, so the position stays balanced. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
     <div class="grid2">
       <div>
         <div class="card">
@@ -1094,9 +1094,6 @@ async function shortfallPage() {
           <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px">
             <input type="checkbox" role="switch" class="switch" id="sfNaked">
             <span>Cut unhedged sold options first: sold calls (or puts) beyond the bought calls (or puts) on the same underlying, so spreads stay whole. Off: hedged and unhedged ones are treated alike.</span></label>
-          <label class="hint" style="display:flex;gap:8px;align-items:flex-start;margin-top:8px">
-            <input type="checkbox" role="switch" class="switch" id="sfPair">
-            <span>Cut both sides equally: a sold call and a sold put of the same expiry (strangle, iron condor) are cut together, lot for lot, so the position stays balanced. Off: the plan may cut one side only.</span></label>
         </div>
         <div class="card">
           <div class="toolbar" style="justify-content:space-between;margin:0 0 6px"><h2 style="margin:0">Positions that may be cut</h2>
@@ -1115,8 +1112,7 @@ async function shortfallPage() {
   }
   await Promise.all([...new Set(active.map((p) => p.u))].map(contracts));
   const cfg = marginCfg();
-  const amt = $("#sfAmt"), cashBox = $("#sfCash"), longBox = $("#sfLong"), nakedBox = $("#sfNaked"), pairBox = $("#sfPair");
-  pairBox.checked = sfGet("pair") === "1";
+  const amt = $("#sfAmt"), cashBox = $("#sfCash"), longBox = $("#sfLong"), nakedBox = $("#sfNaked");
   try {
     amt.value = localStorage.getItem(AMT_KEY) || "";
     cashBox.checked = localStorage.getItem(CASH_KEY) !== "0";
@@ -1232,7 +1228,6 @@ async function shortfallPage() {
       localStorage.setItem(LONG_KEY, longBox.checked ? "1" : "0");
       localStorage.setItem(NAKED_KEY, nakedBox.checked ? "1" : "0");
     } catch {}
-    sfSet("pair", pairBox.checked ? "1" : "0");
     if (byDelta()) { runDelta(); return; }
     target = parseAmount(amt.value);
     $("#sfParsed").textContent = amt.value.trim() ? `Read as ${inr(target)}` : "";
@@ -1241,7 +1236,7 @@ async function shortfallPage() {
         <p class="muted">Enter a shortfall to see which positions to cut.</p>`;
       return;
     }
-    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked, order: "ideal", pairSides: pairBox.checked });
+    const plan = planReduction(S.contracts, active, target, cfg, { today, cash: cashBox.checked, allowed: (p) => !p.keep, priceOf: price, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked, order: "ideal", pairSides: true });  // a sold call and put of one expiry: cut lot for lot
     suggested = active.map(() => 0);
     for (const x of plan.rows) suggested[x.i] = x.cut;
     cuts = [...suggested];
@@ -1348,7 +1343,6 @@ async function shortfallPage() {
   amt.addEventListener("input", run);
   cashBox.addEventListener("change", run);
   nakedBox.addEventListener("change", run);
-  pairBox.addEventListener("change", run);
   longBox.addEventListener("change", () => { drawPos(); run(); });
   run();
 }
