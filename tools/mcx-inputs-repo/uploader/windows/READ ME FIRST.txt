@@ -19,8 +19,9 @@ SETUP (once)
           it is safe to share). Wait until the owner says the key is added.
   Step 2. Download any MCX SPAN file into Downloads, then double-click  2-TEST.bat
           It should say "uploaded ...".
-  Step 3. Double-click  3-INSTALL.bat  and click "Yes" when Windows asks.
-          From now on uploads happen by themselves every 5 minutes.
+  Step 3. Double-click  3-INSTALL.bat  (no administrator rights needed).
+          From now on uploads happen by themselves every 5 minutes, while you're
+          logged in to Windows (locked screen is fine).
 
 EVERY DAY
   Download the MCX files in your browser into Downloads, keeping MCX's file names:
