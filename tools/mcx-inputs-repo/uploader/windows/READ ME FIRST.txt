@@ -1,15 +1,16 @@
 MCX UPLOADER - SETUP (Windows)
 ==============================
 
-What it does: when you double-click UPLOAD-NOW.bat, it uploads the new MCX files in your
-Downloads folder (SPAN mcxrpf-...zip, DailyMargin_...csv, BhavCopyDateWise_...csv) to the
-SPAN margin website. Nothing runs in the background. You don't need a GitHub account.
+What it does: every 5 minutes it uploads new MCX files from your Downloads folder
+(SPAN mcxrpf-...zip, DailyMargin_...csv, BhavCopyDateWise_...csv) to the SPAN margin
+website. You don't need a GitHub account.
 
 BEFORE YOU START
   1. Install Python:  https://www.python.org/downloads/
      During install, tick "Add python.exe to PATH".
   2. Install Git for Windows:  https://git-scm.com/download/win  (default options)
-  3. Put this whole folder somewhere permanent, for example  C:\MCX
+  3. Put this whole folder at  C:\MCX  (so the files are C:\MCX\1-SETUP.bat etc.).
+     Keep it there: the automatic upload runs from this folder.
 
 SETUP (once)
   Step 1. Double-click  1-SETUP.bat
@@ -18,18 +19,21 @@ SETUP (once)
           it is safe to share). Wait until the owner says the key is added.
   Step 2. Download any MCX SPAN file into Downloads, then double-click  2-TEST.bat
           It should say "uploaded ...".
+  Step 3. Double-click  3-INSTALL.bat  (no administrator rights needed).
+          From now on uploads happen by themselves every 5 minutes, while you're
+          logged in to Windows (locked screen is fine).
 
-EVERY TIME YOU DOWNLOAD MCX FILES
-  1. Download them in your browser into Downloads, keeping MCX's file names:
-       SPAN files:    https://www.mcxccl.com/risk-management/daily-span-risk-parameter-file
-       Daily Margin:  https://www.mcxccl.com/risk-management/daily-margin  (CSV button)
-  2. Double-click  UPLOAD-NOW.bat
-     It uploads only files it hasn't sent before. The website updates a few minutes later.
+EVERY DAY
+  Download the MCX files in your browser into Downloads, keeping MCX's file names:
+    SPAN files:    https://www.mcxccl.com/risk-management/daily-span-risk-parameter-file
+    Daily Margin:  https://www.mcxccl.com/risk-management/daily-margin  (CSV button)
+  They are uploaded within 5 minutes. The website updates a few minutes later.
 
   If the website is missing an NSE (NFO) SPAN file: download it from
     https://www.nseindia.com/all-reports-derivatives  (NSE Clearing > SPAN Risk Parameter File)
-  into Downloads too, then double-click UPLOAD-NOW.bat. Only files the website is missing are sent.
+  into Downloads too. Only files the website is missing are uploaded.
 
 OTHER FILES
-  STATUS.bat      shows what it uploaded last
-  UNINSTALL.bat   removes an automatic upload, if one was switched on earlier
+  STATUS.bat      shows whether it is running and what it uploaded last
+  UPLOAD-NOW.bat  uploads straight away instead of waiting up to 5 minutes
+  UNINSTALL.bat   stops the automatic upload

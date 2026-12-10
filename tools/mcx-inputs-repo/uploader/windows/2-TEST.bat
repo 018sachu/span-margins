@@ -6,5 +6,5 @@ echo Download any MCX SPAN file into your Downloads folder first.
 echo.
 %PY% mcx_upload.py once
 echo.
-echo If it says "uploaded", it works. From now on: download MCX files, then double-click UPLOAD-NOW.bat.
+echo If it says "uploaded", it works: run 3-INSTALL.bat next.
 pause
