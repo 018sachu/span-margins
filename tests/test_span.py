@@ -1010,6 +1010,46 @@ class ShortfallTests(unittest.TestCase):
         self.assertEqual(next(x for x in beyond["rows"] if x["i"] == 1)["cut"], 41 * 500)
 
 
+class PairSidesTests(unittest.TestCase):
+    """pairSides: a short strangle is cut on both sides, lot for lot, instead of on one side only."""
+
+    def test_strangle_cut_equally(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        from build import compact_contracts
+        n = parse_span(FIXTURE)["underlyings"]["NIFTY"]
+        near = sorted({o["pe"] for o in n["options"]})[0]
+        ks = lambda o: sorted(x["k"] for x in n["options"] if x["pe"] == near and x["o"] == o)
+        pk = max(k for k in ks("P") if k < n["spot"]); ck = min(k for k in ks("C") if k > n["spot"])
+        legs = [{"u": "NIFTY", "kind": "P", "pe": near, "k": pk, "qty": -65 * 24, "lot": 65},
+                {"u": "NIFTY", "kind": "C", "pe": near, "k": ck, "qty": -65 * 10, "lot": 65}]
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "NIFTY.json").write_text(json.dumps(compact_contracts(n)))
+            js = f"""
+              import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+              import {{ planReduction }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+              import fs from "fs";
+              const u = {{ NIFTY: expandUnderlying(JSON.parse(fs.readFileSync({json.dumps(str(tmp / "NIFTY.json"))}))) }};
+              const legs = {json.dumps(legs)}, cfg = {{ as_of: "20261127" }};
+              const need = (l) => {{ const r = portfolioMargin(u, l, cfg); return r.total - r.premiumPaid; }};
+              const o = {{ cash: false, priceOf: () => 0, order: "ideal" }}, half = (need(legs) - need([])) * 0.4;
+              const cut = (p) => Object.fromEntries(p.rows.map((r) => [r.i, r.cut / 65]));
+              const all = planReduction(u, legs, 1e12, cfg, {{ ...o, pairSides: true }});
+              console.log(JSON.stringify({{ paired: cut(planReduction(u, legs, half, cfg, {{ ...o, pairSides: true }})),
+                all: cut(all), allFreed: all.freed, total: need(legs) - need([]) }}));
+            """
+            out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                            text=True, check=True).stdout)
+        finally:
+            shutil.rmtree(tmp)
+        p = out["paired"]
+        self.assertEqual(p.get("0"), p.get("1"))                   # both sides, the same number of lots
+        self.assertGreater(p["0"], 0)
+        self.assertEqual(out["all"], {"0": 24, "1": 10})           # the smaller side runs out, then the other alone
+        self.assertAlmostEqual(out["allFreed"], out["total"], delta=1)
+
+
 class IdealCutTests(unittest.TestCase):
     """order "ideal": nearest expiry first, out-of-the-money sold options first within it, even if it takes more lots."""
 

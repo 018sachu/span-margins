@@ -107,7 +107,9 @@ export function planDelta(unders, positions, u, reduceBy, { deltaOf, today = nul
   return { start, end: net, reduced: Math.abs(start) - Math.abs(net), covered: Math.abs(start) - net * side >= reduceBy - 1e-6, cut };
 }
 
-export function planReduction(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf, sellLongOptions = false, unhedgedFirst = false, order = "fewest" } = {}) {
+// pairSides: a sold call and a sold put of the same underlying and expiry (a strangle, an iron condor's short legs)
+// are cut together, lot for lot, so the position stays balanced; once one side is used up the other is cut alone.
+export function planReduction(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf, sellLongOptions = false, unhedgedFirst = false, order = "fewest", pairSides = false } = {}) {
   const n = positions.length;
   const step = positions.map(stepOf);
   const rem = positions.map((p) => Math.abs(p.qty));
@@ -118,7 +120,7 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
     const list = [];
     positions.forEach((p, i) => {
       if (p.u !== u) return;
-      const r = override && override[0] === i ? override[1] : rem[i];
+      const r = override && override.has(i) ? override.get(i) : rem[i];
       if (r > 0) list.push(legs(i, r));
     });
     if (!list.length) return { span: 0, spanRaw: 0, exposure: 0, other: 0 };
@@ -137,35 +139,53 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
   const cut = new Array(n).fill(0), relBy = new Array(n).fill(0), cashBy = new Array(n).fill(0);
   for (let guard = 0; freed < target - 0.5 && guard < 2000; guard++) {
     const cands = [...Array(n).keys()].filter((i) => rem[i] > 0 && (sellLongOptions || !isLongOption(positions[i])) && allowed(positions[i], i));
+    // the other side's sold option to cut with i (the one with the most lots left), when pairing
+    const partnerOf = (i) => {
+      const p = positions[i];
+      if (!pairSides || p.kind === "F" || p.qty >= 0) return -1;
+      let j = -1;
+      for (const k of cands) {
+        const q = positions[k];
+        if (q.u === p.u && q.pe === p.pe && q.kind !== "F" && q.kind !== p.kind && q.qty < 0 && (j < 0 || rem[k] > rem[j])) j = k;
+      }
+      return j;
+    };
     let best = null;
     // the first group with a cut that frees funds is used
     for (const inPass of passesFor(rem)) {
       for (const i of cands) {
         if (!inPass(i)) continue;
-        const r2 = Math.max(0, rem[i] - step[i]);
-        const g = groupOf(positions[i].u, [i, r2]);
+        const j = partnerOf(i), legsCut = new Map([[i, Math.max(0, rem[i] - step[i])]]);
+        if (j >= 0) legsCut.set(j, Math.max(0, rem[j] - step[j]));
+        const g = groupOf(positions[i].u, legsCut);
         const gs = new Map(groups).set(positions[i].u, g);
         const m = combine(gs);
-        const units = rem[i] - r2, p = positions[i];
-        const cf = cash && p.kind !== "F" ? Math.sign(p.qty) * units * (priceOf(p) || 0) : 0;
+        const cfs = new Map([...legsCut].map(([k, r2]) => {
+          const p = positions[k];
+          return [k, cash && p.kind !== "F" ? Math.sign(p.qty) * (rem[k] - r2) * (priceOf(p) || 0) : 0];
+        }));
+        const cf = [...cfs.values()].reduce((a, b) => a + b, 0);
         const gain = cur - m + cf;
         if (gain <= 0.5) continue;
+        const move = { i, legsCut, cfs, g, m, cf, gain };
         if (inPass.cheapest && best && Math.abs(premium[i] - premium[best.i]) > 1e-9) {
-          if (premium[i] < premium[best.i]) best = { i, r2, g, m, cf, gain };
+          if (premium[i] < premium[best.i]) best = move;
           continue;
         }
         // the most freed per cut, but once one cut covers what's left, the smallest such cut (least to undo)
         const left = target - freed, covers = gain >= left - 0.5, bestCovers = best && best.gain >= left - 0.5;
         if (!best || (covers && (!bestCovers || gain < best.gain)) || (!covers && !bestCovers && gain > best.gain))
-          best = { i, r2, g, m, cf, gain };
+          best = move;
       }
       if (best) break;
     }
     if (!best) break;
     const { i } = best;
-    relBy[i] += cur - best.m; cashBy[i] += best.cf;
+    for (const [k, r2] of best.legsCut) {          // a pair's released margin is shared between its two legs
+      relBy[k] += (cur - best.m) / best.legsCut.size; cashBy[k] += best.cfs.get(k);
+      cut[k] += rem[k] - r2; rem[k] = r2;
+    }
     released += cur - best.m; cashFlow += best.cf;
-    cut[i] += rem[i] - best.r2; rem[i] = best.r2;
     groups.set(positions[i].u, best.g);
     cur = best.m; freed += best.gain;
   }
