@@ -4,8 +4,8 @@
 //
 // The cron (trigger/wrangler.jsonc) ticks every 15 minutes on weekdays; a tick starts the job only inside
 // one of WINDOWS below, set around NSE Clearing's SPAN files: 15 minutes before each file's usual time
-// to 45 minutes after it. Once the day's end-of-day file and the next day's ban list are in, the update
-// job ends straight away for the rest of the day (the "gate" job in update.yml).
+// to 45 minutes after it. Once the day's end-of-day file is in, the update job ends
+// straight away for the rest of the day unless a new MCX file was uploaded (the "gate" job in update.yml).
 //
 // Settings (trigger/wrangler.jsonc): REPO, WORKFLOW, BRANCH. Secret: GH_TOKEN, a fine-grained GitHub
 // token for this repository only, with "Actions: Read and write". It's set from the GitHub secret
@@ -18,7 +18,11 @@ const WINDOWS = [
   ["12:15", "13:15", "i3, ~12:30"],
   ["13:45", "14:45", "i4, ~14:00"],
   ["15:15", "16:15", "i5, ~15:30"],
-  ["17:45", "21:45", "s, end of day, ~18:00-21:00"],
+  ["17:45", "19:00", "s, end of day, ~18:00; a later one comes with the 21:00 catch-up"],
+  // one full NSE run, so a late end-of-day file and the next day's ban list are in the same evening
+  ["20:55", "21:05", "21:00 NSE catch-up"],
+  // MCX trades until late evening: update.yml runs these only if a new MCX file was uploaded
+  ["19:15", "23:45", "MCX uploads only"],
 ];
 
 const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));

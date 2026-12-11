@@ -11,10 +11,11 @@ on:
   schedule:
     # Backup only (GitHub drops most of these): one run in each window the trigger uses, Mon–Fri.
     # UTC → IST: 00:47,01:47,02:17 = 06:17,07:17,07:47 · 05:47 = 11:17 · 07:17 = 12:47 · 08:47 = 14:17
-    # · 10:17 = 15:47 · 12:47–15:47 = 18:17–21:17. Avoid the busiest minutes of the hour.
+    # · 10:17,13:17 = 15:47,18:47 · 12:47 = 18:17. Avoid the busiest minutes of the hour.
     - cron: "47 0,1 * * 1-5"
-    - cron: "17 2,7,10 * * 1-5"
-    - cron: "47 5,8,12-15 * * 1-5"
+    - cron: "17 2,7,10,13 * * 1-5"
+    - cron: "47 5,8,12 * * 1-5"
+    - cron: "33 15 * * 1-5" # 21:03 IST: the NSE catch-up run
   workflow_dispatch: # "Run workflow" button for a manual run (always runs in full)
     inputs:
       auto:
@@ -36,9 +37,9 @@ env:
   TZ: Asia/Kolkata
 
 jobs:
-  # Once today's end-of-day SPAN file is in the history and NSE's ban list for the next trading day is
-  # saved, nothing new comes from NSE until tomorrow's begin-of-day file, so the timed runs (Cloudflare
-  # trigger, GitHub schedule) stop for the day. A push or a "Run workflow" press always runs.
+  # Once today's end-of-day SPAN file is in the history, the timed runs (Cloudflare trigger, GitHub schedule)
+  # stop checking NSE for the day, except one catch-up run at 21:00 IST for a late end-of-day file and the
+  # next trading day's ban list. They still run for a new MCX upload. A push or a "Run workflow" press always runs.
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -48,18 +49,36 @@ jobs:
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUTS_TOKEN: ${{ secrets.INPUTS_REPO_TOKEN }}
           TIMED: ${{ github.event_name == 'schedule' || inputs.auto == true }}
         run: |
           today=$(date +%F)
           if [ "$TIMED" != true ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           eod=""
           if gh api "repos/$GITHUB_REPOSITORY/contents/store/summaries/${today}_s.json?ref=main" --silent 2>/dev/null; then eod=yes; fi
-          ban=$(gh api "repos/$GITHUB_REPOSITORY/contents/store/ban.json?ref=main" -H "Accept: application/vnd.github.raw" 2>/dev/null \
-            | python3 -c "import json,sys; print(max((d for d in json.load(sys.stdin)['lists'] if d > '$today'), default=''))" 2>/dev/null || true)
-          if [ -n "$eod" ] && [ -n "$ban" ]; then
-            echo "Today's end-of-day SPAN file and the ban list for $ban are already in: nothing new until tomorrow."
+          # MCX files are uploaded by hand to span-margins-inputs whenever someone sees a new one, at any time,
+          # so a run still goes ahead if that repo changed after the last history saved here
+          mcx=""
+          if [ -n "$INPUTS_TOKEN" ]; then
+            uploaded=$(GH_TOKEN="$INPUTS_TOKEN" gh api "repos/${GITHUB_REPOSITORY_OWNER}/span-margins-inputs/commits?per_page=1" \
+              --jq '.[0].commit.committer.date' 2>/dev/null || true)
+            saved=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&path=store&per_page=1" --jq '.[0].commit.committer.date' 2>/dev/null || true)
+            if [ -n "$uploaded" ] && [[ "$uploaded" > "$saved" ]]; then mcx=yes; fi
+          fi
+          hm=$(date +%H%M)
+          # one NSE catch-up run at 21:00 IST: a late end-of-day file and the next trading day's ban list
+          if [ "$hm" -ge 2055 ] && [ "$hm" -le 2129 ]; then
+            echo "21:00 catch-up run: checking NSE once more for today's last files."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          # otherwise after 19:00 IST the timed runs are for MCX uploads only
+          elif [ "$hm" -ge 1910 ] && [ -z "$mcx" ]; then
+            echo "Evening: no new MCX upload since the last saved history, so nothing to do."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$eod" ] && [ -z "$mcx" ]; then
+            echo "Today's end-of-day SPAN file is already in, and no MCX upload since: nothing new from NSE until tomorrow."
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
+            [ -n "$mcx" ] && echo "New upload in span-margins-inputs since the last saved history: running."
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -86,6 +105,7 @@ jobs:
           path: |
             raw
             store/manifest.json
+            store/mcx/manifest.json
             store/fetch_misses.json
           key: nse-${{ github.run_id }}
           restore-keys: nse-
@@ -140,17 +160,41 @@ jobs:
           [ -z "$files" ] || { cp $files ../raw/; echo "copied $(echo "$files" | wc -l) MCX files from span-margins-inputs"; }
           [ -z "$nse" ] || { cp -n $nse ../raw/; echo "NSE backup files from span-margins-inputs: $(echo "$nse" | wc -l)"; }
 
+      # A timed run that finds nothing new (same NSE/MCX files, ban list, corporate actions, code and date as
+      # the last published update) stops here: building and deploying again would publish the same site.
+      - name: Check for anything new
+        id: fresh
+        env:
+          TIMED: ${{ github.event_name == 'schedule' || inputs.auto == true }}
+        run: |
+          fp=$( { date +%F
+                  git rev-parse HEAD:site HEAD:build.py HEAD:span HEAD:config.json HEAD:tools
+                  find raw -type f ! -name .fingerprint ! -name '*.part' -print0 | sort -z | xargs -0 -r sha1sum
+                  sha1sum store/ban.json store/corporate_actions.json 2>/dev/null || true
+                } | sha1sum | cut -c1-40)
+          echo "fp=$fp" >> "$GITHUB_OUTPUT"
+          if [ "$TIMED" = true ] && [ "$(cat raw/.fingerprint 2>/dev/null)" = "$fp" ]; then
+            echo "Nothing new since the last published update: build and deploy skipped."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build
         id: build
+        if: steps.fresh.outputs.new == 'true'
         run: python build.py
 
       # Browsers keep scripts for 4 hours: a new address makes them load the version that matches the page.
       - name: Stamp scripts and styles with their version
+        if: steps.build.outcome == 'success'
         run: python tools/stamp_assets.py
 
       # Main address: https://span-margins.pages.dev (Cloudflare Pages project "span-margins").
       # The token needs Account → Cloudflare Pages → Edit.
       - name: Deploy to span-margins.pages.dev
+        id: pages
+        if: steps.build.outcome == 'success'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -186,6 +230,11 @@ jobs:
 
       # Earlier days live on in store/summaries, so the cache only needs the latest day's SPAN files
       # (to avoid downloading them again) and recent lot-size/exposure files.
+      # what this update published, so the next timed run can tell whether anything changed
+      - name: Remember what was published
+        if: ${{ !cancelled() && steps.pages.outcome == 'success' }}
+        run: echo "${{ steps.fresh.outputs.fp }}" > raw/.fingerprint
+
       - name: Keep only the latest day's NSE files in the cache
         if: always()
         run: |
