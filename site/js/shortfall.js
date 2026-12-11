@@ -109,7 +109,32 @@ export function planDelta(unders, positions, u, reduceBy, { deltaOf, today = nul
 
 // pairSides: a sold call and a sold put of the same underlying and expiry (a strangle, an iron condor's short legs)
 // are cut together, lot for lot, so the position stays balanced; once one side is used up the other is cut alone.
-export function planReduction(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf, sellLongOptions = false, unhedgedFirst = false, order = "fewest", pairSides = false } = {}) {
+// It's only a preference: the plan also tries cutting one side only, and one lot that covers the whole shortfall,
+// and keeps the balanced plan unless another covers the shortfall with clearly fewer lots (at least a quarter fewer).
+export function planReduction(unders, positions, target, cfg, opts = {}) {
+  if (!opts.pairSides) return planCuts(unders, positions, target, cfg, opts);
+  const lots = (pl) => pl.rows.reduce((t, r) => t + r.cut / stepOf(r.p), 0);
+  const plans = [planCuts(unders, positions, target, cfg, opts), planCuts(unders, positions, target, cfg, { ...opts, pairSides: false })];
+  const single = singleLot(unders, positions, target, cfg, opts);
+  if (single) plans.push(single);
+  const [paired, ...others] = plans;
+  const alt = others.filter((pl) => pl.covered).reduce((b, pl) => (!b || lots(pl) < lots(b) ? pl : b), null);
+  if (!alt) return paired;
+  return !paired.covered || lots(alt) <= 0.75 * lots(paired) + 1e-9 ? alt : paired;
+}
+
+// one lot of one position that frees the whole target by itself (the one that frees the least, so the least to undo)
+function singleLot(unders, positions, target, cfg, opts) {
+  let best = null;
+  positions.forEach((p, i) => {
+    if (!(opts.sellLongOptions || !isLongOption(p)) || !(opts.allowed || (() => true))(p, i)) return;
+    const pl = planCuts(unders, positions, target, cfg, { ...opts, pairSides: false, allowed: (q, k) => k === i, maxSteps: 1 });
+    if (pl.covered && (!best || pl.freed < best.freed)) best = pl;
+  });
+  return best;
+}
+
+function planCuts(unders, positions, target, cfg, { today = null, cash = true, allowed = () => true, priceOf, sellLongOptions = false, unhedgedFirst = false, order = "fewest", pairSides = false, maxSteps = 2000 } = {}) {
   const n = positions.length;
   const step = positions.map(stepOf);
   const rem = positions.map((p) => Math.abs(p.qty));
@@ -137,7 +162,7 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
   const start = combine(groups);
   let cur = start, freed = 0, released = 0, cashFlow = 0;
   const cut = new Array(n).fill(0), relBy = new Array(n).fill(0), cashBy = new Array(n).fill(0);
-  for (let guard = 0; freed < target - 0.5 && guard < 2000; guard++) {
+  for (let guard = 0; freed < target - 0.5 && guard < maxSteps; guard++) {
     const cands = [...Array(n).keys()].filter((i) => rem[i] > 0 && (sellLongOptions || !isLongOption(positions[i])) && allowed(positions[i], i));
     // the other side's sold option to cut with i (the one with the most lots left), when pairing
     const partnerOf = (i) => {
