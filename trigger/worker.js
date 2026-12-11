@@ -4,8 +4,8 @@
 //
 // The cron (trigger/wrangler.jsonc) ticks every 15 minutes on weekdays; a tick starts the job only inside
 // one of WINDOWS below, set around NSE Clearing's SPAN files: 15 minutes before each file's usual time
-// to 45 minutes after it. Once the day's end-of-day file and the next day's ban list are in, the update
-// job ends straight away for the rest of the day (the "gate" job in update.yml).
+// to 45 minutes after it. Once the day's end-of-day file is in, the update job ends
+// straight away for the rest of the day unless a new MCX file was uploaded (the "gate" job in update.yml).
 //
 // Settings (trigger/wrangler.jsonc): REPO, WORKFLOW, BRANCH. Secret: GH_TOKEN, a fine-grained GitHub
 // token for this repository only, with "Actions: Read and write". It's set from the GitHub secret

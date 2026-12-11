@@ -202,8 +202,8 @@ The site is static and runs free on Cloudflare (Workers static assets).
 file's usual time to 45 minutes after it; an end-of-day file NSE publishes after 19:00 is picked up by the
 next morning's 06:00 run). From 19:15 to 23:45 the timed runs go ahead only when a new MCX file was
 uploaded to `span-margins-inputs`.
-Once today's end-of-day SPAN file and the next trading day's F&O ban list are in, the timed runs stop for
-the rest of the day, unless someone uploads a new MCX file to `span-margins-inputs` (a push or a manual
+Once today's end-of-day SPAN file is in, the timed runs stop checking NSE for the rest of the day (the next
+trading day's F&O ban list then comes with the 06:00 run), unless someone uploads a new MCX file to `span-margins-inputs` (a push or a manual
 *Run workflow* still runs in full). A timed run that finds nothing new since the last published update
 skips the build and deploy.
 Each run gets all of today's SPAN files and fills in any SPAN file of an earlier day missing

@@ -36,9 +36,9 @@ env:
   TZ: Asia/Kolkata
 
 jobs:
-  # Once today's end-of-day SPAN file is in the history and NSE's ban list for the next trading day is
-  # saved, nothing new comes from NSE until tomorrow's begin-of-day file, so the timed runs (Cloudflare
-  # trigger, GitHub schedule) stop for the day. A push or a "Run workflow" press always runs.
+  # Once today's end-of-day SPAN file is in the history, the timed runs (Cloudflare trigger, GitHub schedule)
+  # stop checking NSE for the day; the next trading day's ban list comes with the 06:00 run. They still run
+  # for a new MCX upload. A push or a "Run workflow" press always runs.
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -55,8 +55,6 @@ jobs:
           if [ "$TIMED" != true ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           eod=""
           if gh api "repos/$GITHUB_REPOSITORY/contents/store/summaries/${today}_s.json?ref=main" --silent 2>/dev/null; then eod=yes; fi
-          ban=$(gh api "repos/$GITHUB_REPOSITORY/contents/store/ban.json?ref=main" -H "Accept: application/vnd.github.raw" 2>/dev/null \
-            | python3 -c "import json,sys; print(max((d for d in json.load(sys.stdin)['lists'] if d > '$today'), default=''))" 2>/dev/null || true)
           # MCX files are uploaded by hand to span-margins-inputs whenever someone sees a new one, at any time,
           # so a run still goes ahead if that repo changed after the last history saved here
           mcx=""
@@ -70,8 +68,8 @@ jobs:
           if [ "$(date +%H%M)" -ge 1910 ] && [ -z "$mcx" ]; then
             echo "Evening: no new MCX upload since the last saved history, so nothing to do."
             echo "run=false" >> "$GITHUB_OUTPUT"
-          elif [ -n "$eod" ] && [ -n "$ban" ] && [ -z "$mcx" ]; then
-            echo "Today's end-of-day SPAN file and the ban list for $ban are already in, and no MCX upload since: nothing new."
+          elif [ -n "$eod" ] && [ -z "$mcx" ]; then
+            echo "Today's end-of-day SPAN file is already in, and no MCX upload since: nothing new from NSE until tomorrow."
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             [ -n "$mcx" ] && echo "New upload in span-margins-inputs since the last saved history: running."
