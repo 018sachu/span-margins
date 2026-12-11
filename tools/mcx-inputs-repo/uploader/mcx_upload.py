@@ -461,6 +461,42 @@ def website_snaps(cfg: dict) -> set[str] | None:
         return None
 
 
+MCX_TIMES = {1: "begin of day", 2: "09:30", 3: "11:00", 4: "13:00", 5: "15:00", 6: "17:00", 7: "19:00", 8: "20:30",
+             9: "22:30", 10: "end of day"}
+
+
+def mcx_check(cfg: dict, watch: Path) -> list[str]:
+    """
+    Fallback check, in plain words: MCX SPAN files in the watch folder that MCX served cut off, and today's MCX
+    SPAN files the website is missing (a gap before its latest one). Empty when all is well or the site can't be
+    reached.
+    """
+    out = []
+    ymd = dt.date.today().strftime("%Y%m%d")
+    for p in candidates(watch):
+        if p.name.lower().startswith("mcxrpf-") and file_day(p.name) == ymd and valid(p):
+            seq = int(p.name.split("-")[3])
+            out.append(f"INCOMPLETE: {p.name} ({MCX_TIMES.get(seq, 'file ' + str(seq))}) - MCX served this file cut off. "
+                       "Delete it from Downloads and download it again later. If MCX keeps serving it cut off, "
+                       "nothing more can be done: the website uses the next file.")
+    url = str(cfg.get("site") or SITE).rstrip("/") + "/api/v1/mcx/history/GOLD.json"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            rows = json.loads(r.read())
+    except Exception:  # noqa: BLE001 - offline, or the site is down: check next time
+        return out
+    today = dt.date.today().isoformat()
+    have = {int(str(x["snap"]).lstrip("i") or 0) for x in rows if x.get("date") == today and str(x.get("snap", "")).startswith("i")}
+    if have:
+        for seq in range(1, max(have)):
+            if seq not in have and not any(f"-{seq:02d}-i.zip" in line for line in out):
+                out.append(f"MISSING on the website: today's MCX file {seq:02d} ({MCX_TIMES.get(seq, '')}), "
+                           f"mcxrpf-{today.replace('-', '')}-....-{seq:02d}-i.zip. Download it from MCX into "
+                           f"{watch.name}; it is uploaded on the next run.")
+    return out
+
+
 def nse_backup(cfg: dict, state: dict, force: bool = False) -> int:
     """
     Back up the website's NSE downloads: about once an hour, for the last nse_backup_days weekdays, find NSE SPAN
@@ -640,7 +676,8 @@ def cmd_once(force_download: bool = False) -> int:
     present = repo_files(cfg, state, files)
     for p in files:
         digest = hashlib.sha256(p.read_bytes()).hexdigest()
-        if state.get(p.name) == digest:
+        # sent before: skip it, unless it's today's and turns out cut off (then say so below instead of nothing)
+        if state.get(p.name) == digest and (file_day(p.name) != dt.date.today().strftime("%Y%m%d") or not valid(p)):
             if present is None or p.name in present:
                 continue
             log(f"re-uploading {p.name}: it's no longer on GitHub")
@@ -654,6 +691,7 @@ def cmd_once(force_download: bool = False) -> int:
     if not todo:
         STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
         print("Nothing new to upload.")
+        report_check(cfg)
         return 0
 
     ensure_clone(cfg["repo"])
@@ -699,6 +737,7 @@ def cmd_once(force_download: bool = False) -> int:
             (CLONE / f"{target_folder(cfg, p.name)}/{p.name}").unlink(missing_ok=True)
         git("sparse-checkout", "set", "--no-cone", "/README.md", cwd=CLONE, check=False)
     STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    report_check(cfg)
     return len(added)
 
 
@@ -784,6 +823,24 @@ def cmd_uninstall() -> None:
     print(p.stdout or p.stderr)
 
 
+def report_check(cfg: dict) -> None:
+    """Print the fallback check (missing or cut-off MCX files) after a run, and log it once per change."""
+    try:
+        lines = mcx_check(cfg, Path(cfg["watch"]))
+    except Exception as e:  # noqa: BLE001 - the check is a help, never a failure
+        lines = [f"couldn't check for missing files: {e}"]
+    print("\nCheck: " + ("all of today's MCX files are on the website." if not lines else ""))
+    for line in lines:
+        print("  " + line)
+    state = load_json(STATE, {})
+    sig = hashlib.sha256("\n".join(lines).encode()).hexdigest()[:12]
+    if lines and state.get("_check_sig") != sig:
+        for line in lines:
+            log(line)
+    state["_check_sig"] = sig
+    STATE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+
+
 def cmd_status() -> None:
     cfg = config()
     print(f"Watching: {cfg['watch']}\nRepo:     {cfg['repo']}\nKey:      {'ready' if KEY.exists() else 'missing - run setup'}")
@@ -792,6 +849,7 @@ def cmd_status() -> None:
     print(f"Auto-download from MCX: {'on, every ' + str(cfg['download_every_min']) + ' min on weekdays' + (' through the browser' if cfg.get('use_browser') else '') if cfg.get('auto_download', False) else 'off (download MCX files in the browser)'}"
           f" -> {FETCHED}")
     print(f"Uploaded so far: {len(done)}" + (f" (latest: {done[-1]})" if done else ""))
+    report_check(cfg)
     if LOG.exists():
         print("\nLast log lines:\n" + "\n".join(LOG.read_text(encoding="utf-8").splitlines()[-10:]))
 
