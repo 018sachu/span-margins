@@ -15,7 +15,12 @@ on:
     - cron: "47 0,1 * * 1-5"
     - cron: "17 2,7,10 * * 1-5"
     - cron: "47 5,8,12-15 * * 1-5"
-  workflow_dispatch: # "Run workflow" button for a manual run
+  workflow_dispatch: # "Run workflow" button for a manual run (always runs in full)
+    inputs:
+      auto:
+        description: "Started by the Cloudflare trigger (skips the run once today's end-of-day files are in)"
+        type: boolean
+        default: false
   push: # also run when the site's code changes, so it goes live with fresh data (not a PC's old copy)
     branches: [main]
     paths: [".github/workflows/update.yml", "site/**", "!site/api/**", "build.py", "fetch_nse.py", "inputs/mcx/**", "inputs/nse/**", "span/**", "config.json"]
@@ -31,7 +36,36 @@ env:
   TZ: Asia/Kolkata
 
 jobs:
+  # Once today's end-of-day SPAN file is in the history and NSE's ban list for the next trading day is
+  # saved, nothing new comes from NSE until tomorrow's begin-of-day file, so the timed runs (Cloudflare
+  # trigger, GitHub schedule) stop for the day. A push or a "Run workflow" press always runs.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TIMED: ${{ github.event_name == 'schedule' || inputs.auto == true }}
+        run: |
+          today=$(date +%F)
+          if [ "$TIMED" != true ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          eod=""
+          if gh api "repos/$GITHUB_REPOSITORY/contents/store/summaries/${today}_s.json?ref=main" --silent 2>/dev/null; then eod=yes; fi
+          ban=$(gh api "repos/$GITHUB_REPOSITORY/contents/store/ban.json?ref=main" -H "Accept: application/vnd.github.raw" 2>/dev/null \
+            | python3 -c "import json,sys; print(max((d for d in json.load(sys.stdin)['lists'] if d > '$today'), default=''))" 2>/dev/null || true)
+          if [ -n "$eod" ] && [ -n "$ban" ]; then
+            echo "Today's end-of-day SPAN file and the ban list for $ban are already in: nothing new until tomorrow."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   update:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40 # the first run after a gap backfills up to ~100 intraday files
     steps:
