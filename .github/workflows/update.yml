@@ -86,6 +86,7 @@ jobs:
           path: |
             raw
             store/manifest.json
+            store/mcx/manifest.json
             store/fetch_misses.json
           key: nse-${{ github.run_id }}
           restore-keys: nse-
@@ -140,17 +141,41 @@ jobs:
           [ -z "$files" ] || { cp $files ../raw/; echo "copied $(echo "$files" | wc -l) MCX files from span-margins-inputs"; }
           [ -z "$nse" ] || { cp -n $nse ../raw/; echo "NSE backup files from span-margins-inputs: $(echo "$nse" | wc -l)"; }
 
+      # A timed run that finds nothing new (same NSE/MCX files, ban list, corporate actions, code and date as
+      # the last published update) stops here: building and deploying again would publish the same site.
+      - name: Check for anything new
+        id: fresh
+        env:
+          TIMED: ${{ github.event_name == 'schedule' || inputs.auto == true }}
+        run: |
+          fp=$( { date +%F
+                  git rev-parse HEAD:site HEAD:build.py HEAD:span HEAD:config.json HEAD:tools
+                  find raw -type f ! -name .fingerprint ! -name '*.part' -print0 | sort -z | xargs -0 -r sha1sum
+                  sha1sum store/ban.json store/corporate_actions.json 2>/dev/null || true
+                } | sha1sum | cut -c1-40)
+          echo "fp=$fp" >> "$GITHUB_OUTPUT"
+          if [ "$TIMED" = true ] && [ "$(cat raw/.fingerprint 2>/dev/null)" = "$fp" ]; then
+            echo "Nothing new since the last published update: build and deploy skipped."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build
         id: build
+        if: steps.fresh.outputs.new == 'true'
         run: python build.py
 
       # Browsers keep scripts for 4 hours: a new address makes them load the version that matches the page.
       - name: Stamp scripts and styles with their version
+        if: steps.build.outcome == 'success'
         run: python tools/stamp_assets.py
 
       # Main address: https://span-margins.pages.dev (Cloudflare Pages project "span-margins").
       # The token needs Account → Cloudflare Pages → Edit.
       - name: Deploy to span-margins.pages.dev
+        id: pages
+        if: steps.build.outcome == 'success'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -186,6 +211,11 @@ jobs:
 
       # Earlier days live on in store/summaries, so the cache only needs the latest day's SPAN files
       # (to avoid downloading them again) and recent lot-size/exposure files.
+      # what this update published, so the next timed run can tell whether anything changed
+      - name: Remember what was published
+        if: ${{ !cancelled() && steps.pages.outcome == 'success' }}
+        run: echo "${{ steps.fresh.outputs.fp }}" > raw/.fingerprint
+
       - name: Keep only the latest day's NSE files in the cache
         if: always()
         run: |

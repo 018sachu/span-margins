@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
+import hashlib
 import io
 import re
 import json
@@ -852,6 +853,15 @@ def write_json(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
 
 
+def file_digest(p: Path) -> str:
+    """Short content hash of a file (SHA-1, first 16 hex digits)."""
+    h = hashlib.sha1()
+    with p.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()[:16]
+
+
 def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: Path | None = None,
           exchange: str = "nse") -> None:
     t0 = time.time()
@@ -888,7 +898,9 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     skipped = []
     for p in sorted(files, key=fkey, reverse=True):
         # v1: summaries keep every futures contract; mcx-v2: MCX price = near-month future, not the 000000 physical
-        stamp = f"{p.stat().st_size}-{int(p.stat().st_mtime)}-expiries-v1" + ("-mcx-v2" if mcx else "")
+        # by content, not modification time: the cloud job copies MCX and backed-up NSE files in afresh every
+        # run, which gives them a new time, and they'd be parsed again each time for nothing
+        stamp = f"{p.stat().st_size}-{file_digest(p)}-expiries-v1" + ("-mcx-v2" if mcx else "")
         if latest is not None and manifest.get(p.name) == stamp:
             continue
         try:
