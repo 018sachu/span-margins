@@ -653,7 +653,7 @@ def history_ca_factors(dates: list[str], actions: list[dict]) -> dict[str, float
     return factors
 
 
-def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
+def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None, mcx: bool = False) -> dict | None:
     """
     Latest trading day's begin-of-day file (i1) against the previous trading day's begin-of-day file:
     price, SPAN %, near-month futures margin per lot (SPAN on a short future + exposure) and ATM IV.
@@ -661,6 +661,9 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
     ca_for(sym, after, upto) -> purposes of corporate actions with an ex-date in (after, upto]. For a bonus,
     split or consolidation, divide the previous BOD's per-unit figures by the factor. Use the
     current contract's published market lot, which already reflects the exchange adjustment.
+    mcx: price and SPAN % are the compared futures contract's own (each MCX expiry has its own price and price
+    scan; the file's underlying-level "spot" and price scan can move the other way, e.g. NATURALGAS 10-11 Dec 2026:
+    scanPct 15.58% -> 14.12% while the December future's SPAN rose from 17.53% to 20.85% of its price).
     """
     bods = [s for s in summaries if s["snap"] == "i1"]
     if len(bods) < 2:
@@ -707,11 +710,16 @@ def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None) -> dict | None:
         sa, ea, ta = margin(a, lot_a)
         sb, eb, tb = margin(b, lot)
         r2 = lambda x: rnd(x, 2) if x is not None else None
+        if mcx:
+            px = lambda r: r.get("fut") or r["spot"]
+            sp = lambda r: rnd(r["futScanShort"] / r["fut"] * 100, 3) if r.get("fut") and r.get("futScanShort") is not None else None
+        else:
+            px, sp = (lambda r: r["spot"]), (lambda r: r.get("scanPct"))
         return {
             "sym": sym, "lot": lot,
-            "pricePrev": rnd(a["spot"]), "price": b["spot"], "priceChgPct": pct(a["spot"], b["spot"]),
-            "spanPctPrev": a.get("scanPct"), "spanPct": b.get("scanPct"),
-            "spanPctChg": diff(a.get("scanPct"), b.get("scanPct"), 3),
+            "pricePrev": rnd(px(a)), "price": px(b), "priceChgPct": pct(px(a), px(b)),
+            "spanPctPrev": sp(a), "spanPct": sp(b),
+            "spanPctChg": diff(sp(a), sp(b), 3),
             "futExpiryPrev": a.get("futExpiry"), "futExpiry": b.get("futExpiry"),
             "spanLotPrev": r2(sa), "spanLot": r2(sb),
             "expPctPrev": a.get("expPct"), "expPct": b.get("expPct"),
@@ -1096,7 +1104,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     # ---- begin of day vs previous begin of day (page + CSV)
     bod = bod_vs_bod(summaries, lots,
                      lambda sym, after, upto: sorted({a["purpose"] for a in ca_by_sym.get(sym, [])
-                                                      if after < a["exDate"] <= upto}))
+                                                      if after < a["exDate"] <= upto}), mcx=mcx)
     if bod:
         write_json(api / "bod" / "latest.json", bod)
 

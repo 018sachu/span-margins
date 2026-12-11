@@ -1569,7 +1569,7 @@ async function bodPage() {
   const cols = () => [
     ["sym", "Symbol"], ["totalPrev", "Margin/lot<br>Prev day BOD"], ["total", "Margin/lot<br>Today BOD"],
     ["totalChg", "Margin<br>chg"], ["totalChgPct", "Margin<br>chg %"], ["mPct", `SPAN + ${MCX ? "ELM" : "exp"}<br>%`], ["mPctChg", `SPAN + ${MCX ? "ELM" : "exp"}<br>chg`],
-    ["price", "Price"], ["priceChgPct", "Price<br>chg"], ["spanPct", "SPAN<br>%"], ["spanPctChg", "SPAN<br>chg"],
+    ["price", MCX ? "Futures<br>price" : "Price"], ["priceChgPct", "Price<br>chg"], ["spanPct", "SPAN<br>%"], ["spanPctChg", "SPAN<br>chg"],
     ["expPct", `${EXPO}<br>%`], ["iv", "ATM<br>IV %"], ["ivChg", "IV<br>chg"],
   ];
   function draw() {

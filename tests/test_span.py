@@ -862,6 +862,24 @@ class BodContractRollTests(unittest.TestCase):
         self.assertAlmostEqual(nxt["totalPrev"], 12 + 102 * 0.01, places=2)  # the Feb contract on both days
         self.assertEqual(b["rows"], b["months"][0])  # rows (CSV) = near month
 
+    def test_mcx_span_pct_is_the_contracts_own(self):
+        """MCX: SPAN % and price of the compared future, not the file's underlying-level price scan and spot."""
+        def day(date, spot, scan_pct, near, nxt):
+            return {"date": date, "snap": "i1", "created": "", "rows": {"NATURALGAS": {
+                "spot": spot, "scanPct": scan_pct, "fut": near[1], "futExpiry": "20261228", "futScanShort": near[2],
+                "expPct": 1.25, "othPct": 0.0, "futuresByExpiry": {
+                    "20261228": {"fut": near[1], "futScanShort": near[2], "expPct": 1.25, "othPct": 0.0},
+                    "20270125": {"fut": nxt[1], "futScanShort": nxt[2], "expPct": 1.25, "othPct": 0.0}}}}}
+        days = [day("2026-12-10", 342.2, 15.578, (0, 342.2, 60.0), (0, 300.0, 45.0)),
+                day("2026-12-11", 369.3, 14.116, (0, 369.3, 77.0), (0, 314.8, 52.0))]
+        b = bod_vs_bod(days, {"NATURALGAS": {"20261228": 1250, "20270125": 1250}}, mcx=True)
+        near, nxt = b["months"][0][0], b["months"][1][0]
+        self.assertEqual((near["spanPctPrev"], near["spanPct"]), (17.534, 20.85))   # up, as MCX's Initial Margin %
+        self.assertGreater(near["spanPctChg"], 3)
+        self.assertEqual((nxt["pricePrev"], nxt["price"], nxt["spanPct"]), (300.0, 314.8, 16.518))  # January's own
+        nse = bod_vs_bod(days, {"NATURALGAS": {"20261228": 1250}})["rows"][0]       # NSE: underlying-level, as before
+        self.assertEqual((nse["spanPct"], nse["price"]), (14.116, 369.3))
+
     def test_no_per_contract_data_is_flagged(self):
         prev = {"date": "2026-11-27", "snap": "i1", "created": "", "rows": {"X": {
             "spot": 100, "fut": 100, "futExpiry": "20261124", "futScanShort": 10, "expPct": 2}}}
