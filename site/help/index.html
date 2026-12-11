@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Help · SPAN Margins</title>
+<meta name="description" content="How to use the SPAN Margins calculator: check margin, cover a margin shortfall, track net delta and the F&amp;O ban penalty, with screenshots and FAQs.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+/* VOICE short quick-start card: plain words, few steps
+   IDEA the one-page guide in the box: numbered steps beside the real screen
+   PICTURE real calculator screenshots, one per section
+   COLOUR white ground, ink, the calculator's orange as the only accent
+   TYPE Georgia headings + system sans text (site CSP: no outside fonts)
+   LAYOUT laptop: steps left, screenshot right; phone: stacked */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#121416);--ink:light-dark(#121212,#ecebe7);--mute:light-dark(#5d5b56,#a8a59e);--line:light-dark(#e4e1da,#2c2f33);--panel:light-dark(#f7f5f0,#1a1d20);--acc:light-dark(#d9480f,#ff8a4c);--up:light-dark(#2b7a4b,#5fc28a);--dn:light-dark(#c0392b,#ff7a6b)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+h1,h2{font-family:Georgia,"Times New Roman",serif;font-weight:600;line-height:1.08;letter-spacing:-.02em;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,4.6vw,48px)}
+h2{font-size:clamp(26px,3vw,34px);margin-bottom:12px}
+p{margin:0 0 12px}
+a{color:var(--acc)}
+.band{padding-block:clamp(26px,3.5vw,52px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.in{max-width:1180px;margin:0 auto}
+.lede{font-size:clamp(17px,1.8vw,20px);color:var(--mute);max-width:44em;margin:12px 0 0}
+.hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(22px,4vw,52px);align-items:center}
+nav.toc{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-block:1px solid var(--line)}
+nav.toc .scroll{display:flex;gap:2px;max-width:1180px;margin:0 auto;padding:6px max(5vw,16px);overflow-x:auto}
+nav.toc a{flex:none;color:var(--ink);text-decoration:none;font-size:15px;padding:10px 12px;border-radius:8px;white-space:nowrap}
+nav.toc a:hover,nav.toc a:focus-visible{background:var(--panel);outline:none}
+.sec{border-top:1px solid var(--line)}
+.sec.alt{background:var(--panel)}
+.two{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:clamp(22px,4vw,52px);align-items:start}
+.pics{display:grid;gap:16px}
+ol.s{list-style:none;counter-reset:s;padding:0;margin:0 0 14px}
+ol.s li{counter-increment:s;position:relative;padding-left:44px;margin-bottom:14px}
+ol.s li::before{content:counter(s);position:absolute;left:0;top:0;width:30px;height:30px;border-radius:50%;background:var(--acc);color:#fff;font-weight:600;font-size:15px;display:flex;align-items:center;justify-content:center}
+.shot{margin:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
+.shot img{display:block;width:100%;height:auto;cursor:zoom-in}
+figcaption{font-size:14px;color:var(--mute);padding:7px 12px;background:var(--panel);border-top:1px solid var(--line)}
+.sec.alt figcaption{background:var(--bg)}
+.tip{border-left:3px solid var(--acc);padding:9px 14px;background:color-mix(in srgb,var(--acc) 7%,var(--bg));border-radius:0 8px 8px 0;margin:12px 0 0;font-size:16px}
+.up{color:var(--up);font-weight:600}.dn{color:var(--dn);font-weight:600}
+.num{white-space:nowrap}
+.faq details{border-bottom:1px solid var(--line)}
+.faq summary{cursor:pointer;list-style:none;padding:14px 36px 14px 0;font-weight:600;position:relative}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"+";position:absolute;right:6px;top:9px;font-size:24px;color:var(--acc);font-weight:400}
+.faq details[open] summary::after{content:"−"}
+.faq summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.faq .a{padding:0 0 14px;max-width:54em;color:var(--ink)}
+.faq input{font:16px system-ui,sans-serif;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);width:100%;max-width:28em;margin:4px 0 8px}
+#nores{display:none;color:var(--mute)}
+dialog{border:0;padding:0;max-width:96vw;max-height:94vh;background:transparent}
+dialog::backdrop{background:rgba(0,0,0,.82)}
+dialog img{max-width:96vw;max-height:90vh;display:block;border-radius:8px;background:#fff}
+dialog button{position:fixed;top:12px;right:12px;font:600 15px system-ui,sans-serif;padding:10px 16px;min-height:44px;border-radius:99px;border:0;cursor:pointer}
+footer{border-top:1px solid var(--line);font-size:14px;color:var(--mute)}
+@media(max-width:860px){.hero,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){body{font-size:16px}}
+@media print{nav.toc,dialog,.faq input{display:none}.shot{break-inside:avoid}body{font-size:13px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<header class="band"><div class="in hero">
+  <div>
+    <p style="margin:0 0 14px;font-size:15px"><a href="/#/calculator">← Back to the calculator</a></p>
+    <h1>SPAN Margins: quick guide</h1>
+    <p class="lede"><a href="/">SPAN Margins</a> shows the margin your NSE F&amp;O or MCX positions need, tells you what to close to cover a shortfall, and tracks your net delta during the day, including the F&amp;O ban penalty. Free, no login, runs in your browser.</p>
+  </div>
+  <figure class="shot"><img src="img/c01-empty.webp" width="2560" height="1800" alt="SPAN Margins calculator: Add a position form, Positions list and the Margin shortfall card"></figure>
+</div></header>
+
+<nav class="toc" aria-label="Sections"><div class="scroll">
+  <a href="#margin">1. Check margin</a><a href="#shortfall">2. Cover a shortfall</a><a href="#delta">3. Track delta</a><a href="#faq">FAQs</a><a href="/#/calculator">Open the calculator →</a>
+</div></nav>
+
+<section class="sec band" id="margin"><div class="in two">
+  <div>
+    <h2>1. Check margin</h2>
+    <ol class="s">
+      <li>Pick <b>NSE</b> or <b>MCX</b> (top right), and the SPAN file: <b>BOD</b> (start of day) or <b>Latest</b>.</li>
+      <li>In <b>Add a position</b>, choose underlying, FUT / CE / PE, expiry, strike, lots and Buy or Sell, then <b>Add</b>. Or click <b>Import CSV or screenshot</b> to load your broker's positions.</li>
+      <li>Read <b>Margin required</b> on the right: SPAN margin + exposure margin. Bought options' premium is shown separately; it isn't margin.</li>
+      <li>To test "what if I close this?", turn off a position's switch. <b>If removed</b> shows how each position changes the total.</li>
+    </ol>
+    <p><b>Example:</b> a NIFTY short straddle (sell 26000 CE + PE) needs <span class="num">₹2,23,001</span>. Buying a 25700 PE and a 26300 CE as a hedge cuts it to <span class="num up">₹86,697</span>.</p>
+    <div class="tip">Closing a bought option that hedges a sold one can <b>raise</b> margin. Check "If removed" first.</div>
+  </div>
+  <div class="pics">
+    <figure class="shot"><img src="img/c02-form.webp" width="1552" height="492" alt="Add a position form: NIFTY 26000 CE, 1 lot, Sell" loading="lazy"></figure>
+    <figure class="shot"><img src="img/c07-result-ironfly.webp" width="904" height="1411" alt="Margin card showing 86,697 for the hedged position" loading="lazy"><figcaption>Margin after adding the hedge</figcaption></figure>
+  </div>
+</div></section>
+
+<section class="sec alt band" id="shortfall"><div class="in two">
+  <div>
+    <h2>2. Cover a margin shortfall</h2>
+    <ol class="s">
+      <li>In the <b>Margin shortfall?</b> card (Margin ₹ selected), type the amount your broker shows, e.g. <span class="num">50,000</span> or <span class="num">2.5L</span>, and press <b>Plan cuts</b>.</li>
+      <li>The planner closes one lot at a time: nearest expiry first, then out-of-the-money sold options with the least premium left. Bought options are kept as hedges unless you switch on <b>Allow selling bought options</b>.</li>
+      <li>Check the plan, edit any lots, then <b>Apply to calculator positions</b> to see the new margin. Place the actual trades with your broker.</li>
+    </ol>
+    <p><b>Example:</b> for a ₹50,000 shortfall, buying back the two sold NIFTY options frees <span class="num up">₹63,473</span>.</p>
+  </div>
+  <figure class="shot"><img src="img/c13-shortfall-result.webp" width="904" height="1630" alt="Shortfall covered: 63,473 freed of 50,000" loading="lazy"></figure>
+</div></section>
+
+<section class="sec band" id="delta"><div class="in two">
+  <div>
+    <h2>3. Track delta (and the F&amp;O ban)</h2>
+    <p>Net delta = quantity × delta, added up for one underlying (a future's delta is 1). When a stock is in the <b>F&amp;O ban</b>, the day's trades must bring its net delta closer to zero.</p>
+    <ol class="s">
+      <li><b>Start of day:</b> enter your positions, switch the right-hand card to <b>Delta</b>, and press <b>BOD = positions now</b> (or import your start-of-day CSV or screenshot). This is fixed for the day.</li>
+      <li><b>During the day:</b> make every change in the <b>Positions</b> list. The card shows net delta at BOD and now, and how much came from <b>deltas moving</b> (the market) versus <b>today's trades</b> (you).</li>
+      <li><b>Ban stocks:</b> if your trades push delta further from zero, a <b>WARNING</b> appears with the penalty worked out: 1% of the violation value (min ₹5,000, max ₹1,00,000) + 18% GST, using NSE's 2 PM SPAN file deltas.</li>
+      <li><b>To fix it:</b> click <b>Use</b> in the Reduce delta? card, then <b>Plan cuts</b>. If the delta comes from bought options, switch on <b>Allow selling bought options</b>.</li>
+    </ol>
+    <p><b>Example:</b> KAYNES (in the ban). Buying 1 more lot of a long call moves net delta <span class="num dn">+100 → +180</span>, penalty <span class="num dn">₹5,900</span>. The plan says sell 1 lot, bringing it back to <span class="num up">+97</span>.</p>
+  </div>
+  <div class="pics">
+    <figure class="shot"><img src="img/d06-delta-top.webp" width="904" height="1270" alt="Delta view with WARNING: net delta +180, penalty 5,900" loading="lazy"><figcaption>Delta view after the breach</figcaption></figure>
+    <figure class="shot"><img src="img/d11-shortfall-delta-result.webp" width="904" height="1308" alt="Delta plan: +180 to +97 by selling 1 lot" loading="lazy"><figcaption>The planner's fix</figcaption></figure>
+  </div>
+</div></section>
+
+<section class="sec alt band faq" id="faq"><div class="in">
+  <h2>FAQs</h2>
+  <input id="q" type="search" placeholder="Search, e.g. broker, BOD, penalty" aria-label="Search the questions">
+  <p id="nores">No question matches. Try another word.</p>
+  <div id="faqlist"></div>
+</div></section>
+
+<footer class="band"><div class="in">
+  <p>Screenshots and figures from 9 Dec 2026 end-of-day SPAN file; yours will differ. Margins are estimates, not investment advice. SPAN® is a registered trademark of CME Group.</p>
+</div></footer>
+
+<dialog id="zoom"><button type="button" id="zclose">Close</button><img id="zimg" alt=""></dialog>
+
+<script src="help.js"></script>
+</body>
+</html>
