@@ -15,6 +15,7 @@ on:
     - cron: "47 0,1 * * 1-5"
     - cron: "17 2,7,10,13 * * 1-5"
     - cron: "47 5,8,12 * * 1-5"
+    - cron: "33 15 * * 1-5" # 21:03 IST: the NSE catch-up run
   workflow_dispatch: # "Run workflow" button for a manual run (always runs in full)
     inputs:
       auto:
@@ -37,8 +38,8 @@ env:
 
 jobs:
   # Once today's end-of-day SPAN file is in the history, the timed runs (Cloudflare trigger, GitHub schedule)
-  # stop checking NSE for the day; the next trading day's ban list comes with the 06:00 run. They still run
-  # for a new MCX upload. A push or a "Run workflow" press always runs.
+  # stop checking NSE for the day, except one catch-up run at 21:00 IST for a late end-of-day file and the
+  # next trading day's ban list. They still run for a new MCX upload. A push or a "Run workflow" press always runs.
   gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -64,8 +65,13 @@ jobs:
             saved=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&path=store&per_page=1" --jq '.[0].commit.committer.date' 2>/dev/null || true)
             if [ -n "$uploaded" ] && [[ "$uploaded" > "$saved" ]]; then mcx=yes; fi
           fi
-          # after 19:00 IST the timed runs are for MCX uploads only (NSE's later files come with the 06:00 run)
-          if [ "$(date +%H%M)" -ge 1910 ] && [ -z "$mcx" ]; then
+          hm=$(date +%H%M)
+          # one NSE catch-up run at 21:00 IST: a late end-of-day file and the next trading day's ban list
+          if [ "$hm" -ge 2055 ] && [ "$hm" -le 2129 ]; then
+            echo "21:00 catch-up run: checking NSE once more for today's last files."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          # otherwise after 19:00 IST the timed runs are for MCX uploads only
+          elif [ "$hm" -ge 1910 ] && [ -z "$mcx" ]; then
             echo "Evening: no new MCX upload since the last saved history, so nothing to do."
             echo "run=false" >> "$GITHUB_OUTPUT"
           elif [ -n "$eod" ] && [ -z "$mcx" ]; then

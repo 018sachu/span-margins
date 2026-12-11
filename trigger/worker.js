@@ -18,7 +18,9 @@ const WINDOWS = [
   ["12:15", "13:15", "i3, ~12:30"],
   ["13:45", "14:45", "i4, ~14:00"],
   ["15:15", "16:15", "i5, ~15:30"],
-  ["17:45", "19:00", "s, end of day, ~18:00; later ones are picked up by the 06:00 run"],
+  ["17:45", "19:00", "s, end of day, ~18:00; a later one comes with the 21:00 catch-up"],
+  // one full NSE run, so a late end-of-day file and the next day's ban list are in the same evening
+  ["20:55", "21:05", "21:00 NSE catch-up"],
   // MCX trades until late evening: update.yml runs these only if a new MCX file was uploaded
   ["19:15", "23:45", "MCX uploads only"],
 ];
