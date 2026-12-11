@@ -1040,6 +1040,17 @@ class ShortfallTests(unittest.TestCase):
 class PairSidesTests(unittest.TestCase):
     """pairSides: a strangle is cut on both sides, lot for lot, unless cutting one side (or one lot) is clearly better."""
 
+    def test_far_expiries_are_one_group(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        js = f"""
+          import {{ expiryGroup }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+          console.log(JSON.stringify(["20261226", "20261227", "20270128"].map((pe) => expiryGroup(pe, "20261211"))));
+        """
+        out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True,
+                                        check=True).stdout)
+        self.assertEqual(out, ["20261226", "far", "far"])   # 15 days away: still by date; 16 and more: one group
+
     def test_strangle_cuts(self):
         if not shutil.which("node"):
             self.skipTest("Node.js not installed")
@@ -1145,7 +1156,7 @@ class DeltaPlanTests(unittest.TestCase):
           // deltas: OTM put +2 a lot x5, ITM put +8 x2, far OTM put +3 x4, bought call +5 x4, short future -10 x1; another underlying
           const legs = [leg("X", "P", "20261229", 90, -5), leg("X", "P", "20261229", 110, -2), leg("X", "P", "20270125", 90, -4),
             leg("X", "C", "20261229", 100, 4), leg("X", "F", "20261229", null, -1), leg("Y", "F", "20261229", null, 9)];
-          const plan = (by, o = {{}}, l = legs) => planDelta(u, l, "X", by, {{ deltaOf: D, order: "ideal", ...o }});
+          const plan = (by, o = {{}}, l = legs) => planDelta(u, l, "X", by, {{ deltaOf: D, order: "ideal", today: "20261222", ...o }});
           console.log(JSON.stringify({{ small: plan(6), ideal: plan(12), fewest: plan(12, {{ order: "fewest" }}), all: plan(48), long: plan(48, {{ sellLongOptions: true, order: "fewest" }}),
             keep: plan(6, {{ allowed: (p, i) => i !== 0 }}), short: plan(5, {{}}, [leg("X", "F", "20261229", null, -1), legs[0]].map((p, i) => i ? {{ ...p, qty: -10 }} : p)) }}));
         """

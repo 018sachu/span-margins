@@ -35,28 +35,39 @@ export function isOtmShort(under, p) {
   return !!s && (p.kind === "C" ? p.k > s : p.k < s);
 }
 
-// order "ideal": which positions go first matters more than how few lots it takes. Nearest expiry first; within an
-// expiry, out-of-the-money sold options, those with the least premium left (as a share of the underlying's price)
-// first: they cost the least to buy back and have the least left to earn. Then the rest. With unhedgedFirst, an expiry's unhedged sold options
-// (out-of-the-money ones first) go before any hedged leg. Later groups are touched only when the
+// order "ideal": which positions go first matters more than how few lots it takes. Nearest expiry first (expiries
+// more than 15 days away count as one); within it, sold options with the least premium left (as a share of the
+// underlying's price) first: they cost the least to buy back and have the least left to earn. Then the rest. With
+// unhedgedFirst, unhedged sold options (least premium first) go before any hedged leg. Later groups are touched only when the
 // earlier ones have nothing left that frees funds. order "fewest": the cuts that free the most per lot.
 // Returns rem (units still held) -> groups of positions in the order they're cut: tests on the position's index, where
 // .cheapest means "the least premium first" within the group. premium: per position, as described above.
+// Expiries more than 15 days away are one group (premium decides there, not the date); nearer ones go nearest first.
+export const FAR_DAYS = 15;
+const ymdDate = (s) => new Date(Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8)));
+export function expiryGroup(pe, today) {
+  const t = today ? ymdDate(today) : new Date();
+  const days = (ymdDate(pe) - t) / 864e5;
+  return days > FAR_DAYS ? "far" : pe;
+}
+
 function cutOrder(unders, positions, { today, unhedgedFirst, order }) {
-  const otm = positions.map((p) => isOtmShort(unders[p.u], p));
+  // premium left on a sold option, as a share of its underlying's price: the least is cut first (cheapest to buy back)
+  const sold = positions.map((p) => p.kind !== "F" && p.qty < 0);
   const premium = positions.map((p, i) => {
-    const o = otm[i] && optionOf(unders[p.u], p);
-    return o ? o.p / underlyingPrice(unders[p.u], o) : 0;
+    const o = sold[i] && optionOf(unders[p.u], p);
+    return o ? o.p / (underlyingPrice(unders[p.u], o) || 1) : 0;
   });
-  const expiries = [...new Set(positions.map((p) => p.pe))].sort();
+  const grp = positions.map((p) => expiryGroup(p.pe, today));
+  const expiries = [...new Set(grp)].sort();   // "far" sorts after every YYYYMMDD date
   const cheapest = (test) => Object.assign(test, { cheapest: true });
   const passesFor = (rem) => {
     const naked = unhedgedFirst ? unhedgedUnits(positions, rem) : null, passes = [];
     if (order === "ideal") {
-      for (const pe of expiries) {
-        const at = (i) => positions[i].pe === pe;
-        if (naked) passes.push(cheapest((i) => at(i) && naked[i] > 0 && otm[i]), (i) => at(i) && naked[i] > 0);
-        passes.push(cheapest((i) => at(i) && otm[i]), at);
+      for (const g of expiries) {
+        const at = (i) => grp[i] === g;
+        if (naked) passes.push(cheapest((i) => at(i) && naked[i] > 0));
+        passes.push(cheapest((i) => at(i) && sold[i]), at);
       }
     } else {
       for (const t of today ? [true, false] : [null]) {
@@ -123,13 +134,16 @@ export function planReduction(unders, positions, target, cfg, opts = {}) {
   return !paired.covered || lots(alt) <= 0.75 * lots(paired) + 1e-9 ? alt : paired;
 }
 
-// one lot of one position that frees the whole target by itself (the one that frees the least, so the least to undo)
+// one lot of one position that frees the whole target by itself: of those, the one with the least premium to pay
+// (a sold option's buy-back), then the one that frees the least (the least to undo)
 function singleLot(unders, positions, target, cfg, opts) {
   let best = null;
+  const cost = (pl) => pl.rows.reduce((t, r) => t + (r.p.kind !== "F" && r.p.qty < 0 ? r.cut * (opts.priceOf?.(r.p) || 0) : 0), 0);
   positions.forEach((p, i) => {
     if (!(opts.sellLongOptions || !isLongOption(p)) || !(opts.allowed || (() => true))(p, i)) return;
     const pl = planCuts(unders, positions, target, cfg, { ...opts, pairSides: false, allowed: (q, k) => k === i, maxSteps: 1 });
-    if (pl.covered && (!best || pl.freed < best.freed)) best = pl;
+    if (!pl.covered) return;
+    if (!best || cost(pl) < cost(best) - 0.5 || (Math.abs(cost(pl) - cost(best)) <= 0.5 && pl.freed < best.freed)) best = pl;
   });
   return best;
 }
