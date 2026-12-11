@@ -653,6 +653,20 @@ def history_ca_factors(dates: list[str], actions: list[dict]) -> dict[str, float
     return factors
 
 
+def contract_scan_pct(row: dict | None, pe: str | None) -> float | None:
+    """
+    SPAN on one short future expiring `pe`, as % of that future's price, from a summary row (None if the row has no
+    data for that contract). MCX: each expiry has its own price and price scan, so the Margin changes page compares
+    the same contract across files with this, not the file's underlying-level price scan and "spot".
+    """
+    if not row or not pe:
+        return None
+    f = row if row.get("futExpiry") == pe else (row.get("futuresByExpiry") or {}).get(pe)
+    if not f or not f.get("fut") or f.get("futScanShort") is None:
+        return None
+    return rnd(f["futScanShort"] / f["fut"] * 100, 3)
+
+
 def bod_vs_bod(summaries: list[dict], lots: dict, ca_for=None, mcx: bool = False) -> dict | None:
     """
     Latest trading day's begin-of-day file (i1) against the previous trading day's begin-of-day file:
@@ -1079,12 +1093,24 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         x, y = a.get(key), b.get(key)
         return rnd(x - y, 3) if x is not None and y is not None else None
 
+    if mcx:
+        # the near-month future's own SPAN %, against the same contract in the other file
+        def delta(a, b, key="scanPct"):  # noqa: F811 - replaces the underlying-level version for MCX
+            if not b:
+                return None
+            if key != "scanPct":
+                x, y = a.get(key), b.get(key)
+            else:
+                x, y = contract_scan_pct(a, a.get("futExpiry")), contract_scan_pct(b, a.get("futExpiry"))
+            return rnd(x - y, 3) if x is not None and y is not None else None
+
     change_rows = []
     for sym, r in cur["rows"].items():
         change_rows.append({
             "sym": sym,
             "spot": r["spot"],
-            "scanPct": r["scanPct"],
+            **({"fut": r.get("fut")} if mcx else {}),
+            "scanPct": contract_scan_pct(r, r.get("futExpiry")) if mcx else r["scanPct"],
             "futScanPct": r.get("futScanPct"),
             "futExpiry": r.get("futExpiry"),
             "atmIv": r.get("atmIv"),

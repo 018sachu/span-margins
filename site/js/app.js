@@ -1363,8 +1363,9 @@ async function changesPage() {
 
   app.innerHTML = `
     <h1>Margin changes</h1>
-    <p class="lede">How much SPAN margin moved for every ${MCX ? "MCX commodity" : "F&amp;O underlying"}, as a share of its price. Margin % here is ${XN}'s
-      price scan range divided by the underlying price: roughly the SPAN on an unhedged future.
+    <p class="lede">How much SPAN margin moved for every ${MCX ? "MCX commodity" : "F&amp;O underlying"}, as a share of its price. Margin % here is ${MCX
+      ? "SPAN on one short near-month future as a share of that future's price (MCX's Initial Margin %), compared with the same contract in the earlier file"
+      : `${XN}'s price scan range divided by the underlying price: roughly the SPAN on an unhedged future`}.
       Latest: <b>${iso2date(ch.date)} ${SNAP[ch.snap] || ch.snap}</b>${[
         ch.prevDay && `the previous day (${refLabel(ch.prevDay)})`,
         ch.dayFirst && `the start of the day (${refLabel(ch.dayFirst)})`,
@@ -1387,7 +1388,7 @@ async function changesPage() {
 
   const idx = new Set(S.meta.underlyings.filter((u) => u.index).map((u) => u.sym));
   const cols = [
-    ["sym", "Symbol"], ["spot", "Price", 2], ["scanPct", "SPAN %", 2], ["dPrevSnap", "vs prev file"],
+    ["sym", "Symbol"], ["spot", MCX ? "Futures price" : "Price", 2], ["scanPct", "SPAN %", 2], ["dPrevSnap", "vs prev file"],
     ["dIntraday", "vs begin of day"], ["dPrevDay", "vs prev day"], ["atmIv", "ATM IV %", 1], ["dIvPrevDay", "IV chg"],
   ];
   function draw() {

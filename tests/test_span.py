@@ -862,6 +862,15 @@ class BodContractRollTests(unittest.TestCase):
         self.assertAlmostEqual(nxt["totalPrev"], 12 + 102 * 0.01, places=2)  # the Feb contract on both days
         self.assertEqual(b["rows"], b["months"][0])  # rows (CSV) = near month
 
+    def test_contract_scan_pct(self):
+        from build import contract_scan_pct
+        row = {"futExpiry": "20261228", "fut": 369.3, "futScanShort": 77.0,
+               "futuresByExpiry": {"20270125": {"fut": 314.8, "futScanShort": 52.0}}}
+        self.assertEqual(contract_scan_pct(row, "20261228"), 20.85)
+        self.assertEqual(contract_scan_pct(row, "20270125"), 16.518)
+        self.assertIsNone(contract_scan_pct(row, "20270223"))      # no data for that contract
+        self.assertIsNone(contract_scan_pct(None, "20261228"))
+
     def test_mcx_span_pct_is_the_contracts_own(self):
         """MCX: SPAN % and price of the compared future, not the file's underlying-level price scan and spot."""
         def day(date, spot, scan_pct, near, nxt):
