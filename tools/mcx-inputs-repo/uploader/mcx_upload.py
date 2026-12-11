@@ -580,8 +580,13 @@ def valid(p: Path) -> str | None:
             with zipfile.ZipFile(p) as z:
                 if z.testzip() is not None:
                     return "damaged zip"
-                if not any(n.lower().endswith((".spn", ".xml")) for n in z.namelist()):
+                spans = [n for n in z.namelist() if n.lower().endswith((".spn", ".xml"))]
+                if not spans:
                     return "zip has no SPAN (.spn/.xml) file inside"
+                # MCX sometimes serves a file cut off part-way (a valid zip around half a SPAN file): it must end properly
+                for n in spans:
+                    if b"</spanFile>" not in z.read(n)[-256:]:
+                        return "incomplete SPAN file from MCX (it stops part-way): download it again in a few minutes"
         except zipfile.BadZipFile:
             return "not a zip file"
     else:
@@ -661,11 +666,16 @@ def cmd_once(force_download: bool = False) -> int:
     added = []
     for p, digest in todo:
         rel = f"{target_folder(cfg, p.name)}/{p.name}"
-        # already in the repo (uploaded from another PC or the website)?
-        if git("cat-file", "-e", f"origin/main:{rel}", cwd=CLONE, check=False).returncode == 0:
-            state[p.name] = digest
-            log(f"already in the repo: {p.name}")
-            continue
+        # already in the repo (uploaded from another PC or the website)? The same file: skip it. A different one
+        # (an earlier copy was incomplete, say): this one, checked above, replaces it.
+        there = git("rev-parse", "-q", "--verify", f"origin/main:{rel}", cwd=CLONE, check=False).stdout.strip()
+        if there:
+            mine = git("hash-object", "--", str(p), cwd=CLONE).stdout.strip()
+            if mine == there:
+                state[p.name] = digest
+                log(f"already in the repo: {p.name}")
+                continue
+            log(f"replacing {p.name} in the repo: this copy is different (the earlier one may have been incomplete)")
         (CLONE / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, CLONE / rel)
         git("sparse-checkout", "add", "/" + rel, cwd=CLONE, check=False)
