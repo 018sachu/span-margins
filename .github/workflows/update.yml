@@ -60,13 +60,17 @@ jobs:
           # MCX files are uploaded by hand to span-margins-inputs whenever someone sees a new one, at any time,
           # so a run still goes ahead if that repo changed after the last history saved here
           mcx=""
-          if [ -n "$eod" ] && [ -n "$ban" ] && [ -n "$INPUTS_TOKEN" ]; then
+          if [ -n "$INPUTS_TOKEN" ]; then
             uploaded=$(GH_TOKEN="$INPUTS_TOKEN" gh api "repos/${GITHUB_REPOSITORY_OWNER}/span-margins-inputs/commits?per_page=1" \
               --jq '.[0].commit.committer.date' 2>/dev/null || true)
             saved=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&path=store&per_page=1" --jq '.[0].commit.committer.date' 2>/dev/null || true)
             if [ -n "$uploaded" ] && [[ "$uploaded" > "$saved" ]]; then mcx=yes; fi
           fi
-          if [ -n "$eod" ] && [ -n "$ban" ] && [ -z "$mcx" ]; then
+          # after 19:00 IST the timed runs are for MCX uploads only (NSE's later files come with the 06:00 run)
+          if [ "$(date +%H%M)" -ge 1910 ] && [ -z "$mcx" ]; then
+            echo "Evening: no new MCX upload since the last saved history, so nothing to do."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$eod" ] && [ -n "$ban" ] && [ -z "$mcx" ]; then
             echo "Today's end-of-day SPAN file and the ban list for $ban are already in, and no MCX upload since: nothing new."
             echo "run=false" >> "$GITHUB_OUTPUT"
           else

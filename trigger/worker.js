@@ -19,6 +19,8 @@ const WINDOWS = [
   ["13:45", "14:45", "i4, ~14:00"],
   ["15:15", "16:15", "i5, ~15:30"],
   ["17:45", "19:00", "s, end of day, ~18:00; later ones are picked up by the 06:00 run"],
+  // MCX trades until late evening: update.yml runs these only if a new MCX file was uploaded
+  ["19:15", "23:45", "MCX uploads only"],
 ];
 
 const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
