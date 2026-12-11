@@ -198,8 +198,9 @@ The site is static and runs free on Cloudflare (Workers static assets).
 ### In the cloud (GitHub Actions, no PC needed)
 
 `.github/workflows/update.yml` fetches, builds and deploys every 15 minutes around each NSE SPAN file, Mon–Fri
-(IST 06:00–08:00, 10:45–11:45, 12:15–13:15, 13:45–14:45, 15:15–16:15 and 17:45–21:45: 15 minutes before each
-file's usual time to 45 minutes after it).
+(IST 06:00–08:00, 10:45–11:45, 12:15–13:15, 13:45–14:45, 15:15–16:15 and 17:45–19:00: 15 minutes before each
+file's usual time to 45 minutes after it; an end-of-day file NSE publishes after 19:00 is picked up by the
+next morning's 06:00 run).
 Once today's end-of-day SPAN file and the next trading day's F&O ban list are in, the timed runs stop for
 the rest of the day, unless someone uploads a new MCX file to `span-margins-inputs` (a push or a manual
 *Run workflow* still runs in full). A timed run that finds nothing new since the last published update

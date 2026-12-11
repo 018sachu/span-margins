@@ -18,7 +18,7 @@ const WINDOWS = [
   ["12:15", "13:15", "i3, ~12:30"],
   ["13:45", "14:45", "i4, ~14:00"],
   ["15:15", "16:15", "i5, ~15:30"],
-  ["17:45", "21:45", "s, end of day, ~18:00-21:00"],
+  ["17:45", "19:00", "s, end of day, ~18:00; later ones are picked up by the 06:00 run"],
 ];
 
 const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));

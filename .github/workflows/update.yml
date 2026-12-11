@@ -11,10 +11,10 @@ on:
   schedule:
     # Backup only (GitHub drops most of these): one run in each window the trigger uses, Mon–Fri.
     # UTC → IST: 00:47,01:47,02:17 = 06:17,07:17,07:47 · 05:47 = 11:17 · 07:17 = 12:47 · 08:47 = 14:17
-    # · 10:17 = 15:47 · 12:47–15:47 = 18:17–21:17. Avoid the busiest minutes of the hour.
+    # · 10:17,13:17 = 15:47,18:47 · 12:47 = 18:17. Avoid the busiest minutes of the hour.
     - cron: "47 0,1 * * 1-5"
-    - cron: "17 2,7,10 * * 1-5"
-    - cron: "47 5,8,12-15 * * 1-5"
+    - cron: "17 2,7,10,13 * * 1-5"
+    - cron: "47 5,8,12 * * 1-5"
   workflow_dispatch: # "Run workflow" button for a manual run (always runs in full)
     inputs:
       auto:
