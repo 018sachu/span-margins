@@ -201,7 +201,9 @@ The site is static and runs free on Cloudflare (Workers static assets).
 (IST 06:00–08:00, 10:45–11:45, 12:15–13:15, 13:45–14:45, 15:15–16:15 and 17:45–21:45: 15 minutes before each
 file's usual time to 45 minutes after it).
 Once today's end-of-day SPAN file and the next trading day's F&O ban list are in, the timed runs stop for
-the rest of the day (a push or a manual *Run workflow* still runs in full).
+the rest of the day, unless someone uploads a new MCX file to `span-margins-inputs` (a push or a manual
+*Run workflow* still runs in full). A timed run that finds nothing new since the last published update
+skips the build and deploy.
 Each run gets all of today's SPAN files and fills in any SPAN file of an earlier day missing
 from the history window (`history_days` in `config.json`, 25 trading days). Market holidays are skipped,
 and if NSE doesn't answer for an earlier day's file, the rest waits for the next run.
