@@ -57,20 +57,20 @@ def raw_dir() -> Path:
     return configured_raw_dir(create=True)
 
 
-def get_any(path: str, dest: Path) -> str:
+def get_any(path: str, dest: Path, timeout: int = 60) -> str:
     """Try each NSE host in turn; return the first success or the last error."""
     status = ""
     for host in HOSTS:
-        status = get(host + path, dest)
+        status = get(host + path, dest, timeout)
         if status.startswith("ok"):
             return status
     return status
 
 
-def get(url: str, dest: Path) -> str:
+def get(url: str, dest: Path, timeout: int = 60) -> str:
     req = urllib.request.Request(url, headers=HEADERS)
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             data = r.read()
     except urllib.error.HTTPError as e:
         return f"HTTP {e.code}"
@@ -105,6 +105,25 @@ SUMMARIES = ROOT / "store" / "summaries"
 MISSES = ROOT / "store" / "fetch_misses.json"
 
 
+# Earlier days are only filled in for the history, so they get a short wait. NSE often doesn't answer at all
+# for a file it doesn't have (it times out instead of saying 404), and every run would wait for it again.
+OLD_FILE_TIMEOUT = 20
+
+
+def holidays() -> set[str]:
+    """Market holidays (ISO dates) as the saved F&O ban lists record them: NSE has no ban list for them.
+    No SPAN or PR file exists on those days, so there's nothing to ask NSE for."""
+    try:
+        return {d for d, v in ban.load_store(BAN_STORE)["lists"].items() if v is None}
+    except Exception:
+        return set()
+
+
+def no_answer(status: str) -> bool:
+    """NSE didn't answer (timeout, connection error), as opposed to answering 404 or a wrong file."""
+    return status.startswith("error:")
+
+
 def latest_span_day(out: Path) -> date | None:
     """Newest date with a SPAN file downloaded or in the saved history."""
     days = {p.name.split(".")[1] for p in out.glob("nsccl.*") if p.name.split(".")[1].isdigit()}
@@ -117,15 +136,17 @@ def backfill(days: int, out: Path, before: date) -> None:
     Every SPAN file of the day (begin of day, intraday updates, end of day) for the `days` trading days
     before `before`. A file is skipped if it's already downloaded, already in the saved history
     (store/summaries), or NSE said earlier that it doesn't exist, so a normal run makes no requests;
-    it only fills gaps. Holidays have no files, so they don't count towards `days`.
+    it only fills gaps. Holidays have no files, so they don't count towards `days` and aren't asked for.
+    If NSE doesn't answer at all, the rest waits for the next run instead of timing out file after file.
     """
     try:
         misses = set(json.loads(MISSES.read_text()))
     except (OSError, ValueError):
         misses = set()
-    d, found, weekdays, got = before - timedelta(days=1), 0, 0, 0
-    while found < days and weekdays < days * 2:
-        if d.weekday() < 5:
+    closed = holidays()
+    d, found, weekdays, got, stop = before - timedelta(days=1), 0, 0, 0, False
+    while found < days and weekdays < days * 2 and not stop:
+        if d.weekday() < 5 and d.isoformat() not in closed:
             weekdays += 1
             ymd, iso = d.strftime("%Y%m%d"), d.isoformat()
             have = lambda snap: ((SUMMARIES / f"{iso}_{snap}.json").exists()
@@ -134,8 +155,12 @@ def backfill(days: int, out: Path, before: date) -> None:
                 name = f"nsccl.{ymd}.{snap}.zip"
                 if have(snap) or name in misses:
                     continue
-                status = get_any(SPAN_PATH.format(ymd=ymd, snap=snap), out / name)
+                status = get_any(SPAN_PATH.format(ymd=ymd, snap=snap), out / name, OLD_FILE_TIMEOUT)
                 print(f"{name}: {status}")
+                if no_answer(status):
+                    print("backfill: NSE isn't answering, so the earlier days wait for the next run")
+                    stop = True
+                    break
                 time.sleep(1)  # be polite to NSE
                 if status.startswith("ok"):
                     got += 1
@@ -166,14 +191,17 @@ def fetch_corp_actions(out: Path, weekdays: int, today: date | None = None) -> N
         done = set(json.loads(CORP_ACTIONS.read_text())["files"])
     except Exception:
         done = set()
-    d, n = today or date.today(), 0
+    today = today or date.today()
+    closed = holidays()
+    d, n = today, 0
     while n < weekdays:
-        if d.weekday() < 5:
+        if d.weekday() < 5 and d.isoformat() not in closed:
             n += 1
             name = f"bc{d.strftime('%d%m%Y')}.csv"
             if not (out / name).exists() and d.isoformat() not in done:
                 tmp = out / f"PR{d.strftime('%d%m%y')}.zip"
-                st = get_any(PR_PATH.format(dmy6=d.strftime("%d%m%y")), tmp)
+                st = get_any(PR_PATH.format(dmy6=d.strftime("%d%m%y")), tmp,
+                             60 if d == today else OLD_FILE_TIMEOUT)
                 if st.startswith("ok"):
                     try:
                         with zipfile.ZipFile(tmp) as z:
@@ -185,6 +213,9 @@ def fetch_corp_actions(out: Path, weekdays: int, today: date | None = None) -> N
                         st = "bad zip"
                     tmp.unlink(missing_ok=True)
                 print(f"{name} (from PR zip): {st}")
+                if no_answer(st) and d < today:
+                    print("corporate actions: NSE isn't answering, so the earlier days wait for the next run")
+                    return
                 time.sleep(1)
         d -= timedelta(days=1)
 

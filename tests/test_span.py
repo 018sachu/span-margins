@@ -1338,3 +1338,37 @@ class BuildTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FetchBackfillTests(unittest.TestCase):
+    """Backfill skips market holidays and stops for the run as soon as NSE doesn't answer."""
+
+    def run_backfill(self, answer, holidays=()):
+        import fetch_nse
+        from datetime import date
+        from unittest import mock
+        asked = []
+
+        def fake_get_any(path, dest, timeout=60):
+            asked.append(path)
+            return answer(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            with mock.patch.object(fetch_nse, "get_any", fake_get_any), \
+                    mock.patch.object(fetch_nse, "fetch_exposure_day", lambda d, out: True), \
+                    mock.patch.object(fetch_nse, "holidays", lambda: set(holidays)), \
+                    mock.patch.object(fetch_nse, "SUMMARIES", tmp / "summaries"), \
+                    mock.patch.object(fetch_nse, "MISSES", tmp / "misses.json"), \
+                    mock.patch.object(fetch_nse.time, "sleep", lambda s: None):
+                fetch_nse.backfill(3, tmp, date(2026, 12, 11))  # Friday
+        return asked
+
+    def test_stops_after_first_unanswered_request(self):
+        asked = self.run_backfill(lambda p: "error: The read operation timed out")
+        self.assertEqual(len(asked), 1)
+
+    def test_holidays_are_not_asked_for(self):
+        asked = self.run_backfill(lambda p: "HTTP 404", holidays={"2026-12-10"})
+        self.assertFalse(any("20261210" in p for p in asked))
+        self.assertTrue(any("20261209" in p for p in asked))

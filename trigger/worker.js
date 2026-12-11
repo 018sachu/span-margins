@@ -4,7 +4,8 @@
 //
 // The cron (trigger/wrangler.jsonc) ticks every 15 minutes on weekdays; a tick starts the job only inside
 // one of WINDOWS below, set around NSE Clearing's SPAN files: 15 minutes before each file's usual time
-// to 45 minutes after it.
+// to 45 minutes after it. Once the day's end-of-day file and the next day's ban list are in, the update
+// job ends straight away for the rest of the day (the "gate" job in update.yml).
 //
 // Settings (trigger/wrangler.jsonc): REPO, WORKFLOW, BRANCH. Secret: GH_TOKEN, a fine-grained GitHub
 // token for this repository only, with "Actions: Read and write". It's set from the GitHub secret
@@ -56,7 +57,8 @@ async function dispatch(env, cron) {
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "span-margins-trigger",
     },
-    body: JSON.stringify({ ref: env.BRANCH || "main" }),
+    // auto: update.yml skips the run once today's end-of-day files are in (a "Run workflow" press doesn't)
+    body: JSON.stringify({ ref: env.BRANCH || "main", inputs: { auto: "true" } }),
   });
   // GitHub answers 204 No Content when the run is queued
   console.log(`${cron}: ${r.status === 204 ? "update job started" : `GitHub said ${r.status}: ${await r.text()}`}`);
