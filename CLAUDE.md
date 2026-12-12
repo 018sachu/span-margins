@@ -30,5 +30,21 @@ GitHub: 018sachu/span-margins, branch `main`. README.md has the features.
 - MCX's last file of a day (23:59) already carries the next morning's figures, so "no change" early in a day is normal.
 - In a contract's tender/delivery period the margin jumps; history skips to the next contract (`skipDelivery`).
 
+## The Next Session suite (nextsession.in)
+Four sites share one look and one theme. Changes to the shared parts go in all four.
+- nextsession.in: homepage, a Cloudflare Worker `nextsession-home`, not in any repo. The owner deploys it by uploading a
+  zip (index.html, theme.js, _headers, favicons, robots.txt, sitemap.xml) in Workers & Pages -> nextsession-home.
+  To change it, ask the owner for the current files or the zip.
+- brief.nextsession.in: 018sachu/nextsession (generated `index.html`; edit `template.html` or `data/`, then `python3 build.py`).
+- margins.nextsession.in: this repo. scanner.nextsession.in: 018sachu/pump-dump-scanner.
+- Look: white `#ffffff`, warm grey `#faf8f5`, ink `#16140f`, hairlines `#ece8e1`, accent orange `#e8590c` / `#c2410c`.
+  Dark: `#0c0b0a`, ink `#efece6`, accent `#fb8a3c`. Serif headings, system sans body, mono labels, no Google Fonts.
+- Header: Next Session logo (lime tile, green line, coral dot) linking to https://nextsession.in/, then the tool's own
+  logo ("S." here) and a round moon/sun theme button on the right.
+- Theme: one choice for all sites in the `ns-theme` cookie on `.nextsession.in` (default light), set in `site/js/theme.js`.
+  Keep the cookie name and logic identical in all four sites.
+- After a CSS change, bump `style.css?v=N` in `site/index.html` (Cloudflare and browsers cache it).
+- Each repo has its own CLAUDE.md with its rules.
+
 ## Keeping queries cheap
 Answer checks without code changes unless asked. Read only the files the question needs.
