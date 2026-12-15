@@ -1129,12 +1129,14 @@ async function shortfallPage() {
   // delta to cut to get back to the BOD delta (BOD lots x BOD-file delta), as on the Delta page; null if no BOD lots
   let bodInfo = null;
   const refreshBod = async () => {
-    const sym = symSel.value, set = bodPositions().syms[sym];
+    const sym = symSel.value;
+    // no BOD lots entered: the positions are taken as unchanged since BOD, so only the deltas' moves count
+    const set = bodPositions().syms[sym] || Object.fromEntries(S.positions.filter((p) => p.u === sym).map((p) => [posKey(p), p.qty]));
     bodInfo = null;
-    if (set && S.meta.bod) {
+    {
       try {
-        const cache = contractCache.bod;
-        await loadContracts(cache, true, sym);
+        const cache = S.meta.bod ? contractCache.bod : contractCache.latest;
+        await loadContracts(cache, !!S.meta.bod, sym);
         let bod = 0;
         for (const key of Object.keys(set)) {
           const [u, kind, pe, k] = key.split("|");
@@ -1368,7 +1370,7 @@ async function shortfallPage() {
       const n = bodNeed(), toZero = Math.round(Math.abs(netDelta(active.filter(inPlan)).now));
       if (n == null || bodInfo.bod * Math.round(netDelta(active.filter(inPlan)).now) <= 0) {
         dAmt.value = String(Math.max(1, toZero)); run();
-        $("#sfDParsed").textContent = n == null ? "No BOD lots set for this stock, so this plans to bring it to zero." : "The net delta is on the other side of zero from BOD, so this plans to bring it to zero.";
+        $("#sfDParsed").textContent = n == null ? "The BOD delta could not be worked out, so this plans to bring it to zero." : "The net delta is on the other side of zero from BOD, so this plans to bring it to zero.";
         return;
       }
       dAmt.value = String(n);
