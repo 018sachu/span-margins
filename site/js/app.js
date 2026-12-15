@@ -327,7 +327,7 @@ async function calculatorPage() {
     $("#bodClear").onclick = () => { saveBodPositions({ ...bodPositions(), syms: {} }); $("#bodImpStatus").innerHTML = "BOD positions cleared."; renderPositions(); };
     $("#qAmt").placeholder = d ? "Net delta to reduce, e.g. 500" : "Paste or type the shortfall, e.g. 2,50,000";
     $("#qAmt").setAttribute("aria-label", d ? "Net delta to reduce, in units" : "Margin shortfall in rupees");
-    $("#qHint").textContent = d ? "Finds which positions in that underlying to cut to bring its net delta that much closer to zero, nearest expiry and OTM shorts first."
+    $("#qHint").textContent = d ? "Finds which positions in that underlying to cut to bring its net delta back to its BOD delta, or to zero, nearest expiry and OTM shorts first."
       : "Finds which positions to cut to free that amount, nearest expiry and OTM shorts first.";
     try { $("#qAmt").value = d ? sfGet("damt") : localStorage.getItem(`span-shortfall-${EX}`) || ""; } catch {}
   };
@@ -1035,7 +1035,7 @@ async function renderDeltaView() {
     qh.innerHTML = (amt > 0
       ? `<b>${esc(u)}</b>: reduce by at least <b>${num(amt, 0)}</b> to get back to the BOD delta (${units(c.bod)}), and at most ${num(Math.abs(Math.round(c.lat)), 0)} (to zero). <button class="ghost" id="qUse" style="font-size:13px;padding:2px 8px">Use ${num(amt, 0)}</button>`
       : c && bp.syms[u] ? `<b>${esc(u)}</b> is within its BOD delta (${units(c.bod)}): ${fr ? "" : "cuts are optional, "}at most ${num(Math.abs(Math.round(c.lat || 0)), 0)} (to zero).`
-      : "Finds which positions in that underlying to cut to bring its net delta that much closer to zero, nearest expiry and OTM shorts first.") + fr;
+      : "Finds which positions in that underlying to cut to bring its net delta back to its BOD delta, or to zero, nearest expiry and OTM shorts first.") + fr;
     const qu = $("#qUse");
     if (qu) qu.onclick = () => { $("#qAmt").value = String(amt); sfSet("damt", String(amt)); sfSet("dsym", u); };
   }
