@@ -1082,7 +1082,7 @@ async function shortfallPage() {
             <select id="sfSym" style="width:100%"></select>
             <label for="sfDelta" class="hint" style="display:block;margin:12px 0 6px">Reduce net delta by (units: quantity × delta)</label>
             <input id="sfDelta" inputmode="decimal" autocomplete="off" style="width:100%;font-size:18px" placeholder="e.g. 500">
-            <div class="toolbar" id="sfPct" style="margin:8px 0 0;gap:8px"><button data-f="0.25">25%</button><button data-f="0.5">50%</button><button data-f="1">To zero</button></div>
+            <div class="toolbar" id="sfPct" style="margin:8px 0 0;gap:8px"><button data-f="bod" id="sfBod" title="Cut until the net delta is back to its BOD delta (needs the BOD lots, set in Positions)">Until BOD</button></div>
             <div id="sfDParsed" class="hint"></div>
           </div>
           <label class="hint" id="sfCashL" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
@@ -1126,6 +1126,33 @@ async function shortfallPage() {
   const byDelta = () => mode === "delta";
   const inPlan = (p) => !byDelta() || p.u === symSel.value; // delta: one underlying at a time
   const posDelta = (p) => p.qty * (posContract(p)?.d ?? 0);
+  // delta to cut to get back to the BOD delta (BOD lots x BOD-file delta), as on the Delta page; null if no BOD lots
+  let bodInfo = null;
+  const refreshBod = async () => {
+    const sym = symSel.value, set = bodPositions().syms[sym];
+    bodInfo = null;
+    if (set && S.meta.bod) {
+      try {
+        const cache = contractCache.bod;
+        await loadContracts(cache, true, sym);
+        let bod = 0;
+        for (const key of Object.keys(set)) {
+          const [u, kind, pe, k] = key.split("|");
+          bod += set[key] * (posContract({ u, kind, pe, k: kind === "F" ? null : Number(k) }, cache)?.d ?? 0);
+        }
+        bodInfo = { sym, bod: Math.round(bod) };
+      } catch {}
+    }
+    if (symSel.value !== sym) return;
+    if (byDelta()) { drawBodBtn(); if (!parseAmount(dAmt.value) && bodInfo) runBodDefault(); }
+  };
+  const bodNeed = () => {
+    if (!bodInfo || bodInfo.sym !== symSel.value) return null;
+    const lat = Math.round(netDelta(active.filter(inPlan)).now), bod = bodInfo.bod;
+    return Math.max(Math.abs(lat) - Math.abs(bod), lat * bod < 0 ? Math.abs(lat) : 0);
+  };
+  const drawBodBtn = () => {};
+  const runBodDefault = () => { const n = bodNeed(); if (n > 0) { dAmt.value = String(n); run(); } };
   const drawMode = () => {
     document.querySelectorAll("#sfMode button").forEach((x) => { x.classList.toggle("on", x.dataset.m === mode); x.setAttribute("aria-pressed", x.dataset.m === mode); });
     $("#sfByMargin").hidden = byDelta();
@@ -1333,18 +1360,33 @@ async function shortfallPage() {
     sfSet("mode", mode);
     drawMode(); drawPos(); run();
   }));
-  symSel.onchange = () => { sfSet("dsym", symSel.value); showAll = false; drawPos(); run(); };
+  symSel.onchange = () => { sfSet("dsym", symSel.value); showAll = false; drawPos(); run(); refreshBod(); };
   $("#sfPct").querySelectorAll("button").forEach((x) => (x.onclick = () => {
+    if (x.dataset.f === "bod") {
+      // first choice: back to the BOD delta. If that can't be done safely (no BOD lots, or the net delta has
+      // changed sign since BOD), go to zero instead.
+      const n = bodNeed(), toZero = Math.round(Math.abs(netDelta(active.filter(inPlan)).now));
+      if (n == null || bodInfo.bod * Math.round(netDelta(active.filter(inPlan)).now) <= 0) {
+        dAmt.value = String(Math.max(1, toZero)); run();
+        $("#sfDParsed").textContent = n == null ? "No BOD lots set for this stock, so this plans to bring it to zero." : "The net delta is on the other side of zero from BOD, so this plans to bring it to zero.";
+        return;
+      }
+      dAmt.value = String(n);
+      $("#sfDParsed").textContent = n > 0 ? "" : `Already within its BOD delta (${units(bodInfo.bod)}): nothing needed to get back to it.`;
+      if (n > 0) run();
+      return;
+    }
     dAmt.value = Math.max(1, Math.round(Math.abs(netDelta(active.filter(inPlan)).now) * x.dataset.f));
     run();
   }));
   dAmt.addEventListener("input", run);
-  drawMode();
+  drawMode(); drawBodBtn();
   amt.addEventListener("input", run);
   cashBox.addEventListener("change", run);
   nakedBox.addEventListener("change", run);
   longBox.addEventListener("change", () => { drawPos(); run(); });
   run();
+  refreshBod();
 }
 
 // ------------------------------------------------------------------ changes
