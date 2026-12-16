@@ -2,35 +2,38 @@
 // unreliable: it fired once in two weekdays. Cloudflare's Cron Triggers run on time, and each tick
 // asks GitHub to run the workflow, exactly like pressing "Run workflow".
 //
-// The cron (trigger/wrangler.jsonc) ticks every 15 minutes on weekdays; a tick starts the job only inside
-// one of WINDOWS below, set around NSE Clearing's SPAN files: 15 minutes before each file's usual time
-// to 45 minutes after it. Once the day's end-of-day file is in, the update job ends
-// straight away for the rest of the day unless a new MCX file was uploaded (the "gate" job in update.yml).
+// The cron (trigger/wrangler.jsonc) ticks every 15 minutes on weekdays; a tick starts the job only at one of
+// the exact IST times in RUNS below, chosen around NSE Clearing's SPAN files (every started job costs GitHub
+// Actions minutes, and the private repo's monthly allowance is limited). Once the day's end-of-day file is in,
+// the update job ends straight away for the rest of the day (the "gate" job in update.yml).
+// MCX files are not polled: after an upload with the PC uploader, press "Run workflow" (or push), which always runs.
 //
 // Settings (trigger/wrangler.jsonc): REPO, WORKFLOW, BRANCH. Secret: GH_TOKEN, a fine-grained GitHub
 // token for this repository only, with "Actions: Read and write". It's set from the GitHub secret
 // GH_DISPATCH_TOKEN by .github/workflows/trigger.yml, so it never has to be typed into Cloudflare.
 
-// IST, inclusive: [from, to, what NSE publishes then]
-const WINDOWS = [
-  ["06:00", "08:00", "i1, begin of day"],
-  ["10:45", "11:45", "i2, ~11:00"],
-  ["12:15", "13:15", "i3, ~12:30"],
-  ["13:45", "14:45", "i4, ~14:00"],
-  ["15:15", "16:15", "i5, ~15:30"],
-  ["17:45", "19:00", "s, end of day, ~18:00; a later one comes with the 21:00 catch-up"],
+// IST, exact times (quarter hours): [time, what NSE publishes around then]
+const RUNS = [
+  ["06:30", "i1, begin of day"],
+  ["10:30", "before i2, ~11:00"],
+  ["11:30", "i2"],
+  ["12:30", "i3, ~12:30"],
+  ["14:00", "i4, ~14:00"],
+  ["14:15", "i4 / 2 PM file"],
+  ["14:30", "i4 / 2 PM file"],
+  ["15:00", "before i5, ~15:30"],
+  ["17:30", "before the end-of-day file, ~18:00"],
+  ["18:30", "s, end of day"],
   // one full NSE run, so a late end-of-day file and the next day's ban list are in the same evening
-  ["20:55", "21:05", "21:00 NSE catch-up"],
-  // MCX trades until late evening: update.yml runs these only if a new MCX file was uploaded
-  ["19:15", "23:45", "MCX uploads only"],
+  ["21:00", "NSE catch-up"],
 ];
 
 const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3));
 
-// The window this moment falls in, or undefined. IST is UTC+5:30 with no daylight saving.
+// The run this moment is, or undefined. IST is UTC+5:30 with no daylight saving.
 function windowAt(date) {
   const ist = (date.getUTCHours() * 60 + date.getUTCMinutes() + 330) % 1440;
-  return WINDOWS.find(([from, to]) => ist >= minutes(from) && ist <= minutes(to));
+  return RUNS.find(([at]) => ist === minutes(at));
 }
 
 export default {
@@ -41,7 +44,7 @@ export default {
   },
   // Visiting the worker's address only says what it is; it can't be used to start the job.
   async fetch() {
-    return new Response("span-margins trigger: starts the GitHub update job every 15 minutes around each NSE SPAN file, on weekdays.\n", {
+    return new Response("span-margins trigger: starts the GitHub update job at set times around the NSE SPAN files, on weekdays.\n", {
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
   },

@@ -1230,11 +1230,15 @@ async function shortfallPage() {
 
   function runDelta() {
     sfSet("damt", dAmt.value);
-    const sym = symSel.value, net = netDelta(active.filter(inPlan)).now, asked = parseAmount(dAmt.value);
+    const sym = symSel.value, net = netDelta(active.filter(inPlan)).now;
+    // a minus sign means a target net delta (e.g. the BOD delta -456), not an amount to reduce by
+    const typed = parseAmount(dAmt.value), isTarget = /^\s*[-−–]/.test(dAmt.value) && typed > 0 && net < 0;
+    const asked = isTarget ? Math.max(0, Math.abs(net) - typed) : typed;
     const missing = active.filter((p) => inPlan(p) && !posContract(p)).length;
     target = Math.min(asked, Math.abs(net));
     $("#sfPct").querySelectorAll("button").forEach((x) => (x.disabled = Math.abs(net) < 0.5));
-    $("#sfDParsed").textContent = [asked > Math.abs(net) + 1 ? `The net delta is ${units(net)}, so this plans to bring it to zero.` : "",
+    $("#sfDParsed").textContent = [isTarget ? (asked > 0 ? `Read as a target net delta of -${num(typed, 0)}: reduce by ${num(asked, 0)}.` : `Already at or past a net delta of -${num(typed, 0)}: nothing to reduce.`) : "",
+      asked > Math.abs(net) + 1 ? `The net delta is ${units(net)}, so this plans to bring it to zero.` : "",
       missing ? `${missing} position${missing > 1 ? "s aren't" : " isn't"} in this SPAN file, so counted as zero delta.` : ""].filter(Boolean).join(" ");
     if (Math.abs(net) < 0.5 || !(target > 0)) {
       $("#sfResult").innerHTML = `<div class="muted" style="font-size:13px">${esc(sym)} net delta now (units)${banTag(sym)}</div><div class="total">${units(net)}</div>
@@ -1374,7 +1378,8 @@ async function shortfallPage() {
         return;
       }
       dAmt.value = String(n);
-      $("#sfDParsed").textContent = n > 0 ? "" : `Already within its BOD delta (${units(bodInfo.bod)}): nothing needed to get back to it.`;
+      const noLots = !bodPositions().syms[bodInfo.sym] ? " No BOD lots entered, so positions are taken as unchanged since BOD: if you closed or traded any today, enter the BOD lots in Positions first." : "";
+      $("#sfDParsed").textContent = (n > 0 ? "" : `Already within its BOD delta (${units(bodInfo.bod)}): nothing needed to get back to it.`) + noLots;
       if (n > 0) run();
       return;
     }
