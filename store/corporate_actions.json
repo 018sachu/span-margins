@@ -45,7 +45,8 @@
   "2026-12-11",
   "2026-12-14",
   "2026-12-15",
-  "2026-12-16"
+  "2026-12-16",
+  "2026-12-17"
  ],
  "actions": [
   {
@@ -1355,6 +1356,12 @@
    "exDate": "2026-12-11",
    "recordDate": "2026-12-11",
    "purpose": "INT DIV - RS 1.25 PER SH"
+  },
+  {
+   "sym": "CAMLINFINE",
+   "exDate": "2026-12-18",
+   "recordDate": "2026-12-19",
+   "purpose": "RGHTS 51:290 @PRM RS 73"
   },
   {
    "sym": "CHOICEIN",
