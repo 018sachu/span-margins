@@ -305,6 +305,7 @@ class McxTests(unittest.TestCase):
         t = mcx_lot_table(cfg)
         self.assertEqual((t["GOLD"], t["GOLDM"], t["SILVER"], t["SILVER100"]), (100, 10, 30, 10))
         self.assertEqual((t["CRUDEOIL"], t["NATURALGAS"], t["COPPER"], t["NICKEL"]), (100, 1250, 2500, 250))
+        self.assertEqual((t["NATGASLITE"], t["NATGASMINI"]), (500, 250))  # NATGASLITE: MCX/TRD/702/2026
         self.assertEqual(mcx_lot_table({**cfg, "mcx_lots": {"GOLD": 7}})["GOLD"], 7)  # config wins
 
     def test_extra_margins(self):

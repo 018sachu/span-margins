@@ -17,6 +17,7 @@ Commodity,Lot Size,Upcoming Expiry,2nd Expiry,3rd Expiry
 "LEAD","5 MT","30 Nov 2026","31 Dec 2026","29 Jan 2027"
 "LEADMINI","1 MT","30 Nov 2026","31 Dec 2026","29 Jan 2027"
 "MENTHAOIL","360 KGS","30 Nov 2026","31 Dec 2026","29 Jan 2027"
+"NATGASLITE","500 mmBtu","25 Jan 2027","23 Feb 2027","25 Mar 2027"
 "NATGASMINI","250 mmBtu","28 Dec 2026","25 Jan 2027","23 Feb 2027"
 "NATURALGAS","1250 mmBtu","28 Dec 2026","25 Jan 2027","23 Feb 2027"
 "NICKEL","250 KGS","16 Dec 2026","20 Jan 2027","17 Feb 2027"
