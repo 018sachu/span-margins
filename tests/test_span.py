@@ -65,8 +65,8 @@ class DeltaKindTests(unittest.TestCase):
         snap = parse_span(FIXTURE)
         nifty = snap["underlyings"]["NIFTY"]
         o = next(o for o in nifty["options"] if o["pe"] == "20261201" and o["o"] == "C" and o["k"] == 24850)
-        self.assertEqual((o["d"], o["od"]), (0.7978, 0.9834))
-        self.assertEqual(ban.deltas_of(nifty)["d"]["C|20261201|24850"], 0.9834)  # ban checks: own delta
+        self.assertEqual((o["d"], o["od"]), (0.7978, 0.983361))
+        self.assertEqual(ban.deltas_of(nifty)["d"]["C|20261201|24850"], 0.983361)  # ban checks: own delta
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
             raw = tmp / "raw"; raw.mkdir()
@@ -75,7 +75,7 @@ class DeltaKindTests(unittest.TestCase):
             build(raw, api=api, store=tmp / "store")
             c = json.loads((api / "contracts" / "NIFTY.json").read_text())
             i = next(i for i, r in enumerate(c["options"]["20261201"]) if r[0] == "C" and r[1] == 24850)
-            self.assertEqual(c["options"]["20261201"][i][3], 0.9834)  # shown: own delta
+            self.assertEqual(c["options"]["20261201"][i][3], 0.983361)  # shown: own delta
             self.assertEqual(c["cd"]["20261201"][i], 0.7978)  # margin: composite delta
             if not shutil.which("node"):
                 self.skipTest("Node.js not installed")
@@ -92,7 +92,7 @@ class DeltaKindTests(unittest.TestCase):
               const o = u.NIFTY.options.find((x) => x.pe === "20261201" && x.o === "C" && x.k === 24850);
               console.log(JSON.stringify({{ d: o.d, cd: o.cd, m: {json.dumps(cases)}.map((c) => portfolioMargin(u, c, {json.dumps(meta["config"])})) }}));"""
             out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True).stdout)
-            self.assertEqual((out["d"], out["cd"]), (0.9834, 0.7978))
+            self.assertEqual((out["d"], out["cd"]), (0.983361, 0.7978))
             for case, j in zip(cases, out["m"]):
                 py = portfolio_margin(snap, case, meta["config"])
                 for key in ("span", "exposure", "total"):
@@ -739,6 +739,12 @@ class ImporterTests(unittest.TestCase):
             [[[700, 350, C1520]], 1613.5],
             # a long call turned short: the new side is an addition; FutEq changes sign
             [[[700, -350, C1520]], 1613.5],
+            # a short future closed, far calls left: only +2.1, but the sign changed
+            [[[-40000, 0, FUT], [50000, 50000, 0.000042]], 100],
+            # the same with under half a unit left: still a change of sign
+            [[[-40000, 0, FUT], [5000, 5000, 0.000042]], 100],
+            # everything closed: 0 isn't a change of sign
+            [[[-40000, 0, FUT], [50000, 0, 0.000042]], 100],
         ])
         self.assertEqual(got[0], {"breach": True, "base": 704, "now": 350, "addSum": 350, "fresh": [2], "qty": 0, "total": 0, "missing": False})
         self.assertEqual(got[1], {"breach": False, "base": 704, "now": 340, "addSum": -364, "fresh": [], "qty": 0, "total": 0, "missing": False})
@@ -748,6 +754,7 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(got[5], {"breach": True, "base": 350, "now": 35000, "addSum": 34650, "fresh": [0], "qty": 34650, "total": 118000, "missing": False})
         self.assertEqual(got[6], {"breach": False, "base": None, "now": None, "addSum": None, "fresh": [], "qty": 0, "total": 0, "missing": True})
         self.assertEqual(got[7], {"breach": False, "base": 463, "now": 231, "addSum": 0, "fresh": [], "qty": 0, "total": 0, "missing": False})
+        self.assertEqual([(g["breach"], g["qty"], g["total"]) for g in got[9:]], [(True, 2, 5900), (True, 1, 5900), (False, 0, 0)])
         self.assertEqual(got[8], {"breach": True, "base": 463, "now": -231, "addSum": -231, "fresh": [], "qty": 231, "total": 5900, "missing": False})
 
     def test_zerodha_weekly_marks(self):
@@ -1162,10 +1169,37 @@ class DeltaPlanTests(unittest.TestCase):
         self.assertGreater(lots["long"][3], 0)
         self.assertEqual(lots["keep"][0], 0)
         self.assertTrue(out["keep"]["covered"])
-        self.assertEqual(lots["short"], [0, 0])                             # net -8: closing the -10 future would pass zero
-        self.assertFalse(out["short"]["covered"])
+        self.assertEqual(lots["short"], [1, 1])                             # net -8: the -10 future alone would pass zero, so with the put
+        self.assertTrue(out["short"]["covered"] and out["short"]["together"])
+        self.assertFalse(out["small"]["together"])
         for k, r in out.items():
             self.assertGreaterEqual(r["end"] * r["start"], -1e-6, k)
+
+    def test_cuts_a_spread_together(self):
+        """Made-up put spread and a leftover call (lot 1000): +5, +200, -30, net +175, to bring to 120 or less."""
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        js = f"""
+          import {{ planDelta }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+          const pe = "20261229", opt = (o, k, p, d) => ({{ pe, o, k, p, d }});
+          const u = {{ X: {{ spot: 100, futures: [], options: [opt("C", 120, 0.05, 0.005), opt("P", 90, 0.5, -0.2), opt("P", 80, 0.1, -0.03), opt("C", 130, 0.05, 0.000042)] }} }};
+          const leg = (kind, k, lots) => ({{ u: "X", kind, pe, k, qty: lots * 1000, lot: 1000 }});
+          const D = (p) => u.X.options.find((o) => o.o === p.kind && o.k === p.k).d;
+          const plan = (by, l, long) => planDelta(u, l, "X", by, {{ deltaOf: D, order: "ideal", sellLongOptions: long, unhedgedFirst: true }});
+          const spread = [leg("C", 120, 1), leg("P", 90, -1), leg("P", 80, 1)];
+          console.log(JSON.stringify([plan(55, spread, true), plan(55, spread, false), plan(175, spread, true), plan(2.1, [leg("C", 130, 50)], true)]));
+        """
+        out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                        text=True, check=True).stdout)
+        self.assertEqual(out[0]["cut"], [0, 1000, 1000])  # both puts; the sold one alone would leave -25
+        self.assertTrue(out[0]["covered"] and out[0]["together"])
+        self.assertAlmostEqual(out[0]["end"], 5)
+        self.assertFalse(out[1]["covered"])               # bought options kept: can't be done
+        self.assertEqual(out[1]["cut"], [0, 0, 0])
+        self.assertEqual(out[2]["cut"], [1000, 1000, 1000])
+        self.assertAlmostEqual(out[2]["end"], 0)
+        self.assertEqual(out[3]["cut"], [50000])          # a tiny delta: every lot goes, none is left on that side
+        self.assertAlmostEqual(out[3]["end"], 0)
 
 
 class DeliveryPeriodTests(unittest.TestCase):

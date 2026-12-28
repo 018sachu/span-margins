@@ -18,7 +18,9 @@ export function banCheck(rows, spot) {
   }, 0);
   const base = sum((r) => r.bq), now = sum((r) => r.lq);
   if (base == null || now == null) return { missing: true, adds: [], fresh: [], qty: 0, total: 0, breach: false };
-  const B0 = Math.round(base) || 0, N0 = Math.round(now) || 0, flip = B0 * N0 < 0;
+  const B0 = Math.round(base) || 0, N0 = Math.round(now) || 0;
+  // the sign is checked before rounding: even a fraction of a unit on the other side is a change of sign
+  const flip = Math.abs(base) > 1e-3 && Math.abs(now) > 1e-3 && base * now < 0;
   const traded = rows.some((r) => r.bq !== r.lq);
   const dir = Math.sign(B0);
   const adds = [];
@@ -30,7 +32,7 @@ export function banCheck(rows, spot) {
   const addSum = adds.some((a) => a.ad == null) ? null : Math.round(adds.reduce((t, a) => t + a.ad, 0));
   const together = addSum != null && (dir ? Math.sign(addSum) === dir : addSum !== 0);
   const fresh = together ? adds.filter((a) => (dir ? Math.sign(a.ad) === dir : Math.round(a.ad) !== 0)) : [];
-  const qty = !traded ? 0 : flip ? Math.abs(N0) : Math.max(0, Math.abs(N0) - Math.abs(B0));
+  const qty = !traded ? 0 : flip ? Math.abs(N0) || 1 : Math.max(0, Math.abs(N0) - Math.abs(B0));
   const price = spot || 0, value = qty * price;
   const pen = qty ? Math.min(Math.max(value * 0.01, 5000), 100000) : 0, gst = pen * 0.18;
   return { base: B0, now: N0, flip, traded, adds, addSum, fresh, qty, price, value, pen, gst, total: pen + gst,

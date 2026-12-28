@@ -172,6 +172,16 @@ const posContract = (p, cache = S.contracts) => {
 };
 // ---- F&O ban (NSE): api ban.json has each banned stock's SPAN deltas before the ban and at the previous close
 const banOf = (sym) => S.ban?.scrips.find((b) => b.sym === sym);
+// delta per unit: 4 decimals, or all 6 of the SPAN file when 4 would show a small delta as zero
+const dTxt = (d) => num(d, d && Math.abs(d) < 0.00095 ? 6 : 4);
+// the delta the F&O ban check goes by: the 2 PM file's once it's out, else the latest's; a future's is always 1.
+// Stocks not in the ban: the SPAN file in use.
+const checkDelta = (p) => {
+  const b = banOf(p.u);
+  if (!b || !posContract(p)) return posContract(p)?.d;
+  return p.kind === "F" ? 1 : (b.pm2 ? b.deltas[banKey(p.kind, p.pe, p.k)]?.[2] : null) ?? (posContract(p, contractCache.latest) ?? posContract(p)).d;
+};
+const checkNet = (list) => list.reduce((t, p) => t + p.qty * (checkDelta(p) ?? 0), 0);
 const banKey = (kind, pe, k) => (kind === "F" ? `F|${pe}` : `${kind}|${pe}|${Number(k)}`); // same text as contract_key() in span/ban.py
 const banSince = (b) => `${b.sinceKnown ? "since" : "since before"} ${iso2date(b.since)}`;
 const banTag = (sym) => {
@@ -192,7 +202,10 @@ const netDelta = (list, b) => ({
     return t == null || d == null ? null : t + p.qty * d;
   }, 0) : null,
 });
-const units = (x) => { const r = Math.round(x) || 0; return `${r > 0 ? "+" : ""}${num(r, 0)}`; };
+const units = (x) => {
+  // under one unit: decimals, so a small delta on the other side of zero doesn't read as 0
+  if (Math.abs(x) >= 0.005 && Math.abs(x) < 0.5) return `${x > 0 ? "+" : ""}${num(x, 2)}`;
+  const r = Math.round(x) || 0; return `${r > 0 ? "+" : ""}${num(r, 0)}`; };
 // a stock in the F&O ban: its positions' net delta before the ban and now, highlighted if it moved
 function banBox(sym, list) {
   const b = banOf(sym);
@@ -214,7 +227,7 @@ const sfModes = (id) => `<div class="chips" id="${id}" role="group" aria-label="
 function fillDeltaSyms(sel) {
   const active = S.positions.filter((p) => !p.off), syms = [...new Set(active.map((p) => p.u))], saved = sfGet("dsym");
   const pick = syms.includes(saved) ? saved : syms.find(banOf) || syms[0];
-  sel.innerHTML = syms.map((u) => `<option value="${esc(u)}"${u === pick ? " selected" : ""}>${esc(u)} · net delta ${units(netDelta(active.filter((p) => p.u === u)).now)}${banOf(u) ? " · F&amp;O ban" : ""}</option>`).join("")
+  sel.innerHTML = syms.map((u) => `<option value="${esc(u)}"${u === pick ? " selected" : ""}>${esc(u)} · net delta ${units(checkNet(active.filter((p) => p.u === u)))}${banOf(u) ? " · F&amp;O ban" : ""}</option>`).join("")
     || '<option value="">No positions ticked</option>';
 }
 const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -396,7 +409,7 @@ async function calculatorPage() {
 
   function banInfo(sym, pos, ct) {
     const b = banOf(sym), was = b?.deltas[banKey(pos.kind, pos.pe, pos.k)]?.[0];
-    return b ? `<br>${banTag(sym)} ${banSince(b)}${was != null && pos.kind !== "F" ? ` · delta ${num(was, 4)} before the ban, ${num(ct.d, 4)} now ${deltaChg(ct.d, was)}` : ""}` : "";
+    return b ? `<br>${banTag(sym)} ${banSince(b)}${was != null && pos.kind !== "F" ? ` · delta ${dTxt(was)} before the ban, ${dTxt(ct.d)} now ${deltaChg(ct.d, was)}` : ""}` : "";
   }
 
   let curSym = fU.value.trim().toUpperCase();
@@ -748,7 +761,7 @@ async function renderPositions() {
         <td class="ct"><span class="side ${p.qty > 0 ? "b" : "s"}" title="${p.qty > 0 ? "Buy" : "Sell"}">${p.qty > 0 ? "B" : "S"}</span>${label(p)}${banTag(p.u)}${ct ? "" : ' <span class="up">(expired / not in file)</span>'}</td>
         <td class="num nowrap"><input type="number" class="lotin" data-i="${i}" min="1" step="1" value="${p.lot > 1 ? p.lots : q}" aria-label="${p.lot > 1 ? "Lots" : "Quantity"}" title="${p.lot > 1 ? "Lots: type a new number" : "Quantity: type a new number"}">${p.lot > 1 ? `<span class="lotsz"> ×${p.lot}</span>` : ""}</td>
         <td class="num">${ct ? num(ct.p) : "–"}</td>
-        <td class="num">${ct ? `${num(ct.d, 2)}${was != null && p.kind !== "F" ? `<div title="Delta per unit: ${num(was, 4)} before the F&amp;O ban, ${num(ct.d, 4)} now">${deltaChg(ct.d, was)}</div>` : ""}<div class="posd" title="Quantity × delta">${units(p.qty * ct.d)}</div>` : "–"}</td>
+        <td class="num">${ct ? `${num(ct.d, 2)}${was != null && p.kind !== "F" ? `<div title="Delta per unit: ${dTxt(was)} before the F&amp;O ban, ${dTxt(ct.d)} now">${deltaChg(ct.d, was)}</div>` : ""}<div class="posd" title="Quantity × delta">${units(p.qty * ct.d)}</div>` : "–"}</td>
         <td class="num eff">${change(delta[i], p.off ? "switched on" : "switched off")}</td>
         <td><button class="x" data-i="${i}" title="Remove" aria-label="Remove"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></td></tr>`;
     }).join("");
@@ -942,7 +955,7 @@ async function renderDeltaView() {
       <th class="num" title="Lots held at the start of the day (minus = sold) and quantity × BOD delta">BOD lots</th><th class="num" title="Lots now, from Positions (minus = sold; a position switched off counts as 0) and quantity × latest delta">Now lots</th><th class="num" title="Now less BOD: position delta (units), and below it delta per unit">Change</th></tr>
     ${c.rows.map((r) => {
       const b = lotsOf(r, r.bq), l = lotsOf(r, r.lq), unit = (q, d) => (q ? (d == null ? "–" : units(q * d)) : "0");
-      return `<tr><td class="ct" style="white-space:normal">${posLabel(r.p).slice(esc(r.p.u).length + 1)}<div class="posd">${b.lot > 1 ? `lot ${b.lot}` : "units"}${r.db != null && r.dl != null ? ` · Δ ${num(r.db, 4)} → ${num(r.dl, 4)}` : ""}</div></td>
+      return `<tr><td class="ct" style="white-space:normal">${posLabel(r.p).slice(esc(r.p.u).length + 1)}<div class="posd">${b.lot > 1 ? `lot ${b.lot}` : "units"}${r.db != null && r.dl != null ? ` · Δ ${dTxt(r.db)} → ${dTxt(r.dl)}` : ""}</div></td>
         <td class="num">${fmtLots(Math.round(b.n))}<div class="posd">${unit(r.bq, r.db)}</div></td>
         <td class="num">${fmtLots(l.n)}<div class="posd">${unit(r.lq, r.dl)}</div></td>
         <td class="num">${pill(rowChange(r))}<div class="posd" title="Change in delta per unit">${r.dl == null || r.db == null ? "" : signed(r.dl - r.db, 4)}</div></td></tr>`;
@@ -1084,6 +1097,7 @@ async function shortfallPage() {
             <input id="sfDelta" inputmode="decimal" autocomplete="off" style="width:100%;font-size:18px" placeholder="e.g. 500">
             <div class="toolbar" id="sfPct" style="margin:8px 0 0;gap:8px"><button data-f="bod" id="sfBod" title="Cut until the net delta is back to its BOD delta (needs the BOD lots, set in Positions)">Until BOD</button></div>
             <div id="sfDParsed" class="hint"></div>
+            <div id="sfBan"></div>
           </div>
           <label class="hint" id="sfCashL" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
             <input type="checkbox" role="switch" class="switch" id="sfCash">
@@ -1125,7 +1139,9 @@ async function shortfallPage() {
   dAmt.value = sfGet("damt");
   const byDelta = () => mode === "delta";
   const inPlan = (p) => !byDelta() || p.u === symSel.value; // delta: one underlying at a time
-  const posDelta = (p) => p.qty * (posContract(p)?.d ?? 0);
+  const posDelta = (p) => p.qty * (checkDelta(p) ?? 0);
+  // the amount "Until BOD" worked out, unrounded, while the box still shows it: a rounded one could stop just short
+  let exact = null;
   // delta to cut to get back to the BOD delta (BOD lots x BOD-file delta), as on the Delta page; null if no BOD lots
   let bodInfo = null;
   const refreshBod = async () => {
@@ -1137,24 +1153,48 @@ async function shortfallPage() {
       try {
         const cache = S.meta.bod ? contractCache.bod : contractCache.latest;
         await loadContracts(cache, !!S.meta.bod, sym);
-        let bod = 0;
+        let bod = 0, base = 0;
         for (const key of Object.keys(set)) {
           const [u, kind, pe, k] = key.split("|");
-          bod += set[key] * (posContract({ u, kind, pe, k: kind === "F" ? null : Number(k) }, cache)?.d ?? 0);
+          const p = { u, kind, pe, k: kind === "F" ? null : Number(k) };
+          bod += set[key] * (posContract(p, cache)?.d ?? 0);
+          base += set[key] * (checkDelta(p) ?? 0);
         }
-        bodInfo = { sym, bod: Math.round(bod) };
+        // F&O ban: the base position is measured with the same deltas as the position now, as in NSE's penalty
+        bodInfo = { sym, bod: banOf(sym) ? base : bod, set, lots: !!bodPositions().syms[sym] };
       } catch {}
     }
     if (symSel.value !== sym) return;
-    if (byDelta()) { drawBodBtn(); if (!parseAmount(dAmt.value) && bodInfo) runBodDefault(); }
+    if (byDelta()) { drawBanLine(); if (!parseAmount(dAmt.value) && bodInfo) runBodDefault(); else if (banOf(sym)) run(); }
   };
   const bodNeed = () => {
     if (!bodInfo || bodInfo.sym !== symSel.value) return null;
-    const lat = Math.round(netDelta(active.filter(inPlan)).now), bod = bodInfo.bod;
+    const lat = checkNet(active.filter(inPlan)), bod = bodInfo.bod;
     return Math.max(Math.abs(lat) - Math.abs(bod), lat * bod < 0 ? Math.abs(lat) : 0);
   };
-  const drawBodBtn = () => {};
-  const runBodDefault = () => { const n = bodNeed(); if (n > 0) { dAmt.value = String(n); run(); } };
+  const setNeed = (n) => { exact = n; dAmt.value = String(Math.ceil(n - 1e-6)); run(); };
+  const runBodDefault = () => { const n = bodNeed(); if (n > 0.005) setNeed(n); };
+  // F&O ban: the check NSE makes, on the BOD lots and the positions left after cutting c (units per active position)
+  const banAfter = (c) => {
+    if (!banOf(symSel.value) || !bodInfo?.lots || bodInfo.sym !== symSel.value) return null;
+    const nowQty = {};
+    active.forEach((p, i) => { if (inPlan(p)) { const k = posKey(p); nowQty[k] = (nowQty[k] || 0) + Math.sign(p.qty) * (Math.abs(p.qty) - c[i]); } });
+    return banCheck([...new Set([...Object.keys(nowQty), ...Object.keys(bodInfo.set)])].map((key) => {
+      const [u, kind, pe, k] = key.split("|");
+      return { bq: bodInfo.set[key] || 0, lq: nowQty[key] || 0, d: checkDelta({ u, kind, pe, k: kind === "F" ? null : Number(k) }) };
+    }), S.contracts[symSel.value]?.spot || 0);
+  };
+  const drawBanLine = () => {
+    const R = banAfter(active.map(() => 0)), el = $("#sfBan");
+    if (!el) return;
+    if (!banOf(symSel.value)) { el.innerHTML = ""; return; }
+    if (!R || R.missing) { el.innerHTML = `<div class="banbox"><b>F&amp;O ban</b>: ${R ? "some contracts have no delta in the file, so the ban check can't be made." : "enter the BOD lots in Positions to check these positions against the ban."}</div>`; return; }
+    const lat = checkNet(active.filter(inPlan)), n = bodNeed();
+    el.innerHTML = `<div class="banbox${R.qty ? " on" : ""}"><b>F&amp;O ban${R.qty ? ": violation" : ""}</b>. Net delta ${units(bodInfo.bod)} at BOD, <b>${units(lat)}</b> now. ${
+      R.flip ? `It has <b>changed sign</b>: bring it to 0, or back to the ${bodInfo.bod < 0 ? "minus" : "plus"} side.`
+        : R.qty ? `It has <b>grown</b>: reduce it by at least ${num(Math.ceil(n - 1e-6), 0)} without going past zero.`
+        : R.fresh.length ? "The net delta is within its BOD level, but a contract added today adds delta: see the calculator's Delta view." : "Within its BOD level, same sign."}</div>`;
+  };
   const drawMode = () => {
     document.querySelectorAll("#sfMode button").forEach((x) => { x.classList.toggle("on", x.dataset.m === mode); x.setAttribute("aria-pressed", x.dataset.m === mode); });
     $("#sfByMargin").hidden = byDelta();
@@ -1189,7 +1229,7 @@ async function shortfallPage() {
 
   const lotOf = (p) => (p.lot > 1 ? p.lot : 1);
   const unitName = (p) => (p.lot > 1 ? "lots" : "qty");
-  let target = 0, cuts = [], suggested = [], order = [];
+  let target = 0, cuts = [], suggested = [], order = [], together = false;
 
   // rows in the order the plan cuts them: suggested ones first; nearest expiry; unhedged (if set); OTM shorts, least premium first
   const isOtm = active.map((p) => isOtmShort(S.contracts[p.u], p));
@@ -1225,29 +1265,32 @@ async function shortfallPage() {
     if (fits.some((p) => p.keep)) return "The rest is in positions you've chosen to keep. Tick them to allow cutting them.";
     // only lots too big to fit are left: name the one that would land nearest zero, to add by hand
     const past = more.filter((p) => !p.keep && !locked(p)).map((p) => ({ p, to: net - posDelta(p) / Math.abs(p.qty) * lotOf(p) })).sort((x, y) => Math.abs(x.to) - Math.abs(y.to))[0];
-    return past ? `One more lot would take it past zero: the nearest is ${posLabel(past.p)}, to ${units(past.to)}. Add it by hand below if you want that.` : "Nothing else that may be cut reduces it.";
+    return past ? `One more lot would take it past zero: the nearest is ${posLabel(past.p)}, to ${units(past.to)}. ${banOf(symSel.value) ? "In the F&amp;O ban a change of sign is a violation." : "Add it by hand below if you want that."}` : "Nothing else that may be cut reduces it.";
   }
 
   function runDelta() {
     sfSet("damt", dAmt.value);
-    const sym = symSel.value, net = netDelta(active.filter(inPlan)).now;
+    const sym = symSel.value, net = checkNet(active.filter(inPlan));
     // a minus sign means a target net delta (e.g. the BOD delta -456), not an amount to reduce by
     const typed = parseAmount(dAmt.value), isTarget = /^\s*[-−–]/.test(dAmt.value) && typed > 0 && net < 0;
     const asked = isTarget ? Math.max(0, Math.abs(net) - typed) : typed;
     const missing = active.filter((p) => inPlan(p) && !posContract(p)).length;
-    target = Math.min(asked, Math.abs(net));
-    $("#sfPct").querySelectorAll("button").forEach((x) => (x.disabled = Math.abs(net) < 0.5));
+    target = Math.min(exact ?? asked, Math.abs(net));
+    if (Math.abs(net) - target < 0.5) target = Math.abs(net); // "all of it": the last fraction would still have a sign
+    $("#sfPct").querySelectorAll("button").forEach((x) => (x.disabled = Math.abs(net) < 0.005));
     $("#sfDParsed").textContent = [isTarget ? (asked > 0 ? `Read as a target net delta of -${num(typed, 0)}: reduce by ${num(asked, 0)}.` : `Already at or past a net delta of -${num(typed, 0)}: nothing to reduce.`) : "",
       asked > Math.abs(net) + 1 ? `The net delta is ${units(net)}, so this plans to bring it to zero.` : "",
       missing ? `${missing} position${missing > 1 ? "s aren't" : " isn't"} in this SPAN file, so counted as zero delta.` : ""].filter(Boolean).join(" ");
-    if (Math.abs(net) < 0.5 || !(target > 0)) {
+    if (Math.abs(net) < 0.005 || !(target > 0)) {
       $("#sfResult").innerHTML = `<div class="muted" style="font-size:13px">${esc(sym)} net delta now (units)${banTag(sym)}</div><div class="total">${units(net)}</div>
-        <p class="muted">${Math.abs(net) < 0.5 ? "Already at zero: nothing to reduce." : "Enter how much to reduce it by to see which positions to cut."}</p>`;
+        <p class="muted">${Math.abs(net) < 0.005 ? "Already at zero: nothing to reduce." : "Enter how much to reduce it by to see which positions to cut."}</p>`;
       return;
     }
-    // half a unit of slack: amounts are shown rounded
-    const plan = planDelta(S.contracts, active, sym, Math.max(target - 0.5, 1e-3), { deltaOf: (p) => posContract(p)?.d, today, allowed: (p) => !p.keep, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked, order: "ideal" });
+    // half a unit of slack, as amounts are shown rounded; none when it must reach zero or the BOD delta
+    const slack = exact != null || target === Math.abs(net) ? 0 : 0.5;
+    const plan = planDelta(S.contracts, active, sym, Math.max(target - slack, 1e-6), { deltaOf: checkDelta, today, allowed: (p) => !p.keep, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked, order: "ideal" });
     suggested = plan.cut;
+    together = plan.together;
     cuts = [...suggested];
     order = active.map((p, i) => i).filter((i) => inPlan(active[i]) && !active[i].keep && !locked(active[i]))
       .sort(idealFirst);
@@ -1281,9 +1324,9 @@ async function shortfallPage() {
 
   function render() {
     const tot = evalCuts(cuts), d = byDelta();
-    const net = d ? netDelta(active.filter(inPlan)).now : 0, dCut = (i) => -posDelta(active[i]) / Math.abs(active[i].qty) * cuts[i];
+    const net = d ? checkNet(active.filter(inPlan)) : 0, dCut = (i) => -posDelta(active[i]) / Math.abs(active[i].qty) * cuts[i];
     const netEnd = d ? net + order.reduce((t, i) => t + dCut(i), 0) : 0, reduced = Math.abs(net) - Math.abs(netEnd);
-    const flipped = d && netEnd * net < 0 && Math.abs(netEnd) >= 0.5;
+    const flipped = d && netEnd * net < 0 && Math.abs(netEnd) >= 0.005;
     const short = target - tot.freed;
     // each row: what the plan frees less without that row's cut (cuts interact through hedges)
     const rowFreed = cuts.map((c, i) => {
@@ -1295,11 +1338,15 @@ async function shortfallPage() {
     // only positions being cut (or suggested); the others on request, to add a cut by hand
     const shownRows = order.filter((i) => showAll || cuts[i] || suggested[i]), others = order.filter((i) => !cuts[i] && !suggested[i]).length;
     const who = edited ? " · your edits" : " · suggested cuts";
+    const R = d ? banAfter(cuts) : null;
     const dShort = target - reduced, sym = symSel.value, rise = tot.end - tot.now;
     const head = d ? `
       <div class="muted" style="font-size:13px">${esc(sym)}${banTag(sym)} net delta ${dShort <= 0.5 ? "reduced as asked" : "not reduced enough yet"}${who}</div>
       <div class="total">${units(net)} → ${units(netEnd)}</div>
       <p class="${dShort <= 0.5 ? "down" : "up"}" style="margin:4px 0 0">${reduced < -0.5 ? `Moves ${num(-reduced, 0)} further from zero.` : `${num(Math.max(0, reduced), 0)} closer to zero, of ${num(target, 0)} asked.`}${dShort > 0.5 && !edited ? ` ${whyShort(netEnd)}` : ""}${flipped ? " These cuts take it past zero, to the other side." : ""}</p>
+      ${together && !edited ? `<p class="hint" style="margin:6px 0 0"><b>Make all of these cuts.</b> They only work together: some of them alone can take the net delta past zero or further from it.</p>` : ""}
+      ${R && !R.missing ? `<div class="banbox${R.qty ? " on" : ""}" style="margin-top:8px"><b>F&amp;O ban after these cuts:</b> ${R.flip ? `still a violation, the sign is different from BOD (${units(bodInfo.bod)}).` : R.qty ? `still a violation, larger than at BOD (${units(bodInfo.bod)}).`
+        : R.fresh.length ? "net delta is fine, but a contract added today still adds delta." : `no violation (${units(bodInfo.bod)} at BOD).`}</div>` : ""}
       <div class="kv" style="margin-top:10px">
         <div>Margin required now</div><div class="v">${inr(tot.now)}</div>
         <div>After the cuts</div><div class="v">${inr(tot.end)}</div>
@@ -1364,30 +1411,30 @@ async function shortfallPage() {
   document.querySelectorAll("#sfMode button").forEach((x) => (x.onclick = () => {
     mode = x.dataset.m; showAll = false;
     sfSet("mode", mode);
-    drawMode(); drawPos(); run();
+    drawMode(); drawPos(); run(); drawBanLine();
   }));
-  symSel.onchange = () => { sfSet("dsym", symSel.value); showAll = false; drawPos(); run(); refreshBod(); };
+  symSel.onchange = () => { sfSet("dsym", symSel.value); showAll = false; exact = null; $("#sfBan").innerHTML = ""; drawPos(); run(); refreshBod(); };
   $("#sfPct").querySelectorAll("button").forEach((x) => (x.onclick = () => {
+    exact = null;
     if (x.dataset.f === "bod") {
       // first choice: back to the BOD delta. If that can't be done safely (no BOD lots, or the net delta has
       // changed sign since BOD), go to zero instead.
-      const n = bodNeed(), toZero = Math.round(Math.abs(netDelta(active.filter(inPlan)).now));
-      if (n == null || bodInfo.bod * Math.round(netDelta(active.filter(inPlan)).now) <= 0) {
-        dAmt.value = String(Math.max(1, toZero)); run();
+      const n = bodNeed(), lat = checkNet(active.filter(inPlan));
+      if (n == null || bodInfo.bod * lat <= 0) {
+        if (Math.abs(lat) >= 0.005) setNeed(Math.abs(lat));
         $("#sfDParsed").textContent = n == null ? "The BOD delta could not be worked out, so this plans to bring it to zero." : "The net delta is on the other side of zero from BOD, so this plans to bring it to zero.";
         return;
       }
-      dAmt.value = String(n);
+      if (n > 0.005) setNeed(n);
       const noLots = !bodPositions().syms[bodInfo.sym] ? " No BOD lots entered, so positions are taken as unchanged since BOD: if you closed or traded any today, enter the BOD lots in Positions first." : "";
-      $("#sfDParsed").textContent = (n > 0 ? "" : `Already within its BOD delta (${units(bodInfo.bod)}): nothing needed to get back to it.`) + noLots;
-      if (n > 0) run();
+      $("#sfDParsed").textContent = (n > 0.005 ? "" : `Already within its BOD delta (${units(bodInfo.bod)}): nothing needed to get back to it.`) + noLots;
       return;
     }
-    dAmt.value = Math.max(1, Math.round(Math.abs(netDelta(active.filter(inPlan)).now) * x.dataset.f));
+    dAmt.value = Math.max(1, Math.round(Math.abs(checkNet(active.filter(inPlan))) * x.dataset.f));
     run();
   }));
-  dAmt.addEventListener("input", run);
-  drawMode(); drawBodBtn();
+  dAmt.addEventListener("input", () => { exact = null; run(); });
+  drawMode();
   amt.addEventListener("input", run);
   cashBox.addEventListener("change", run);
   nakedBox.addEventListener("change", run);
@@ -1509,7 +1556,7 @@ async function banPage(arg) {
       <th class="num">Change since ban began</th><th class="num">Change vs prev close</th></tr>` + (rows.map((o) => {
       const [was, prev] = b.deltas[banKey(o.o, o.pe, o.k)] || [];
       return `<tr><td><b>${strk(o.k)}</b> ${o.o === "C" ? "CE" : "PE"}</td><td class="num">${num(o.p)}</td><td class="num">${num(was, 4)}</td><td class="num">${num(prev, 4)}</td>
-        <td class="num"><b>${num(o.d, 4)}</b></td><td class="num">${deltaChg(o.d, was)}</td><td class="num">${deltaChg(o.d, prev)}</td></tr>`;
+        <td class="num"><b>${dTxt(o.d)}</b></td><td class="num">${deltaChg(o.d, was)}</td><td class="num">${deltaChg(o.d, prev)}</td></tr>`;
     }).join("") || `<tr><td class="empty" colspan="7">${q ? `No ${esc(pe2date(pe))} option matches “${esc(q)}”.` : "No options to show."}</td></tr>`);
   }
   $("#bPe").onchange = (e) => { pe = e.target.value; draw(); };

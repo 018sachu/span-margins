@@ -72,17 +72,62 @@ function cutOrder(unders, positions, { today, unhedgedFirst, order }) {
 // units cut at a time: a lot, or up to 50 slices when the lot size isn't known
 const stepOf = (p) => (p.lot > 1 ? p.lot : Math.max(1, Math.ceil(Math.abs(p.qty) / 50)));
 
+// Cuts of two or three positions together that bring the net delta into [0, limit] on its own side, when no lot-by-lot
+// path gets there: e.g. a sold put (+240) and the bought put hedging it (-23), where the first alone would go past
+// zero. Best: leaves no more unhedged sold options than now, then the fewest lots, then nearest zero.
+// per: delta per unit held; rem: units held; ok(i): may be cut. Returns units to cut per position, or null.
+function comboCut(positions, per, rem, step, start, limit, ok) {
+  const side = Math.sign(start), eps = 1e-6;
+  const idx = positions.map((p, i) => i).filter((i) => ok(i) && rem[i] && Math.abs(per[i]) > 1e-9);
+  const lots = (i) => Math.ceil(rem[i] / step[i]), unitsOf = (i, n) => Math.min(rem[i], n * step[i]);
+  const nakedOf = (r) => unhedgedUnits(positions, r).reduce((a, b) => a + b, 0), naked0 = nakedOf(rem);
+  let best = null;
+  const consider = (picks) => {
+    const cut = positions.map(() => 0);
+    let n = 0;
+    for (const [i, k] of picks) { cut[i] = unitsOf(i, k); n += k; }
+    const end = side * (start - cut.reduce((t, c, i) => t + c * per[i], 0));
+    if (end < -eps || end > limit + eps) return;
+    const more = Math.max(0, nakedOf(rem.map((r, i) => r - cut[i])) - naked0);
+    if (!best || more < best.more || (more === best.more && (n < best.n || (n === best.n && end < best.end - eps)))) best = { cut, n, end, more };
+  };
+  // the last position's lots follow from the others': only the few counts at the edges of the range are tried
+  const last = (picks, net, i) => {
+    const g = side * per[i] * step[i], max = lots(i), a = (net - limit) / g, b = net / g;
+    const lo = Math.max(1, Math.ceil(Math.min(a, b) - eps)), hi = Math.min(max, Math.floor(Math.max(a, b) + eps));
+    for (const k of new Set([lo, hi, max])) if (k >= 1 && k <= max) consider([...picks, [i, k]]);
+  };
+  const s0 = side * start, after = (net, i, k) => net - side * per[i] * unitsOf(i, k);
+  for (const i of idx) last([], s0, i);
+  for (const i of idx) for (const j of idx) {
+    if (i === j) continue;
+    for (let k = 1; k <= lots(i); k++) last([[i, k]], after(s0, i, k), j);
+  }
+  // three at once only when two aren't enough, and only while it stays quick
+  const size = idx.reduce((t, i) => t + lots(i), 0);
+  if (!best && size * size * idx.length < 2e6) {
+    for (let a = 0; a < idx.length; a++) for (let b = a + 1; b < idx.length; b++) for (const j of idx) {
+      const i = idx[a], h = idx[b];
+      if (j === i || j === h) continue;
+      for (let k = 1; k <= lots(i); k++) for (let m = 1; m <= lots(h); m++) last([[i, k], [h, m]], after(after(s0, i, k), h, m), j);
+    }
+  }
+  if (!best) consider(idx.map((i) => [i, lots(i)])); // closing everything that may be cut
+  return best && best.cut;
+}
+
 // Delta plan: cut positions of one underlying, one lot at a time, until its net delta (quantity x delta) is at least
 // reduceBy closer to zero. Only positions on the net delta's side help; a cut that would turn the net delta to the
-// other side is never made, so it can stop a little short. Same order of cuts as planReduction.
+// other side is never made. If that stops short, cuts of several positions together are tried (comboCut; together:
+// true in the result: they must all be made). Same order of cuts as planReduction.
 // deltaOf(p): the contract's delta per unit (null if it's not in the file).
 export function planDelta(unders, positions, u, reduceBy, { deltaOf, today = null, allowed = () => true, sellLongOptions = false, unhedgedFirst = false, order = "fewest" }) {
   const rem = positions.map((p) => Math.abs(p.qty)), step = positions.map(stepOf);
   const per = positions.map((p) => (p.u === u ? Math.sign(p.qty) * (deltaOf(p) ?? 0) : 0)); // delta per unit held
   const start = per.reduce((t, d, i) => t + d * rem[i], 0), side = Math.sign(start);
   const { passesFor, premium } = cutOrder(unders, positions, { today, unhedgedFirst, order });
-  const may = positions.map((p, i) => p.u === u && (sellLongOptions || !isLongOption(p)) && allowed(p, i) && per[i] * side > 1e-6);
-  const cut = positions.map(() => 0);
+  const may = positions.map((p, i) => p.u === u && (sellLongOptions || !isLongOption(p)) && allowed(p, i) && per[i] * side > 1e-9);
+  let cut = positions.map(() => 0), together = false;
   let net = start;
   for (let guard = 0; Math.abs(start) - net * side < reduceBy - 1e-6 && guard < 20000; guard++) {
     const left = reduceBy - (Math.abs(start) - net * side);
@@ -104,7 +149,12 @@ export function planDelta(unders, positions, u, reduceBy, { deltaOf, today = nul
     if (!best) break;
     cut[best.i] += best.units; rem[best.i] -= best.units; net -= side * best.gain;
   }
-  return { start, end: net, reduced: Math.abs(start) - Math.abs(net), covered: Math.abs(start) - net * side >= reduceBy - 1e-6, cut };
+  if (side && Math.abs(start) - net * side < reduceBy - 1e-6) {
+    const combo = comboCut(positions, per, positions.map((p) => Math.abs(p.qty)), step, start, Math.max(0, Math.abs(start) - reduceBy),
+      (i) => positions[i].u === u && (sellLongOptions || !isLongOption(positions[i])) && allowed(positions[i], i));
+    if (combo) { cut = combo; together = true; net = start - cut.reduce((t, c, i) => t + c * per[i], 0); }
+  }
+  return { start, end: net, reduced: Math.abs(start) - Math.abs(net), covered: Math.abs(start) - net * side >= reduceBy - 1e-6, cut, together };
 }
 
 // pairSides: a sold call and a sold put of the same underlying and expiry (a strangle, an iron condor's short legs)

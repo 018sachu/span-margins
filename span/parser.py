@@ -95,7 +95,8 @@ def _own_d(el, composite: float) -> float:
     """A contract's own delta: its <d> element (not the one inside <ra>); the composite one if it has none."""
     x = el.find("d")
     try:
-        return round(float(x.text), 4) if x is not None and x.text and x.text.strip() else composite
+        # all 6 decimals of the file: 0.000042 x 50,000 is +2 units, enough to change a net delta's sign (F&O ban)
+        return round(float(x.text), 6) if x is not None and x.text and x.text.strip() else composite
     except ValueError:
         return composite
 
