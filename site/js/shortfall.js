@@ -41,7 +41,7 @@ export function isOtmShort(under, p) {
 // (out-of-the-money ones first) go before any hedged leg. Later groups are touched only when the
 // earlier ones have nothing left that frees funds. order "fewest": the cuts that free the most per lot.
 // Returns rem (units still held) -> groups of positions in the order they're cut: tests on the position's index, where
-// .cheapest means "the least premium first" within the group. premium: per position, as described above.
+// .cheapest means "the least premium first" within the group (planReduction: see fewestFirst). premium: per position, as described above.
 function cutOrder(unders, positions, { today, unhedgedFirst, order }) {
   const otm = positions.map((p) => isOtmShort(unders[p.u], p));
   const premium = positions.map((p, i) => {
@@ -68,6 +68,15 @@ function cutOrder(unders, positions, { today, unhedgedFirst, order }) {
     return passes;
   };
   return { passesFor, premium };
+}
+// Fewer contracts to trade: premiums within 0.002% of the underlying's price (₹0.50 at 25,000) of the cheapest count
+// as equal, and among those a contract already being cut is finished before another is started; the next one started
+// is the one with the most units left, so it goes furthest, then the least premium.
+const NEAR_PREMIUM = 2e-5;
+function fewestFirst(list, premium, cut, rem) {
+  const least = Math.min(...list.map((i) => premium[i]));
+  return list.filter((i) => premium[i] <= least + NEAR_PREMIUM)
+    .sort((a, b) => (cut[b] > 0) - (cut[a] > 0) || rem[b] - rem[a] || premium[a] - premium[b])[0];
 }
 // units cut at a time: a lot, or up to 50 slices when the lot size isn't known
 const stepOf = (p) => (p.lot > 1 ? p.lot : Math.max(1, Math.ceil(Math.abs(p.qty) / 50)));
@@ -190,16 +199,17 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
   const cut = new Array(n).fill(0), relBy = new Array(n).fill(0), cashBy = new Array(n).fill(0);
   for (let guard = 0; freed < target - 0.5 && guard < 2000; guard++) {
     const cands = [...Array(n).keys()].filter((i) => rem[i] > 0 && (sellLongOptions || !isLongOption(positions[i])) && allowed(positions[i], i));
-    // the other side's sold option to cut with i (the one with the most lots left), when pairing
-    const partnerOf = (i) => {
+    // the other side's sold option to cut with i, when pairing: from the same group if it has one, chosen the same way
+    const partnerOf = (i, inPass) => {
       const p = positions[i];
       if (!pairSides || p.kind === "F" || p.qty >= 0) return -1;
-      let j = -1;
-      for (const k of cands) {
+      const other = cands.filter((k) => {
         const q = positions[k];
-        if (q.u === p.u && q.pe === p.pe && q.kind !== "F" && q.kind !== p.kind && q.qty < 0 && (j < 0 || rem[k] > rem[j])) j = k;
-      }
-      return j;
+        return q.u === p.u && q.pe === p.pe && q.kind !== "F" && q.kind !== p.kind && q.qty < 0;
+      });
+      const same = other.filter(inPass);
+      if (same.length && inPass.cheapest) return fewestFirst(same, premium, cut, rem);
+      return (same.length ? same : other).reduce((j, k) => (j < 0 || rem[k] > rem[j] ? k : j), -1);
     };
     // what cutting these legs (position -> units left) does
     const moveOf = (i, legsCut) => {
@@ -215,16 +225,22 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
     let best = null, pass = null;
     // the first group with a cut that frees funds is used
     for (const inPass of passesFor(rem)) {
-      for (const i of cands) {
-        if (!inPass(i)) continue;
-        const j = partnerOf(i), legsCut = new Map([[i, Math.max(0, rem[i] - step[i])]]);
+      let group = cands.filter(inPass);
+      // the least premium first: the best contract by fewestFirst whose cut frees funds
+      while (inPass.cheapest && group.length && !best) {
+        const i = fewestFirst(group, premium, cut, rem);
+        const j = partnerOf(i, inPass), legsCut = new Map([[i, Math.max(0, rem[i] - step[i])]]);
+        if (j >= 0) legsCut.set(j, Math.max(0, rem[j] - step[j]));
+        const move = moveOf(i, legsCut);
+        if (move.gain > 0.5) best = move;
+        group = group.filter((k) => k !== i);
+      }
+      if (inPass.cheapest) group = [];
+      for (const i of group) {
+        const j = partnerOf(i, inPass), legsCut = new Map([[i, Math.max(0, rem[i] - step[i])]]);
         if (j >= 0) legsCut.set(j, Math.max(0, rem[j] - step[j]));
         const move = moveOf(i, legsCut), { gain } = move;
         if (gain <= 0.5) continue;
-        if (inPass.cheapest && best && Math.abs(premium[i] - premium[best.i]) > 1e-9) {
-          if (premium[i] < premium[best.i]) best = move;
-          continue;
-        }
         // the most freed per cut, but once one cut covers what's left, the smallest such cut (least to undo)
         const left = target - freed, covers = gain >= left - 0.5, bestCovers = best && best.gain >= left - 0.5;
         if (!best || (covers && (!bestCovers || gain < best.gain)) || (!covers && !bestCovers && gain > best.gain))

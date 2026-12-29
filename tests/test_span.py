@@ -1100,6 +1100,41 @@ class PairSidesTests(unittest.TestCase):
         self.assertAlmostEqual(out["allFreed"], out["total"], delta=1)
 
 
+class FewContractsTests(unittest.TestCase):
+    """Sold options with nearly the same premium left: one contract is finished before the next is started."""
+
+    def test_finishes_one_contract_first(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        # made-up underlying at 1000 (a premium within 0.02 counts as equal): risk per unit grows as the price nears the strike
+        moves = [0, 0, 1, 1, -1, -1, 2, 2, -2, -2, 3, 3, -3, -3, 6, -6]
+        def opt(o, k, prem):
+            risk = [-max(0, (30 * m - (k - 1000)) if o == "C" else (-30 * m - (1000 - k))) for m in moves]
+            return [o, k, prem, 0.01 if o == "C" else -0.01, 0.2, risk]
+        rows = [opt("C", 1040, 0.06), opt("C", 1050, 0.05), opt("C", 1060, 0.05), opt("P", 960, 0.06),
+                opt("P", 950, 0.05), opt("P", 940, 0.05), opt("C", 1020, 2.0)]
+        under = {"spot": 1000, "priceScan": 90, "volScan": 0.04, "som": 0, "spreads": [], "futures": [], "options": {"20261229": rows}}
+        lots = [10, 10, 15, 10, 10, 15, 30]
+        legs = [{"u": "TEST", "kind": r[0], "pe": "20261229", "k": r[1], "qty": -50 * n, "lot": 50} for r, n in zip(rows, lots)]
+        js = f"""
+          import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+          import {{ planReduction }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+          const u = {{ TEST: expandUnderlying({json.dumps(under)}) }}, legs = {json.dumps(legs)}, cfg = {{ as_of: "20261229" }};
+          const need = (l) => {{ const r = portfolioMargin(u, l, cfg); return r.total - r.premiumPaid; }};
+          const after = (c) => need(legs) - need(legs.map((p, i) => ({{ ...p, qty: p.qty + 50 * (c[i] || 0) }})));
+          const o = {{ cash: false, priceOf: () => 0, order: "ideal", unhedgedFirst: true, pairSides: true }};
+          const plan = (t) => {{ const r = planReduction(u, legs, t, cfg, o); return {{ covered: r.covered, cut: Object.fromEntries(r.rows.map((x) => [x.i, x.cut / 50])) }}; }};
+          console.log(JSON.stringify([plan(after([0, 0, 8, 0, 0, 8])), plan(after([0, 5, 15, 0, 5, 15]))]));
+        """
+        few, more = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                              text=True, check=True).stdout)
+        self.assertEqual(few, {"covered": True, "cut": {"2": 8, "5": 8}})  # one call and one put, not a lot from each
+        self.assertTrue(more["covered"])
+        self.assertEqual((more["cut"]["2"], more["cut"]["5"]), (15, 15))    # both finished before the next ones
+        self.assertEqual(len(more["cut"]), 4)
+        self.assertNotIn("6", more["cut"])                                  # the dear one (2.00 left) is untouched
+
+
 class IdealCutTests(unittest.TestCase):
     """order "ideal": nearest expiry first, out-of-the-money sold options first within it, even if it takes more lots."""
 

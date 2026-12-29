@@ -1080,7 +1080,7 @@ async function shortfallPage() {
   app.innerHTML = `
     <h1>Cover a shortfall or reduce delta</h1>
     <p class="lede">Enter the margin shortfall your broker shows, or switch to Delta and enter how much net delta to reduce. This picks the ideal calculator positions to cut, one lot
-      at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest. A sold call and a sold put of the same expiry (a strangle, an iron condor) are cut together, lot for lot, so the position stays balanced; the last lot is cut on one side only if that is enough. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
+      at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest. A sold call and a sold put of the same expiry (a strangle, an iron condor) are cut together, lot for lot, so the position stays balanced; the last lot is cut on one side only if that is enough. Among premiums within a few paise of each other, one contract is finished before the next, so there are fewer to trade. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
     <div class="grid2">
       <div>
         <div class="card">
