@@ -1072,6 +1072,13 @@ class PairSidesTests(unittest.TestCase):
               const cut = (p) => Object.fromEntries(p.rows.map((r) => [r.i, r.cut / 65]));
               const all = planReduction(u, legs, 1e12, cfg, {{ ...o, pairSides: true }});
               console.log(JSON.stringify({{ paired: cut(planReduction(u, legs, half, cfg, {{ ...o, pairSides: true }})),
+                spare: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6].map((x) => {{
+                  const t = (need(legs) - need([])) * x, plan = planReduction(u, legs, t, cfg, {{ ...o, pairSides: true }});
+                  const c = legs.map((_, i) => plan.rows.find((r) => r.i === i)?.cut || 0);
+                  const freed = (c) => need(legs) - need(legs.map((p, i) => ({{ ...p, qty: p.qty + c[i] }})).filter((p) => p.qty));
+                  return {{ t, lots: c.map((q) => q / 65), covered: plan.covered, freed: plan.freed, check: freed(c),
+                    oneLess: c.map((q, i) => (q ? freed(c.map((z, j) => (j === i ? z - 65 : z))) : 0)) }};
+                }}),
                 all: cut(all), allFreed: all.freed, total: need(legs) - need([]) }}));
             """
             out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
@@ -1079,7 +1086,15 @@ class PairSidesTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
         p = out["paired"]
-        self.assertEqual(p.get("0"), p.get("1"))                   # both sides, the same number of lots
+        self.assertLessEqual(abs(p["0"] - p["1"]), 1)              # both sides, the same number of lots (or one apart)
+        for x in out["spare"]:
+            self.assertTrue(x["covered"])
+            self.assertAlmostEqual(x["freed"], x["check"], delta=1)
+            if x["lots"][1] < 10:  # the calls (10 lots) aren't used up
+                self.assertLessEqual(abs(x["lots"][0] - x["lots"][1]), 1)
+            if x["lots"][0] == x["lots"][1]:  # an equal cut only when neither side's last lot is spare
+                self.assertLess(max(x["oneLess"]), x["t"])
+        self.assertTrue(any(x["lots"][0] != x["lots"][1] for x in out["spare"]))
         self.assertGreater(p["0"], 0)
         self.assertEqual(out["all"], {"0": 24, "1": 10})           # the smaller side runs out, then the other alone
         self.assertAlmostEqual(out["allFreed"], out["total"], delta=1)
