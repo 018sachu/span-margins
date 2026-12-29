@@ -1080,7 +1080,7 @@ async function shortfallPage() {
   app.innerHTML = `
     <h1>Cover a shortfall or reduce delta</h1>
     <p class="lede">Enter the margin shortfall your broker shows, or switch to Delta and enter how much net delta to reduce. This picks the ideal calculator positions to cut, one lot
-      at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest. A sold call and a sold put of the same expiry (a strangle, an iron condor) are cut together, lot for lot, so the position stays balanced; the last lot is cut on one side only if that is enough. Among premiums within a few paise of each other, one contract is finished before the next, so there are fewer to trade. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
+      at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest (other sold options: those that cost the least premium to buy back for the margin they free). A sold call and a sold put of the same expiry (a strangle, an iron condor) are cut together, lot for lot, so the position stays balanced; the last lot is cut on one side only if that is enough. Among premiums within a few paise of each other, one contract is finished before the next, so there are fewer to trade. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
     <div class="grid2">
       <div>
         <div class="card">
@@ -1235,7 +1235,7 @@ async function shortfallPage() {
   const isOtm = active.map((p) => isOtmShort(S.contracts[p.u], p));
   const group = (i) => (nakedBox.checked && !naked[i] ? 2 : 0) + (isOtm[i] ? 0 : 1);
   const left = (i) => {
-    if (!isOtm[i]) return 0;
+    if (active[i].kind === "F" || active[i].qty > 0) return 0;
     const c = S.contracts[active[i].u], o = posContract(active[i]);
     return price(active[i]) / ((o && underlyingPrice(c, o)) || c.spot || 1); // MCX: the option's future, not the spot
   };
@@ -1244,7 +1244,7 @@ async function shortfallPage() {
   const why = (p, i) => {
     const nearest = active.filter((x) => inPlan(x) && !x.keep && !locked(x)).map((x) => x.pe).sort()[0];
     return [p.pe === today ? "expires today" : p.pe === nearest ? "nearest expiry" : "later expiry",
-      p.kind === "F" ? "future" : p.qty > 0 ? "bought option" : isOtm[i] ? `OTM, ₹${num(price(p))} premium left` : "sold option, not OTM",
+      p.kind === "F" ? "future" : p.qty > 0 ? "bought option" : isOtm[i] ? `OTM, ₹${num(price(p))} premium left` : `not OTM, ₹${num(price(p))} premium left`,
       p.kind !== "F" && p.qty < 0 && nakedBox.checked ? (naked[i] ? "unhedged" : "hedged") : ""].filter(Boolean).join(" · ");
   };
 

@@ -37,7 +37,8 @@ export function isOtmShort(under, p) {
 
 // order "ideal": which positions go first matters more than how few lots it takes. Nearest expiry first; within an
 // expiry, out-of-the-money sold options, those with the least premium left (as a share of the underlying's price)
-// first: they cost the least to buy back and have the least left to earn. Then the rest. With unhedgedFirst, an expiry's unhedged sold options
+// first: they cost the least to buy back and have the least left to earn. Then the rest; among sold options there, the
+// one that costs the least premium to buy back for what it frees (planReduction). With unhedgedFirst, an expiry's unhedged sold options
 // (out-of-the-money ones first) go before any hedged leg. Later groups are touched only when the
 // earlier ones have nothing left that frees funds. order "fewest": the cuts that free the most per lot.
 // Returns rem (units still held) -> groups of positions in the order they're cut: tests on the position's index, where
@@ -222,6 +223,10 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
       const cf = [...cfs.values()].reduce((a, b) => a + b, 0);
       return { i, legsCut, cfs, g, m, cf, gain: cur - m + cf };
     };
+    // sold options that aren't out of the money: premium paid (at the file's price) per rupee it frees of what's left
+    const costOf = (move) => [...move.legsCut].reduce((t, [k, r2]) => t + (rem[k] - r2) * (optionOf(unders[positions[k].u], positions[k])?.p || 0), 0)
+      / Math.min(move.gain, target - freed);
+    const isShort = (i) => positions[i].kind !== "F" && positions[i].qty < 0;
     let best = null, pass = null;
     // the first group with a cut that frees funds is used
     for (const inPass of passesFor(rem)) {
@@ -236,15 +241,22 @@ export function planReduction(unders, positions, target, cfg, { today = null, ca
         group = group.filter((k) => k !== i);
       }
       if (inPass.cheapest) group = [];
+      const shorts = [];
       for (const i of group) {
         const j = partnerOf(i, inPass), legsCut = new Map([[i, Math.max(0, rem[i] - step[i])]]);
         if (j >= 0) legsCut.set(j, Math.max(0, rem[j] - step[j]));
         const move = moveOf(i, legsCut), { gain } = move;
         if (gain <= 0.5) continue;
+        if (order === "ideal" && isShort(i)) shorts.push(move);
         // the most freed per cut, but once one cut covers what's left, the smallest such cut (least to undo)
         const left = target - freed, covers = gain >= left - 0.5, bestCovers = best && best.gain >= left - 0.5;
         if (!best || (covers && (!bestCovers || gain < best.gain)) || (!covers && !bestCovers && gain > best.gain))
           best = move;
+      }
+      // a sold option is next: the least premium for what it frees, not the one that frees the most
+      if (best && shorts.length && isShort(best.i)) {
+        best = shorts.map((move) => ({ move, cost: costOf(move) }))
+          .reduce((a, b) => (b.cost < a.cost - 1e-9 || (Math.abs(b.cost - a.cost) <= 1e-9 && b.move.gain < a.move.gain) ? b : a)).move;
       }
       if (best) { pass = inPass; break; }
     }

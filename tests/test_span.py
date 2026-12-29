@@ -1135,6 +1135,42 @@ class FewContractsTests(unittest.TestCase):
         self.assertNotIn("6", more["cut"])                                  # the dear one (2.00 left) is untouched
 
 
+class InTheMoneyCutTests(unittest.TestCase):
+    """Sold options that are in the money: the ones that cost the least premium to buy back are cut, not the dearest."""
+
+    def test_least_premium_paid(self):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        # made-up underlying at 1000: in-the-money sold calls hedged by a bought call further up
+        moves = [0, 0, 1, 1, -1, -1, 2, 2, -2, -2, 3, 3, -3, -3, 6, -6]
+        value = lambda k, s: max(0, s - k) + 4
+        rows = [["C", k, value(k, 1000), 0.8, 0.2, [value(k, 1000) - value(k, 1000 + 30 * m) for m in moves]] for k in (900, 940, 980, 1060)]
+        under = {"spot": 1000, "priceScan": 90, "volScan": 0.04, "som": 0, "spreads": [], "futures": [], "options": {"20261229": rows}}
+        lots = [-3, -3, -4, 10]
+        legs = [{"u": "TEST", "kind": "C", "pe": "20261229", "k": r[1], "qty": 50 * n, "lot": 50} for r, n in zip(rows, lots)]
+        js = f"""
+          import {{ expandUnderlying, portfolioMargin }} from {json.dumps((ROOT / "site/js/margin.js").as_uri())};
+          import {{ planReduction }} from {json.dumps((ROOT / "site/js/shortfall.js").as_uri())};
+          const u = {{ TEST: expandUnderlying({json.dumps(under)}) }}, legs = {json.dumps(legs)}, prem = {json.dumps([r[2] for r in rows])};
+          const cfg = {{ as_of: "20261229", portfolio_option_value: true }};
+          const need = (l) => {{ const r = portfolioMargin(u, l, cfg); return r.total - r.premiumPaid; }}, start = need(legs);
+          const priceOf = (p) => prem[legs.findIndex((x) => x.k === p.k)], mixes = [];
+          for (let a = 0; a <= 3; a++) for (let b = 0; b <= 3; b++) for (let c = 0; c <= 4; c++) {{
+            const cut = [a, b, c, 0], pay = cut.reduce((t, n, i) => t + n * 50 * prem[i], 0);
+            mixes.push({{ cut, pay, freed: start - need(legs.map((p, i) => ({{ ...p, qty: p.qty + 50 * cut[i] }})).filter((p) => p.qty)) - pay }});
+          }}
+          const t = mixes.find((m) => m.cut.join() === "0,1,4,0").freed;
+          const r = planReduction(u, legs, t, cfg, {{ cash: true, priceOf, order: "ideal", unhedgedFirst: true, pairSides: true }});
+          console.log(JSON.stringify({{ covered: r.covered, pay: -r.cashFlow, cut: legs.map((_, i) => (r.rows.find((x) => x.i === i)?.cut || 0) / 50),
+            least: Math.min(...mixes.filter((m) => m.freed >= t - 0.5).map((m) => m.pay)) }}));
+        """
+        out = json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True,
+                                        text=True, check=True).stdout)
+        self.assertTrue(out["covered"])
+        self.assertEqual(out["cut"], [0, 1, 4, 0])                    # the cheapest call first, the dearest untouched
+        self.assertAlmostEqual(out["pay"], out["least"], delta=0.01)  # no other mix that covers it costs less premium
+
+
 class IdealCutTests(unittest.TestCase):
     """order "ideal": nearest expiry first, out-of-the-money sold options first within it, even if it takes more lots."""
 
