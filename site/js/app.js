@@ -57,7 +57,9 @@ const priceChg = (cur, prev) => {
 };
 
 async function getJSON(path) {
-  const r = await fetch(API + path);
+  // no-cache: ask whether the file changed (a short "not modified" if not), so a page never mixes a new file's
+  // header with the previous file's figures from the browser's cache
+  const r = await fetch(API + path, { cache: "no-cache" });
   if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
   return r.json();
 }

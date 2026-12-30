@@ -964,7 +964,11 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         # by content, not modification time: the cloud job copies MCX and backed-up NSE files in afresh every
         # run, which gives them a new time, and they'd be parsed again each time for nothing
         stamp = f"{p.stat().st_size}-{file_digest(p)}-expiries-v1" + ("-mcx-v2" if mcx else "-nse-stocks-v1")
-        if latest is not None and manifest.get(p.name) == stamp:
+        # read before: skipped, unless its summary is missing (the manifest can be newer than store/summaries, when
+        # an update starts before the one ahead of it has saved its history)
+        d, sn = snapshot_from_name(p.name)
+        saved = (summaries_dir / f"{d[:4]}-{d[4:6]}-{d[6:]}_{sn}.json").exists()
+        if latest is not None and saved and manifest.get(p.name) == stamp:
             continue
         try:
             snap = parse_span(p)

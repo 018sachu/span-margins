@@ -1503,6 +1503,24 @@ class StampTests(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class MissingSummaryTests(unittest.TestCase):
+    def test_file_is_read_again_when_its_summary_is_missing(self):
+        """Manifest newer than store/summaries (overlapping updates): the file must not drop out of the history."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "raw").mkdir()
+            for snap in ("i1", "i2"):
+                shutil.copy(FIXTURE, tmp / "raw" / FIXTURE.name.replace("i1", snap))
+            args = dict(api=tmp / "api", store=tmp / "store")
+            build(tmp / "raw", **args)
+            sums = tmp / "store" / "summaries"
+            (sums / "2026-11-27_i1.json").unlink()
+            build(tmp / "raw", **args)
+            self.assertEqual(sorted(p.stem for p in sums.glob("*.json")), ["2026-11-27_i1", "2026-11-27_i2"])
+        finally:
+            shutil.rmtree(tmp)
+
+
 class BuildTests(unittest.TestCase):
     def test_build_and_js_engine(self):
         tmp = Path(tempfile.mkdtemp())

@@ -88,7 +88,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40 # the first run after a gap backfills up to ~100 intraday files
     steps:
+      # the branch's newest commit, not the one from when the run was queued: a run that waited for another
+      # needs the history that one saved, or it publishes without it and can't save its own
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
 
       - uses: actions/setup-python@v5
         with:
