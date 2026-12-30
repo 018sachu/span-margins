@@ -948,7 +948,7 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         sys.exit(f"No SPAN files (.spn/.zip named like nsccl.YYYYMMDD.i1.zip) in {raw_dir}")
 
     # NSE: lot sizes first, their exact expiry dates tell a stock's NSE contracts from its BSE ones
-    indices = {*cfg.get("index_underlyings", []), *cfg.get("bse_only_indices", [])}
+    indices = set(cfg.get("index_underlyings", []))
     lots = {} if mcx else load_lots([raw_dir, ROOT / "raw", ROOT])
 
     # newest snapshot by (date, i1<i2<..<s)
