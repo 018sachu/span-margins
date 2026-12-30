@@ -939,6 +939,76 @@ class ContractElmTests(unittest.TestCase):
         self.assertAlmostEqual(float(out.stdout), py, places=2)
 
 
+class PositionLimitTests(unittest.TestCase):
+    """site/js/positionlimit.js: index option position limits, checked against the circulars' own examples."""
+
+    def run_js(self, body):
+        if not shutil.which("node"):
+            self.skipTest("Node.js not installed")
+        js = f'''import * as L from {json.dumps((ROOT / "site/js/positionlimit.js").as_uri())};
+          const CR = 1e7, o = (kind, k, qty, lot = 1, pe = "20251028") => ({{ u: "NIFTY", kind, pe, k, qty, lot }});
+          {body}'''
+        return json.loads(subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True).stdout)
+
+    def test_minutes_to_expiry_examples(self):
+        # NSE/SURV/70553 annexure 2 (first three) and NSE/SURV/77779 point 2.5 (last two)
+        self.assertEqual(self.run_js('''console.log(JSON.stringify([
+          L.minutesToExpiry("20250924", 900 + 5 / 60, "20250930"), L.minutesToExpiry("20250930", 900 + 33 / 60, "20250930"),
+          L.minutesToExpiry("20250930", 869 + 31 / 60, "20250930"), L.minutesToExpiry("20261201", 840 + 31 / 60, "20261201"),
+          L.minutesToExpiry("20261125", 895 + 5 / 60, "20261201")]))'''), [8670, 30, 61, 90, 8675])
+
+    def test_delta(self):
+        out = self.run_js('''console.log(JSON.stringify([
+          L.circularDelta("C", 100, 100, 0.2, 0.05, 525600), L.circularDelta("P", 100, 100, 0.2, 0.05, 525600),
+          L.circularDelta("C", 101, 100, 0.2, 0.05, 0), L.circularDelta("P", 101, 100, 0.2, 0.05, 0), L.circularDelta("P", 99, 100, 0.2, 0.05, 0)]))''')
+        for got, want in zip(out, [0.636831, -0.363169, 1, 0, -1]):  # N(0.35)
+            self.assertAlmostEqual(got, want, 5)
+
+    def test_circular_worked_example(self):
+        # NSE/SURV/70553 3.15.1: net 5,488 (over 5,000), gross long 6,163, gross short 675
+        out = self.run_js('''const pos = [o("C", 25000, 1750000, 50), o("C", 24000, -25000, 50), o("P", 26500, 500000, 50), o("P", 27000, -1550000, 50)];
+          const d = [0.7, 0.8, -0.5, -0.8], plan = (x) => L.planLimit(pos, d, 25000, L.LIMITS.intraday, x);
+          console.log(JSON.stringify({ p: plan({}), aim: plan({ aim: 0.9 }), cash: plan({ cash: 500 * CR }), stock: plan({ stock: 500 * CR }),
+            kept: plan({ allowed: () => false }) }))''')
+        cr = {c["key"]: int(c["value"] / 1e7 + 0.5) for c in out["p"]["before"]["checks"]}
+        self.assertEqual(cr, {"net": 5488, "long": 6163, "short": 675})
+        self.assertEqual([c["key"] for c in out["p"]["before"]["checks"] if c["over"]], ["net"])
+        # only the sold put is cut: the fewest whole lots that bring the net to 5,000 crore
+        self.assertEqual(out["p"]["cut"], [0, 0, 0, 243750])
+        self.assertTrue(out["p"]["covered"])
+        self.assertLessEqual(out["aim"]["end"]["net"], 4500e7)
+        self.assertFalse(out["cash"]["before"]["breach"])   # cash gives room on the long side
+        self.assertTrue(out["stock"]["before"]["breach"])   # shares don't
+        self.assertFalse(out["kept"]["covered"])
+
+    def test_plan_always_ends_within_limits(self):
+        # made-up books of both signs: when everything may be cut, no limit is left exceeded, and nothing is over-cut
+        out = self.run_js('''let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+          let bad = 0, breached = 0, slow = 0;
+          for (let t = 0; t < 400; t++) {
+            const pos = [], d = [];
+            for (let i = 0; i < 8; i++) {
+              const kind = rnd() < 0.5 ? "C" : "P", x = 0.02 + rnd() * 0.95;
+              pos.push(o(kind, 25000 + i * 50, (rnd() < 0.5 ? -1 : 1) * 65 * Math.ceil(rnd() * 60000), 65)); d.push(kind === "C" ? x : -x);
+            }
+            const t0 = Date.now();
+            const p = L.planLimit(pos, d, 26000, t % 2 ? L.LIMITS.intraday : L.LIMITS.eod, { sellLongOptions: true, unhedgedFirst: t % 3 > 0, aim: t % 5 ? 0.95 : 1 });
+            slow = Math.max(slow, Date.now() - t0);
+            if (p.before.breach) breached++;
+            if (!p.covered || p.cut.some((c, i) => c < 0 || c > Math.abs(pos[i].qty) || c % 65) || (!p.before.breach && p.cut.some((c) => c))) bad++;
+          }
+          console.log(JSON.stringify({ bad, breached, slow }))''')
+        self.assertEqual(out["bad"], 0)
+        self.assertGreater(out["breached"], 100)
+        self.assertLess(out["slow"], 500)
+
+    def test_which_contracts_count(self):
+        # expired ones don't; on expiry day a contract counts during the day but not at the end of it
+        self.assertEqual(self.run_js('''console.log(JSON.stringify([L.counts("20261229", "20261229", 929, false), L.counts("20261229", "20261229", 930, false),
+          L.counts("20261229", "20261229", 600, true), L.counts("20261222", "20261229", 600, false), L.counts("20270105", "20261229", 930, true)]))'''),
+          [True, False, False, False, True])
+
+
 class ShortfallTests(unittest.TestCase):
     """site/js/shortfall.js: cuts free at least the shortfall, contracts expiring today go first."""
 

@@ -1,7 +1,8 @@
-import { expandUnderlying, legPrice, portfolioMargin, SCENARIOS, skipDelivery, underlyingPrice } from "./margin.js";
+import { DEFAULT_CONFIG, expandUnderlying, legPrice, portfolioMargin, SCENARIOS, skipDelivery, underlyingPrice } from "./margin.js";
 import { isLongOption, isOtmShort, planDelta, planReduction, unhedgedUnits } from "./shortfall.js";
 import { candidatesFromCSV, candidatesFromText, resolveExpiry } from "./importer.js";
 import { banCheck } from "./banrules.js";
+import { checkLimits, circularDelta, counts, EXPIRY_MIN, LIMITS, minutesToExpiry, NO_CURE_MIN, planLimit } from "./positionlimit.js";
 
 // Exchange: ?ex=mcx in the address, else the last one picked (NSE by default). MCX data is in api/v1/mcx/.
 const EX = (() => {
@@ -222,7 +223,7 @@ function banBox(sym, list) {
 const sfKey = (k) => `span-shortfall-${k}-${EX}`;
 const sfGet = (k) => { try { return localStorage.getItem(sfKey(k)) || ""; } catch { return ""; } };
 const sfSet = (k, v) => { try { localStorage.setItem(sfKey(k), v); } catch {} };
-const sfModes = (id) => `<div class="chips" id="${id}" role="group" aria-label="Plan cuts by"><button data-m="margin">Margin ₹</button><button data-m="delta">Delta</button></div>`;
+const sfModes = (id, limit = false) => `<div class="chips" id="${id}" role="group" aria-label="Plan cuts by"><button data-m="margin">Margin ₹</button><button data-m="delta">Delta</button>${limit ? '<button data-m="limit" title="Client position limits in index options (NSE/SURV/70553)">Position limit</button>' : ""}</div>`;
 // the underlyings of the ticked positions with their net delta; picks the saved one, else one in the F&O ban, else the first
 function fillDeltaSyms(sel) {
   const active = S.positions.filter((p) => !p.off), syms = [...new Set(active.map((p) => p.u))], saved = sfGet("dsym");
@@ -1079,12 +1080,13 @@ async function shortfallPage() {
   const today = S.meta.latest.date.replace(/-/g, "");
   app.innerHTML = `
     <h1>Cover a shortfall or reduce delta</h1>
-    <p class="lede">Enter the margin shortfall your broker shows, or switch to Delta and enter how much net delta to reduce. This picks the ideal calculator positions to cut, one lot
+    <p class="lede" id="lmLede" hidden>Checks one client's index options against NSE's position limits and picks which to cut if one is exceeded: the most delta per lot first, so there are the fewest lots to trade. Bought options are kept unless you allow selling them.</p>
+    <p class="lede" id="sfLede">Enter the margin shortfall your broker shows, or switch to Delta and enter how much net delta to reduce. This picks the ideal calculator positions to cut, one lot
       at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest (other sold options: those that cost the least premium to buy back for the margin they free). A sold call and a sold put of the same expiry (a strangle, an iron condor) are cut together, lot for lot, so the position stays balanced; the last lot is cut on one side only if that is enough. Among premiums within a few paise of each other, one contract is finished before the next, so there are fewer to trade. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
     <div class="grid2">
       <div>
         <div class="card">
-          <div class="toolbar" style="justify-content:space-between;margin:0 0 12px"><h2 style="margin:0">Plan cuts by</h2>${sfModes("sfMode")}</div>
+          <div class="toolbar" style="justify-content:space-between;margin:0 0 12px"><h2 style="margin:0">Plan cuts by</h2>${sfModes("sfMode", !MCX)}</div>
           <div id="sfByMargin">
             <label for="sfAmt" class="hint" style="display:block;margin:0 0 6px">Amount to free (type or paste: 2,50,000 · 2.5L · -250000)</label>
             <input id="sfAmt" inputmode="decimal" autocomplete="off" style="width:100%;font-size:18px" placeholder="₹ shortfall">
@@ -1098,6 +1100,21 @@ async function shortfallPage() {
             <div class="toolbar" id="sfPct" style="margin:8px 0 0;gap:8px"><button data-f="bod" id="sfBod" title="Cut until the net delta is back to its BOD delta (needs the BOD lots, set in Positions)">Until BOD</button></div>
             <div id="sfDParsed" class="hint"></div>
             <div id="sfBan"></div>
+          </div>
+          <div id="sfByLimit" hidden>
+            <label for="lmSym" class="hint" style="display:block;margin:0 0 6px">Index (each one has its own limits; index options only, futures aren't counted)</label>
+            <select id="lmSym" style="width:100%"></select>
+            <div class="toolbar" style="margin:12px 0 0;gap:8px"><div class="chips" id="lmWhen" role="group" aria-label="Limit"><button data-w="intraday" title="Net ₹5,000 cr, gross ₹10,000 cr a side">Intraday</button><button data-w="eod" title="Net ₹1,500 cr, gross ₹10,000 cr a side">End of day</button></div></div>
+            <div class="lmgrid">
+              <label>Index price<input id="lmSpot" inputmode="decimal" autocomplete="off"></label>
+              <label title="Previous day's annualised volatility: the higher of the index's and its future's, from NSE's daily volatility file">Volatility, % a year<input id="lmVol" inputmode="decimal" autocomplete="off" placeholder="blank: SPAN deltas"></label>
+              <label title="The latest RBI repo rate">Repo rate, %<input id="lmRate" inputmode="decimal" autocomplete="off"></label>
+              <label>As of (IST)<input id="lmAt" type="datetime-local"></label>
+              <label title="Cash and equivalents reported for this index: extra room on the long side">Cash &amp; equivalents, ₹ cr<input id="lmCash" inputmode="decimal" autocomplete="off" placeholder="0"></label>
+              <label title="Value of shares in demat (no G-Secs, liquid or debt funds): extra room on the short side">Shares held, ₹ cr<input id="lmStock" inputmode="decimal" autocomplete="off" placeholder="0"></label>
+              <label title="A breached limit is brought down to this share of it, as deltas keep moving">Bring down to, % of limit<input id="lmAim" inputmode="decimal" autocomplete="off"></label>
+            </div>
+            <div id="lmNote" class="hint"></div>
           </div>
           <label class="hint" id="sfCashL" style="display:flex;gap:8px;align-items:flex-start;margin-top:12px">
             <input type="checkbox" role="switch" class="switch" id="sfCash">
@@ -1125,7 +1142,7 @@ async function shortfallPage() {
     return;
   }
   await Promise.all([...new Set(active.map((p) => p.u))].map(contracts));
-  const cfg = marginCfg();
+  const cfg = marginCfg(), indexSyms = cfg.index_underlyings || DEFAULT_CONFIG.index_underlyings;
   const amt = $("#sfAmt"), cashBox = $("#sfCash"), longBox = $("#sfLong"), nakedBox = $("#sfNaked");
   try {
     amt.value = localStorage.getItem(AMT_KEY) || "";
@@ -1133,12 +1150,14 @@ async function shortfallPage() {
     longBox.checked = localStorage.getItem(LONG_KEY) === "1";
     nakedBox.checked = localStorage.getItem(NAKED_KEY) !== "0";
   } catch { cashBox.checked = true; nakedBox.checked = true; }
-  let showAll = false, mode = sfGet("mode") === "delta" ? "delta" : "margin";
+  let showAll = false, mode = sfGet("mode") === "delta" ? "delta" : sfGet("mode") === "limit" && !MCX ? "limit" : "margin";
   const symSel = $("#sfSym"), dAmt = $("#sfDelta");
   fillDeltaSyms(symSel);
   dAmt.value = sfGet("damt");
   const byDelta = () => mode === "delta";
-  const inPlan = (p) => !byDelta() || p.u === symSel.value; // delta: one underlying at a time
+  const byLimit = () => mode === "limit", lmSym = $("#lmSym");
+  // delta: one underlying at a time; position limit: one index, its options only
+  const inPlan = (p) => (byLimit() ? p.u === lmSym.value && p.kind !== "F" : !byDelta() || p.u === symSel.value);
   const posDelta = (p) => p.qty * (checkDelta(p) ?? 0);
   // the amount "Until BOD" worked out, unrounded, while the box still shows it: a rounded one could stop just short
   let exact = null;
@@ -1197,9 +1216,12 @@ async function shortfallPage() {
   };
   const drawMode = () => {
     document.querySelectorAll("#sfMode button").forEach((x) => { x.classList.toggle("on", x.dataset.m === mode); x.setAttribute("aria-pressed", x.dataset.m === mode); });
-    $("#sfByMargin").hidden = byDelta();
+    $("#sfByMargin").hidden = mode !== "margin";
+    $("#sfByLimit").hidden = $("#lmLede").hidden = !byLimit();
+    $("#sfLede").hidden = byLimit();
+    document.querySelectorAll("#lmWhen button").forEach((x) => { x.classList.toggle("on", x.dataset.w === lmWhen); x.setAttribute("aria-pressed", x.dataset.w === lmWhen); });
     $("#sfByDelta").hidden = !byDelta();
-    $("#sfCashL").style.display = byDelta() ? "none" : "flex";
+    $("#sfCashL").style.display = mode === "margin" ? "flex" : "none";
   };
   const otmTxt = (p) => (isOtmShort(S.contracts[p.u], p) ? ' <span class="muted">· OTM</span>' : "");
   const locked = (p) => isLongOption(p) && !longBox.checked;
@@ -1297,6 +1319,85 @@ async function shortfallPage() {
     render();
   }
 
+  // ---- position limits in index options (positionlimit.js)
+  const lmIndices = [...new Set(active.filter((p) => p.kind !== "F" && indexSyms.includes(p.u)).map((p) => p.u))];
+  lmSym.innerHTML = lmIndices.map((u) => `<option value="${esc(u)}"${u === sfGet("lsym") ? " selected" : ""}>${esc(u)}</option>`).join("") || '<option value="">No index options ticked</option>';
+  let lmWhen = sfGet("lwhen") === "eod" ? "eod" : "intraday", LM = null;
+  $("#lmRate").value = sfGet("lrate") || "6";
+  $("#lmAim").value = sfGet("laim") || "95";
+  const cr = (x) => `₹${num(x / 1e7, Math.abs(x) < 1e9 ? 2 : 0)} cr`, signCr = (x) => (x < 0 ? "−" : "+") + cr(Math.abs(x));
+  const numOf = (id) => { const v = $(id).value.replace(/[₹,\s%]/g, ""); return v && isFinite(v) ? Math.max(0, Number(v)) : 0; };
+  const fillLimitSym = () => {
+    const u = lmSym.value;
+    $("#lmSpot").value = S.contracts[u]?.spot || "";
+    $("#lmCash").value = sfGet(`lcash-${u}`); $("#lmStock").value = sfGet(`lstock-${u}`);
+  };
+  fillLimitSym();
+  if (byLimit()) drawPos(); // the list depends on the index picked
+  // the time of the check, in IST whatever the computer's time zone; the page's own clock when the box is empty
+  const limitTime = () => {
+    const t = $("#lmAt").value || new Date(Date.now() + 198e5).toISOString().slice(0, 16);
+    return { date: t.slice(0, 10).replace(/-/g, ""), min: +t.slice(11, 13) * 60 + +t.slice(14, 16) };
+  };
+  // everything the check needs, from the boxes; deltas per active position (0 where it isn't counted)
+  function limitInputs() {
+    const u = lmSym.value, at = limitTime(), eod = lmWhen === "eod", spot = numOf("#lmSpot"), vol = numOf("#lmVol") / 100, rate = numOf("#lmRate") / 100;
+    let gone = 0, missing = 0;
+    const deltas = active.map((p) => {
+      if (!inPlan(p)) return 0;
+      if (!counts(p.pe, at.date, at.min, eod)) { gone++; return 0; }
+      if (vol) return circularDelta(p.kind, spot, p.k, vol, rate, minutesToExpiry(at.date, eod ? EXPIRY_MIN : at.min, p.pe));
+      const c = posContract(p);
+      if (!c) missing++;
+      return c?.d ?? 0;
+    });
+    return { u, at, eod, spot, vol, deltas, gone, missing, credit: { cash: numOf("#lmCash") * 1e7, stock: numOf("#lmStock") * 1e7 },
+      limits: LIMITS[lmWhen], aim: Math.min(100, numOf("#lmAim") || 100) / 100, expiryDay: S.contracts[u]?.options.some((o) => o.pe === at.date) };
+  }
+  // cuts (units per active position) -> the three limits after them
+  const limitAfter = (c) => checkLimits(LM.measure(c), LM.limits, LM.credit);
+  function runLimit() {
+    sfSet("lrate", $("#lmRate").value); sfSet("laim", $("#lmAim").value);
+    if (!lmSym.value) {
+      LM = null; $("#lmNote").textContent = "";
+      $("#sfResult").innerHTML = '<p class="muted">These limits are for index options (NIFTY, BANKNIFTY, ...). Add some in the calculator first.</p>';
+      return;
+    }
+    sfSet(`lcash-${lmSym.value}`, $("#lmCash").value); sfSet(`lstock-${lmSym.value}`, $("#lmStock").value);
+    LM = limitInputs();
+    if (!(LM.spot > 0)) { $("#sfResult").innerHTML = '<p class="muted">Enter the index price.</p>'; return; }
+    LM.measure = (c) => {
+      let long = 0, short = 0;
+      active.forEach((p, i) => { const v = Math.sign(p.qty) * (Math.abs(p.qty) - c[i]) * LM.deltas[i] * LM.spot; if (v > 0) long += v; else short -= v; });
+      return { long, short, net: long - short };
+    };
+    $("#lmNote").innerHTML = [LM.vol ? "Deltas worked out as in the circular (Black-Scholes, whole minutes to 15:30 on expiry)." : "<b>Using the SPAN file's deltas</b>, which can differ from NSE's. Enter the previous day's volatility to work them out as the circular does.",
+      LM.gone ? `${LM.gone} position${LM.gone > 1 ? "s" : ""} expired${LM.eod ? " or expiring today" : ""}: not counted.` : "",
+      LM.missing ? `${LM.missing} not in this SPAN file, so counted as zero delta.` : ""].filter(Boolean).join(" ");
+    const plan = planLimit(active, LM.deltas, LM.spot, LM.limits, { ...LM.credit, aim: LM.aim, allowed: (p) => inPlan(p) && !p.keep, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked });
+    LM.before = plan.before;
+    suggested = plan.cut; cuts = [...suggested]; together = false;
+    order = active.map((p, i) => i).filter((i) => inPlan(active[i]) && LM.deltas[i] && !active[i].keep && !locked(active[i]))
+      .sort((x, y) => (suggested[y] > 0) - (suggested[x] > 0) || Math.abs(LM.deltas[y]) - Math.abs(LM.deltas[x]) || x - y);
+    render();
+  }
+  const LM_NAMES = { net: "Net", long: "Gross long", short: "Gross short" };
+  function limitHead(edited) {
+    const now = LM.before, end = limitAfter(cuts), any = cuts.some((c) => c), sgn = LM.measure(active.map(() => 0)).net;
+    const near = !now.breach && now.checks.some((c) => c.value >= 0.8 * c.limit);
+    const status = !now.breach ? (near ? "Within limits, but over 80% of one" : "Within limits") : end.breach ? "Limit exceeded: not fixed yet" : "Limit exceeded: fixed by these cuts";
+    const worst = [...now.checks].sort((a, b) => b.value / b.limit - a.value / a.limit)[0];
+    const time = LM.eod || !now.breach ? "" : LM.at.min >= NO_CURE_MIN ? "After 14:45 there's no cure period: a breach in a snapshot counts at once." : "If a snapshot finds this, NSE takes another 15 minutes later: be back within the limit by then.";
+    const asd = now.breach ? (LM.eod ? "An end-of-day breach attracts an Additional Surveillance Deposit (ASD), blocked for a month." : LM.expiryDay ? "Today is an expiry day: an intraday breach attracts 1.5 times the ASD, blocked for a month." : "") : "";
+    const stuck = end.breach && !edited ? (active.some((p, i) => LM.deltas[i] && !p.keep && locked(p)) ? ' The rest is in bought options, which are kept. Turn on "Allow selling bought options" to cut them too.' : " Tick more positions to allow cutting them.") : "";
+    return `<div class="muted" style="font-size:13px">${esc(LM.u)} options · ${LM.eod ? "end-of-day" : "intraday"} limits${any ? (edited ? " · your edits" : " · suggested cuts") : ""}</div>
+      <div class="total">${num(worst.value / worst.limit * 100, 1)}% <span class="muted" style="font-size:15px;font-weight:400">of the ${LM_NAMES[worst.key].toLowerCase()} limit</span></div>
+      <p class="${now.breach && end.breach ? "up" : now.breach || !near ? "down" : ""}" style="margin:4px 0 0"><b>${status}.</b>${stuck}</p>
+      ${time || asd ? `<div class="banbox on" style="margin-top:8px">${[time, asd].filter(Boolean).join(" ")}</div>` : ""}
+      <div class="scroll" style="margin-top:12px"><table id="lmChecks"><tr><th>Limit</th><th class="num">Now</th>${any ? '<th class="num">After cuts</th>' : ""}</tr>
+        ${now.checks.map((c, i) => `<tr><td>${LM_NAMES[c.key]}${c.key === "net" && sgn ? ` <span class="muted">(${sgn > 0 ? "long" : "short"})</span>` : ""}</td><td class="num">${cr(c.value)}<div class="${c.over ? "up" : "muted"}" style="font-size:11px">${num(c.value / c.limit * 100, 1)}% of ${cr(c.limit)}</div></td>${any ? `<td class="num ${end.checks[i].over ? "up" : ""}">${cr(end.checks[i].value)}</td>` : ""}</tr>`).join("")}</table></div>`;
+  }
+
   function run() {
     try {
       localStorage.setItem(AMT_KEY, amt.value);
@@ -1304,6 +1405,7 @@ async function shortfallPage() {
       localStorage.setItem(LONG_KEY, longBox.checked ? "1" : "0");
       localStorage.setItem(NAKED_KEY, nakedBox.checked ? "1" : "0");
     } catch {}
+    if (byLimit()) { runLimit(); return; }
     if (byDelta()) { runDelta(); return; }
     target = parseAmount(amt.value);
     $("#sfParsed").textContent = amt.value.trim() ? `Read as ${inr(target)}` : "";
@@ -1323,14 +1425,14 @@ async function shortfallPage() {
   }
 
   function render() {
-    const tot = evalCuts(cuts), d = byDelta();
+    const tot = evalCuts(cuts), d = byDelta(), L = byLimit();
     const net = d ? checkNet(active.filter(inPlan)) : 0, dCut = (i) => -posDelta(active[i]) / Math.abs(active[i].qty) * cuts[i];
     const netEnd = d ? net + order.reduce((t, i) => t + dCut(i), 0) : 0, reduced = Math.abs(net) - Math.abs(netEnd);
     const flipped = d && netEnd * net < 0 && Math.abs(netEnd) >= 0.005;
     const short = target - tot.freed;
     // each row: what the plan frees less without that row's cut (cuts interact through hedges)
     const rowFreed = cuts.map((c, i) => {
-      if (!c || d) return 0;
+      if (!c || d || L) return 0;
       const without = [...cuts]; without[i] = 0;
       return tot.freed - evalCuts(without).freed;
     });
@@ -1340,18 +1442,19 @@ async function shortfallPage() {
     const who = edited ? " · your edits" : " · suggested cuts";
     const R = d ? banAfter(cuts) : null;
     const dShort = target - reduced, sym = symSel.value, rise = tot.end - tot.now;
-    const head = d ? `
+    const rises = `<div class="kv" style="margin-top:10px">
+        <div>Margin required now</div><div class="v">${inr(tot.now)}</div>
+        <div>After the cuts</div><div class="v">${inr(tot.end)}</div>
+        <div>${rise > 0.5 ? "Margin goes up by" : "Margin released"}</div><div class="v${rise > 0.5 ? " up" : ""}">${inr(Math.abs(rise))}</div>
+      </div>`;
+    const head = L ? limitHead(edited) + (cuts.some((c) => c) ? rises : "") : d ? `
       <div class="muted" style="font-size:13px">${esc(sym)}${banTag(sym)} net delta ${dShort <= 0.5 ? "reduced as asked" : "not reduced enough yet"}${who}</div>
       <div class="total">${units(net)} → ${units(netEnd)}</div>
       <p class="${dShort <= 0.5 ? "down" : "up"}" style="margin:4px 0 0">${reduced < -0.5 ? `Moves ${num(-reduced, 0)} further from zero.` : `${num(Math.max(0, reduced), 0)} closer to zero, of ${num(target, 0)} asked.`}${dShort > 0.5 && !edited ? ` ${whyShort(netEnd)}` : ""}${flipped ? " These cuts take it past zero, to the other side." : ""}</p>
       ${together && !edited ? `<p class="hint" style="margin:6px 0 0"><b>Make all of these cuts.</b> They only work together: some of them alone can take the net delta past zero or further from it.</p>` : ""}
       ${R && !R.missing ? `<div class="banbox${R.qty ? " on" : ""}" style="margin-top:8px"><b>F&amp;O ban after these cuts:</b> ${R.flip ? `still a violation, the sign is different from BOD (${units(bodInfo.bod)}).` : R.qty ? `still a violation, larger than at BOD (${units(bodInfo.bod)}).`
         : R.fresh.length ? "net delta is fine, but a contract added today still adds delta." : `no violation (${units(bodInfo.bod)} at BOD).`}</div>` : ""}
-      <div class="kv" style="margin-top:10px">
-        <div>Margin required now</div><div class="v">${inr(tot.now)}</div>
-        <div>After the cuts</div><div class="v">${inr(tot.end)}</div>
-        <div>${rise > 0.5 ? "Margin goes up by" : "Margin released"}</div><div class="v${rise > 0.5 ? " up" : ""}">${inr(Math.abs(rise))}</div>
-      </div>` : `
+      ${rises}` : `
       <div class="muted" style="font-size:13px">${short <= 0.5 ? "Shortfall covered" : "Not covered yet"}${who}</div>
       <div class="total">${inr(tot.freed)} <span class="muted" style="font-size:15px;font-weight:400">freed of ${inr(target)}</span></div>
       ${short > 0.5 ? `<p class="up" style="margin:4px 0 0">${inr(short)} still short.${edited ? "" : " Cutting every allowed position that frees funds isn't enough: allow more positions, or add funds."}</p>`
@@ -1362,16 +1465,20 @@ async function shortfallPage() {
         <div>Margin released</div><div class="v">${inr(tot.released)}</div>
         ${cashBox.checked ? `<div>Option cash flow</div><div class="v">${tot.cashFlow < 0 ? "−" : "+"}${inr(Math.abs(tot.cashFlow))}</div>` : ""}
       </div>`;
+    if (L && !LM.before.breach && !edited && !showAll) { // nothing to cut: just the three limits
+      $("#sfResult").innerHTML = head;
+      return;
+    }
     $("#sfResult").innerHTML = `${head}
       <div class="scroll" style="margin-top:14px"><table id="sfPlan">
-        <tr><th>Contract</th><th>Action</th><th class="num" title="Lots to cut; type any number up to what you hold">Cut / held</th><th class="num">Left</th>${d ? '<th class="num" title="How much this cut changes the net delta, in units">Delta</th>' : '<th class="num" title="How much less the plan frees without this row\'s cut">Frees</th>'}</tr>
+        <tr><th>Contract</th><th>Action</th><th class="num" title="Lots to cut; type any number up to what you hold">Cut / held</th>${L ? "" : '<th class="num">Left</th>'}${L ? '<th class="num" title="How much this cut changes the net FutEq position value">Effect</th>' : d ? '<th class="num" title="How much this cut changes the net delta, in units">Delta</th>' : '<th class="num" title="How much less the plan frees without this row\'s cut">Frees</th>'}</tr>
         ${shownRows.map((i) => {
           const p = active[i], lot = lotOf(p), held = Math.abs(p.qty) / lot, c = cuts[i] / lot;
-          return `<tr class="${c ? "" : "off"}"><td class="ct">${posLabel(p)}<div class="muted" style="font-size:11.5px">${why(p, i)}</div></td>
+          return `<tr class="${c ? "" : "off"}"><td class="ct">${posLabel(p)}<div class="muted" style="font-size:11.5px">${L ? `delta ${num(LM.deltas[i], 2)}${p.qty < 0 && nakedBox.checked ? (naked[i] ? " · unhedged" : " · hedged") : ""}` : why(p, i)}</div></td>
           <td>${c ? `<span class="tag ${p.qty > 0 ? "s" : "b"}">${p.qty > 0 ? "SELL" : "BUY"}</span>` : '<span class="muted">–</span>'}</td>
-          <td class="num nowrap"><input type="number" class="cutin" data-i="${i}" min="0" max="${held}" step="1" value="${c}" aria-label="${unitName(p)} to cut"><span class="muted"> / ${num(held, 0)}</span>${lot > 1 && c ? `<div class="muted" style="font-size:11px">${num(cuts[i], 0)} qty</div>` : ""}</td>
-          <td class="num">${num(held - c, 0)}</td>
-          <td class="num">${c && d ? `<b>${units(dCut(i))}</b>` : c ? `<b>${rowFreed[i] < 0 ? "−" : ""}${inr(Math.abs(rowFreed[i]))}</b>` : ""}</td></tr>`;
+          <td class="num nowrap"><input type="number" class="cutin" data-i="${i}" min="0" max="${held}" step="1" value="${c}"${held > 999 ? ' style="width:76px"' : ""} aria-label="${unitName(p)} to cut"><span class="muted"> / ${num(held, 0)}</span>${lot > 1 && c ? `<div class="muted" style="font-size:11px">${num(cuts[i], 0)} qty</div>` : ""}</td>
+          ${L ? "" : `<td class="num">${num(held - c, 0)}</td>`}
+          <td class="num">${c && L ? `<b>${signCr(-Math.sign(p.qty) * cuts[i] * LM.deltas[i] * LM.spot)}</b>` : c && d ? `<b>${units(dCut(i))}</b>` : c ? `<b>${rowFreed[i] < 0 ? "−" : ""}${inr(Math.abs(rowFreed[i]))}</b>` : ""}</td></tr>`;
         }).join("") || '<tr><td class="empty" colspan="5">No cuts.</td></tr>'}
       </table></div>
       ${others ? `<button class="linkbtn" id="sfMore">${showAll ? "Hide positions not being cut" : `Add a cut by hand (${others} other position${others > 1 ? "s" : ""})`}</button>` : ""}
@@ -1381,7 +1488,8 @@ async function shortfallPage() {
         <button id="sfClear">Clear all cuts</button>
       </div>
       <p class="hint" style="margin-top:14px">Cut = lots to close (${active.some((p) => p.lot > 1) ? "a lot is the contract's lot size" : "quantities in units"}).
-        Edit any row, up to the lots you hold, and the totals update. ${d
+        Edit any row, up to the lots you hold, and the totals update. ${L
+          ? `The options with the most delta per lot are cut first, so there are the fewest lots to trade. Limits are per PAN: add the client's positions at other brokers too. Not counted: index futures, which have their own limits. Rules: NSE/SURV/70553, 71673 and 77779.` : d
           ? "Delta = how much the cut changes the net delta: quantity cut × the contract's delta (a future's is 1). Deltas are from the SPAN file, not live, and move with the price."
           : `"Frees" is how much less the plan frees without that row's cut, so rows don't add up exactly when cuts hedge each other. Prices are from the SPAN file, not live quotes.
         Brokers may require more (their own buffers), so leave some room.`}</p>`;
@@ -1434,6 +1542,9 @@ async function shortfallPage() {
     run();
   }));
   dAmt.addEventListener("input", () => { exact = null; run(); });
+  lmSym.onchange = () => { sfSet("lsym", lmSym.value); showAll = false; $("#lmVol").value = ""; fillLimitSym(); drawPos(); run(); };
+  document.querySelectorAll("#lmWhen button").forEach((x) => (x.onclick = () => { lmWhen = x.dataset.w; sfSet("lwhen", lmWhen); showAll = false; drawMode(); run(); }));
+  for (const id of ["lmSpot", "lmVol", "lmRate", "lmAt", "lmCash", "lmStock", "lmAim"]) $(`#${id}`).addEventListener("input", run);
   drawMode();
   amt.addEventListener("input", run);
   cashBox.addEventListener("change", run);
