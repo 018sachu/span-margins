@@ -1590,11 +1590,15 @@ async function changesPage() {
   const key = ch.prevDay ? "dPrevDay" : ch.dayFirst ? "dIntraday" : "dPrevSnap";
   const vs = { dPrevDay: "prev day", dIntraday: "start of day", dPrevSnap: "prev file" }[key];
   const withD = ch.rows.filter((r) => r[key] != null);
-  const ups = withD.filter((r) => r[key] > 0.0005).length, downs = withD.filter((r) => r[key] < -0.0005).length;
+  const moved = (r, d) => r[key] != null && r[key] * d > 0.0005; // d: 1 up, -1 down
+  const ups = withD.filter((r) => moved(r, 1)).length, downs = withD.filter((r) => moved(r, -1)).length;
+  // the counts are buttons: each lists its underlyings in the table below (as on BOD vs BOD)
+  const cnt = (n, d) => { const w = d > 0 ? "up" : "down";
+    return n ? `<button class="cnt ${w}" data-d="${d}" aria-pressed="false" title="List the ${n} with margin ${w} vs ${vs}">${n}</button>` : "0"; };
   const top = [...withD].sort((a, b) => b[key] - a[key]);
   const rise = top[0] && top[0][key] > 0.0005 ? top[0] : null;
   const fall = top.at(-1) && top.at(-1)[key] < -0.0005 ? top.at(-1) : null;
-  let filter = "all", q = "", sortKey = key, dir = -1;
+  let filter = "all", q = "", sortKey = key, dir = -1, move = 0; // move: the count clicked, 1 up, -1 down
 
   app.innerHTML = `
     <h1>Margin changes</h1>
@@ -1607,17 +1611,18 @@ async function changesPage() {
         ch.prevSnap && `the previous file (${refLabel(ch.prevSnap)})`,
       ].filter(Boolean).reduce((t, x, i, a) => t + (i === 0 ? ", compared with " : i === a.length - 1 ? " and " : ", ") + x, "")}.</p>
     <div class="stats">
-      <div class="stat"><div class="l">Margin up vs ${vs}</div><div class="n up">${ups}</div></div>
-      <div class="stat"><div class="l">Margin down vs ${vs}</div><div class="n down">${downs}</div></div>
+      <div class="stat"><div class="l">Margin up vs ${vs}</div><div class="n up">${cnt(ups, 1)}</div></div>
+      <div class="stat"><div class="l">Margin down vs ${vs}</div><div class="n down">${cnt(downs, -1)}</div></div>
       <div class="stat"><div class="l">Biggest rise</div><div class="n">${rise ? esc(rise.sym) : "–"}</div><div class="l">${rise ? signed(rise[key], 2, " pp") + caTag(rise.ca) : "none"}</div></div>
       <div class="stat"><div class="l">Biggest fall</div><div class="n">${fall ? esc(fall.sym) : "–"}</div><div class="l">${fall ? signed(fall[key], 2, " pp") + caTag(fall.ca) : "none"}</div></div>
     </div>
-    <div class="card">
+    <div class="card" id="chCard">
       <div class="toolbar">
         <input id="q" placeholder="Search symbol…">
         <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">${MCX ? "Commodities" : "Stocks"}</button>${S.ban?.scrips.length ? `<button data-f="ban">In F&amp;O ban</button>` : ""}</div>
         <span class="muted" style="font-size:12px">pp = percentage points. Click a row for its history.</span>
       </div>
+      <div id="chMove" class="bodmove" hidden></div>
       <div class="scroll"><table id="chT"></table></div>
     </div>`;
 
@@ -1627,7 +1632,17 @@ async function changesPage() {
     ["dIntraday", "vs begin of day"], ["dPrevDay", "vs prev day"], ["atmIv", "ATM IV %", 1], ["dIvPrevDay", "IV chg"],
   ];
   function draw() {
-    let rows = ch.rows.filter((r) => (filter === "all" || (filter === "ban" ? banOf(r.sym) : (filter === "index") === idx.has(r.sym))) && r.sym.includes(q));
+    let rows = ch.rows.filter((r) => (filter === "all" || (filter === "ban" ? banOf(r.sym) : (filter === "index") === idx.has(r.sym))) && r.sym.includes(q)
+      && (!move || moved(r, move)));
+    app.querySelectorAll(".stats .cnt").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.d === move)));
+    const mv = $("#chMove");
+    mv.hidden = !move;
+    if (move) {
+      const n = move > 0 ? ups : downs, w = move > 0 ? "up" : "down";
+      mv.innerHTML = `<span>Showing <b>${rows.length === n ? n : `${rows.length} of ${n}`}</b> with <b>margin <span class="${w}">${w}</span></b> vs ${vs}</span>
+        <button class="linkbtn" id="chMoveX">Show all</button>`;
+      $("#chMoveX").onclick = () => showMove(0);
+    }
     rows = rows.sort((a, b) => {
       const x = a[sortKey], y = b[sortKey];
       if (sortKey === "sym") return dir * x.localeCompare(y);
@@ -1648,6 +1663,19 @@ async function changesPage() {
     $("#chT").querySelectorAll("tr[data-s]").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest("a")) location.hash = `#/history/${encodeURIComponent(tr.dataset.s)}`; }));
   }
   $("#q").oninput = (e) => { q = e.target.value.trim().toUpperCase(); draw(); };
+  // a count: only its underlyings, biggest move first, search and type cleared so the list matches the number;
+  // clicked again: back to all
+  function showMove(d) {
+    move = d; sortKey = key; dir = d ? -d : -1;
+    q = $("#q").value = ""; filter = "all";
+    app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x.dataset.f === "all"));
+    draw();
+  }
+  app.querySelectorAll(".stats .cnt").forEach((b) => (b.onclick = () => {
+    if (move === +b.dataset.d) { showMove(0); return; }
+    showMove(+b.dataset.d);
+    $("#chCard").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+  }));
   app.querySelectorAll(".chips button").forEach((b) => (b.onclick = () => {
     filter = b.dataset.f; app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === b)); draw();
   }));
