@@ -242,6 +242,64 @@ def snap_key(date: str, snap: str) -> tuple:
     return (date, SNAP_ORDER.get(snap, 0))
 
 
+# ---------------------------------------------------------------- stocks: NSE expiries only
+def is_nse_expiry(pe: str, lots: dict) -> bool:
+    """
+    NSE Clearing's SPAN file also lists BSE's contracts on the same stocks (e.g. Thursday 31 Dec next to NSE's
+    Tuesday 29 Dec). lots: that stock's {"20270125": 425, ...} from NSE's contract file, which has NSE's exact dates
+    but not those already expired: these are told apart by weekday (NSE Tuesday, BSE Thursday; one day or more
+    earlier after a holiday).
+    """
+    exact = {k for k in lots if k.isdigit()}
+    if any(k[:6] == pe[:6] for k in exact):
+        return pe in exact
+    return datetime.strptime(pe, "%Y%m%d").weekday() not in (2, 3)  # Wednesday, Thursday
+
+
+def nse_only_stocks(snapshot: dict, lots: dict, indices: set) -> None:
+    """Drop BSE expiries of stocks from a parsed SPAN file, in place, and stocks with no NSE futures left (dropped
+    from NSE's F&O list, still on BSE's). Indices (SENSEX, ...) are left as they are."""
+    for sym, u in list(snapshot["underlyings"].items()):
+        if sym in indices:
+            continue
+        nse = lambda c: is_nse_expiry(c["pe"], lots.get(sym, {}))
+        futures = [f for f in u["futures"] if nse(f)]
+        if futures:
+            u["futures"], u["options"] = futures, [o for o in u["options"] if nse(o)]
+        elif u["futures"]:
+            del snapshot["underlyings"][sym]
+
+
+def nse_only_history(summaries: list[dict], lots: dict, indices: set, listed: set) -> None:
+    """
+    The same for saved summaries made before BSE expiries were dropped, in place: a stock's near-month future
+    becomes its nearest NSE one. Figures the summary has only for the BSE contract (ATM IV, long-side SPAN; all
+    futures figures in the oldest summaries, without futuresByExpiry) are removed, not passed off as NSE's.
+    listed: the latest file's underlyings; stocks not in it any more are removed.
+    """
+    near_only = ("futScanLong", "futScanPct")
+    iv = ("atmIv", "ivExpiry", "atmShortCallScan")
+    ok = lambda sym, pe: is_nse_expiry(pe, lots.get(sym, {}))
+    for s in summaries:
+        s["rows"] = {sym: r for sym, r in s["rows"].items() if sym in listed or sym in indices}
+        for sym, r in s["rows"].items():
+            if sym in indices or not r.get("futExpiry"):
+                continue
+            by_expiry = r.get("futuresByExpiry")
+            nse = {pe: f for pe, f in (by_expiry or {}).items() if ok(sym, pe)}
+            if by_expiry:
+                r["futuresByExpiry"] = nse
+            if not ok(sym, r["futExpiry"]):
+                for k in ("futExpiry", "fut", "futScanShort", *near_only):
+                    r.pop(k, None)
+                if nse:
+                    pe = min(nse)
+                    r.update(futExpiry=pe, **nse[pe])
+            if r.get("ivExpiry") and not ok(sym, r["ivExpiry"]):
+                for k in iv:
+                    r.pop(k, None)
+
+
 # ---------------------------------------------------------------- summaries
 def summarise(snapshot: dict, include_expiries: bool = False) -> dict:
     """One small row per underlying: what the history and change pages need."""
@@ -889,6 +947,10 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             return
         sys.exit(f"No SPAN files (.spn/.zip named like nsccl.YYYYMMDD.i1.zip) in {raw_dir}")
 
+    # NSE: lot sizes first, their exact expiry dates tell a stock's NSE contracts from its BSE ones
+    indices = {*cfg.get("index_underlyings", []), *cfg.get("bse_only_indices", [])}
+    lots = {} if mcx else load_lots([raw_dir, ROOT / "raw", ROOT])
+
     # newest snapshot by (date, i1<i2<..<s)
     def fkey(p):
         d, s = snapshot_from_name(p.name)
@@ -898,9 +960,10 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     skipped = []
     for p in sorted(files, key=fkey, reverse=True):
         # v1: summaries keep every futures contract; mcx-v2: MCX price = near-month future, not the 000000 physical
+        # nse-stocks-v1: NSE expiries only for stocks
         # by content, not modification time: the cloud job copies MCX and backed-up NSE files in afresh every
         # run, which gives them a new time, and they'd be parsed again each time for nothing
-        stamp = f"{p.stat().st_size}-{file_digest(p)}-expiries-v1" + ("-mcx-v2" if mcx else "")
+        stamp = f"{p.stat().st_size}-{file_digest(p)}-expiries-v1" + ("-mcx-v2" if mcx else "-nse-stocks-v1")
         if latest is not None and manifest.get(p.name) == stamp:
             continue
         try:
@@ -913,6 +976,8 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             skipped.append(p.name)
             print(f"::warning::Skipping unreadable MCX SPAN file {p.name}: {e}")
             continue
+        if not mcx:
+            nse_only_stocks(snap, lots, indices)
         if latest is None:
             latest = snap
         summ = summarise(snap, include_expiries=True)  # every futures contract: BOD compares the same contract
@@ -940,6 +1005,8 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
     # ---- load all summaries, sorted oldest -> newest
     summaries = [json.loads(p.read_text()) for p in summaries_dir.glob("*.json")]
     summaries.sort(key=lambda s: snap_key(s["date"], s["snap"]))
+    if not mcx:
+        nse_only_history(summaries, lots, indices, set(latest["underlyings"]))
     latest_key = snap_key(latest["date"], latest["snapshot"])
     cur = next(s for s in reversed(summaries) if snap_key(s["date"], s["snap"]) == latest_key)
     summaries = [s for s in summaries if snap_key(s["date"], s["snap"]) <= latest_key]
@@ -960,6 +1027,8 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
             bod_snap = parse_span(bod_file)
             if not bod_snap["underlyings"]:
                 raise ValueError("no contracts found")
+            if not mcx:
+                nse_only_stocks(bod_snap, lots, indices)
         except (ParseError, zipfile.BadZipFile, EOFError, IndexError, ValueError) as e:
             print(f"::warning::Begin-of-day file {bod_file.name} unreadable, calculator shows the latest file only: {e}")
             bod_snap = None
@@ -1041,7 +1110,6 @@ def build(raw_dir: Path, rebuild: bool = False, api: Path | None = None, store: 
         if missing:
             print(f"mcx lot sizes: not in config.json mcx_lots, so in units: {', '.join(missing)}")
     else:
-        lots = load_lots([raw_dir, ROOT / "raw", ROOT])
         # BSE index contracts from config.json (NSE's files don't list them)
         for sym, lot in cfg.get("bse_lot_sizes", {}).items():
             u = latest["underlyings"].get(sym)

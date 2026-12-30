@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from build import is_nse_expiry, nse_only_history, nse_only_stocks  # noqa: E402
 from build import bod_vs_bod, build, load_mcx_margins, mcx_lot_table, prune_history, update_corporate_actions, ca_price_factor, history_ca_factors  # noqa: E402
 from span.margin import portfolio_margin  # noqa: E402
 from span.parser import parse_span, snapshot_from_name  # noqa: E402
@@ -839,6 +840,48 @@ class CorporateActionAdjustmentTests(unittest.TestCase):
         self.assertGreater(r["totalChgPct"], -5)  # a real change, not the -51% the bonus would show unadjusted
 
 
+class NseOnlyStocksTests(unittest.TestCase):
+    LOTS = {"CIPLA": {"20270125": 425, "20270223": 425, "JAN-27": 425}}
+    IDX = {"NIFTY", "SENSEX"}
+
+    def test_expiry_dates(self):
+        cipla = self.LOTS["CIPLA"]
+        for pe, nse in (("20261229", True), ("20261231", False), ("20270125", True), ("20270128", False)):
+            self.assertIs(is_nse_expiry(pe, cipla), nse, pe)
+            self.assertIs(is_nse_expiry(pe, {}), nse, pe)  # no contract file: by weekday
+
+    def test_snapshot(self):
+        def und(*pes):
+            return {"futures": [{"pe": pe} for pe in pes], "options": [{"pe": pe} for pe in pes]}
+        snap = {"underlyings": {"CIPLA": und("20261231", "20270125", "20270128"),
+                                "SENSEX": und("20261231", "20270128"), "NIFTY": und("20261231", "20270125"),
+                                "BSEONLY": und("20261231")}}
+        nse_only_stocks(snap, self.LOTS, self.IDX)
+        got = {s: [f["pe"] for f in u["futures"]] for s, u in snap["underlyings"].items()}
+        self.assertEqual(got, {"CIPLA": ["20270125"], "SENSEX": ["20261231", "20270128"],
+                               "NIFTY": ["20261231", "20270125"]})  # BSEONLY: no NSE futures, removed
+        self.assertEqual([o["pe"] for o in snap["underlyings"]["CIPLA"]["options"]], ["20270125"])
+
+    def test_saved_history(self):
+        def row(near, by=None):
+            return {"spot": 1511, "scanPct": 14.2, "futExpiry": near, "fut": 1513.49, "futScanShort": 213.94,
+                    "futScanLong": 215.19, "atmIv": 25.4, "ivExpiry": near, "expPct": 3.5,
+                    **({"futuresByExpiry": by} if by else {})}
+        by = {"20261231": {"fut": 1513.49, "futScanShort": 213.94}, "20270125": {"fut": 1519.3, "futScanShort": 215.05}}
+        s = [{"rows": {"CIPLA": row("20261126")}},  # oldest summaries: the BSE contract only
+             {"rows": {"CIPLA": row("20261231", dict(by)), "SENSEX": row("20261231", dict(by)),
+                       "DROPPED": row("20261229")}}]
+        nse_only_history(s, self.LOTS, self.IDX, {"CIPLA", "SENSEX"})
+        self.assertNotIn("DROPPED", s[1]["rows"])
+        old, new = s[0]["rows"]["CIPLA"], s[1]["rows"]["CIPLA"]
+        self.assertEqual((old["spot"], old["scanPct"]), (1511, 14.2))
+        self.assertNotIn("futExpiry", old)
+        self.assertEqual((new["futExpiry"], new["fut"], new["futScanShort"]), ("20270125", 1519.3, 215.05))
+        self.assertEqual(list(new["futuresByExpiry"]), ["20270125"])
+        self.assertNotIn("atmIv", new)
+        self.assertEqual(s[1]["rows"]["SENSEX"], row("20261231", by))
+
+
 class BodContractRollTests(unittest.TestCase):
     def test_same_contract_after_expiry(self):
         """Prev BOD's near-month expired overnight: compare today's contract with the same contract yesterday."""
@@ -1426,7 +1469,8 @@ class BanTests(unittest.TestCase):
             s = b["scrips"][0]
             self.assertEqual((b["tradeDate"], s["sym"], s["since"], s["base"]["date"], s["prev"]["date"]),
                              ("2026-11-27", "RELIANCE", "2026-11-27", "2026-11-26", "2026-11-26"))
-            self.assertEqual(len(s["deltas"]), len(rel["futures"]) + len(rel["options"]))
+            nse = [c for c in rel["futures"] + rel["options"] if is_nse_expiry(c["pe"], {})]  # not RELIANCE's BSE ones
+            self.assertEqual(len(s["deltas"]), len(nse))
             self.assertAlmostEqual(s["deltas"][key][0], was["d"][key])
             self.assertEqual(list(ban.load_store(tmp / "store" / "ban.json")["deltas"]), ["2026-11-26"])  # unneeded day dropped
         finally:

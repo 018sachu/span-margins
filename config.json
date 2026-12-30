@@ -10,6 +10,7 @@
     "BANKEX",
     "SENSEX50"
   ],
+  "bse_only_indices": ["FOCIT"],
   "exposure_index_pct": 2.0,
   "exposure_stock_pct": 3.5,
   "exposure_overrides_pct": {},
