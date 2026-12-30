@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Help · SPAN Margins</title>
-<meta name="description" content="How to use the SPAN Margins calculator: check margin, cover a margin shortfall, track net delta and the F&amp;O ban penalty, with screenshots and FAQs.">
+<meta name="description" content="How to use the SPAN Margins calculator: check margin, cover a margin shortfall, track net delta and the F&amp;O ban penalty, and check index option position limits, with screenshots and FAQs.">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 /* VOICE short quick-start card: plain words, few steps
@@ -71,13 +71,13 @@ footer{border-top:1px solid var(--line);font-size:13px;color:var(--mute)}
   <div>
     <p style="margin:0 0 14px;font-size:13.5px"><a href="/#/calculator">← Back to the calculator</a></p>
     <h1>SPAN Margins: quick guide</h1>
-    <p class="lede"><a href="/">SPAN Margins</a> shows the margin your NSE F&amp;O or MCX positions need, tells you what to close to cover a shortfall, and tracks your net delta during the day, including the F&amp;O ban penalty. Free, no login, runs in your browser.</p>
+    <p class="lede"><a href="/">SPAN Margins</a> shows the margin your NSE F&amp;O or MCX positions need, tells you what to close to cover a shortfall, and tracks your net delta during the day, including the F&amp;O ban penalty. It also checks index options against NSE's position limits. Free, no login, runs in your browser.</p>
   </div>
   <figure class="shot"><img src="img/c01-empty.webp" width="2560" height="1800" alt="SPAN Margins calculator: Add a position form, Positions list and the Margin shortfall card"></figure>
 </div></header>
 
 <nav class="toc" aria-label="Sections"><div class="scroll">
-  <a href="#margin">1. Check margin</a><a href="#shortfall">2. Cover a shortfall</a><a href="#delta">3. Track delta</a><a href="#faq">FAQs</a><a href="/#/calculator">Open the calculator →</a>
+  <a href="#margin">1. Check margin</a><a href="#shortfall">2. Cover a shortfall</a><a href="#delta">3. Track delta</a><a href="#limit">4. Position limit</a><a href="#faq">FAQs</a><a href="/#/calculator">Open the calculator →</a>
 </div></nav>
 
 <section class="sec band" id="margin"><div class="in two">
@@ -129,7 +129,29 @@ footer{border-top:1px solid var(--line);font-size:13px;color:var(--mute)}
   </div>
 </div></section>
 
-<section class="sec alt band faq" id="faq"><div class="in">
+<section class="sec alt band" id="limit"><div class="in two">
+  <div>
+    <h2>4. Check position limits (index options)</h2>
+    <p>NSE limits how large one client's (PAN's) index options position can be, for each index separately. It's measured by delta: value = quantity × delta × index price.</p>
+    <p><b>Long side</b> = bought calls + sold puts. <b>Short side</b> = sold calls + bought puts. <b>Net</b> = the difference.<br>
+    <b>Intraday:</b> net <span class="num">₹5,000 cr</span>, gross <span class="num">₹10,000 cr</span> a side. <b>End of day:</b> net <span class="num">₹1,500 cr</span>, gross <span class="num">₹10,000 cr</span> a side.</p>
+    <ol class="s">
+      <li>With <b>NSE</b> selected, add the client's index options in the calculator. Include positions held at other brokers.</li>
+      <li>Open <b>Shortfall</b>, choose <b>Position limit</b>, then the index and <b>Intraday</b> or <b>End of day</b>.</li>
+      <li>Type the live <b>Index price</b>; the box starts with the SPAN file's price. Check the <b>Repo rate</b>. <b>As of</b> follows the clock, and volatility comes from the day's first SPAN file.</li>
+      <li>Read how much of each limit is used. If one is exceeded, the plan shows the lots to cut to get down to 99.8% of it: sold options first, most delta per lot first, then bought ones.</li>
+      <li>Edit any lots, then <b>Apply to calculator positions</b>. Place the actual trades with your broker.</li>
+    </ol>
+    <p><b>Example:</b> 60,000 lots of a sold NIFTY 26000 PE come to <span class="num dn">₹5,347 cr</span> net, 106.9% of the intraday limit. Buying back 4,007 lots brings it to <span class="num up">₹4,990 cr</span>.</p>
+    <div class="tip">If NSE finds an intraday breach, it checks again 15 minutes later, so be back within the limit by then. After <b>14:45</b> there is no second check.</div>
+  </div>
+  <div class="pics">
+    <figure class="shot"><img src="img/e01-limit-form.webp" width="1512" height="1026" alt="Position limit selected: index NIFTY, Intraday, index price, repo rate and time" loading="lazy"></figure>
+    <figure class="shot"><img src="img/e02-limit-result.webp" width="864" height="1870" alt="Net position at 106.9% of the limit, brought to 4,990 crore by buying back 4,007 lots" loading="lazy"><figcaption>Limit exceeded, and the lots to cut (27 Nov 2026 SPAN file)</figcaption></figure>
+  </div>
+</div></section>
+
+<section class="sec band faq" id="faq"><div class="in">
   <h2>FAQs</h2>
   <input id="q" type="search" placeholder="Search, e.g. broker, BOD, penalty" aria-label="Search the questions">
   <p id="nores">No question matches. Try another word.</p>
@@ -137,7 +159,7 @@ footer{border-top:1px solid var(--line);font-size:13px;color:var(--mute)}
 </div></section>
 
 <footer class="band"><div class="in">
-  <p>Screenshots and figures from 9 Dec 2026 end-of-day SPAN file; yours will differ. Margins are estimates, not investment advice. SPAN® is a registered trademark of CME Group.</p>
+  <p>Screenshots and figures from the 9 Dec 2026 end-of-day SPAN file (position limit: 27 Nov 2026); yours will differ. Margins are estimates, not investment advice. SPAN® is a registered trademark of CME Group.</p>
 </div></footer>
 
 <dialog id="zoom"><button type="button" id="zclose">Close</button><img id="zimg" alt=""></dialog>

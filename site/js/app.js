@@ -1499,7 +1499,7 @@ async function shortfallPage() {
       return;
     }
     $("#sfResult").innerHTML = `${head}
-      <div class="scroll" style="margin-top:14px"><table id="sfPlan">
+      <div class="scroll" style="margin-top:14px"><table${L ? ' class="lmplan"' : ""} id="sfPlan">
         <tr><th>Contract</th><th>Action</th><th class="num" title="Lots to cut; type any number up to what you hold">Cut / held</th>${L ? "" : '<th class="num">Left</th>'}${L ? '<th class="num" title="How much this cut changes the net FutEq position value">Effect</th>' : d ? '<th class="num" title="How much this cut changes the net delta, in units">Delta</th>' : '<th class="num" title="How much less the plan frees without this row\'s cut">Frees</th>'}</tr>
         ${shownRows.map((i) => {
           const p = active[i], lot = lotOf(p), held = Math.abs(p.qty) / lot, c = cuts[i] / lot;

@@ -12,7 +12,11 @@ const faqs=[
 ["How is the F&O ban penalty calculated?","Futures-equivalent position (lots × delta) at the start vs now, both at NSE's 2 PM file deltas. If it grew or changed sign: 1% of increase × price, min ₹5,000, max ₹1,00,000 per stock per day, plus 18% GST."],
 ["I cut other contracts but still see a WARNING. Why?","A contract added today that increases delta is a violation by itself. Cut that contract, or add ones that reduce delta by at least as much."],
 ["Does \"Apply to calculator positions\" place orders?","No. It only updates the calculator. Place the trades with your broker."],
-["Are prices and deltas live?","No. They come from the latest SPAN file and change when a new file is published."]
+["Are prices and deltas live?","No. They come from the latest SPAN file and change when a new file is published."],
+["What isn't counted in the position limit check?","Index futures, options that have expired and, for End of day, options expiring that day. It also leaves out the extra room NSE gives for cash and shares held, so a client shown over a limit may still be within theirs."],
+["Can a client go over a position limit without trading?","Yes. Deltas and the index price move during the day, fastest near expiry. Check again after a big move."],
+["What happens if a position limit is breached?","An end-of-day breach attracts an Additional Surveillance Deposit (ASD), blocked for a month. An intraday breach on an expiry day attracts 1.5 times the ASD. The site doesn't work out the ASD amount."],
+["Where do the position limit deltas come from?","They're worked out with Black-Scholes, as in NSE circular NSE/SURV/70553, using the index price, repo rate, time to expiry and the previous trading day's volatility. If the day's first SPAN file is missing, the SPAN file's own deltas are used and the page says so."]
 ];
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 document.getElementById('faqlist').innerHTML=faqs.map(([q,a],i)=>`<details id="faq-${i+1}"><summary>${esc(q)}</summary><div class="a">${esc(a)}</div></details>`).join('');

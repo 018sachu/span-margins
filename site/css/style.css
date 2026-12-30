@@ -337,3 +337,6 @@ a.stat.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accen
 .lmgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 12px; }
 .lmgrid label { display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; font-size: 12px; color: var(--dim); min-width: 0; }
 .lmgrid input { width: 100%; box-sizing: border-box; }
+/* the position limit plan: tighter cells, so the last column fits the card */
+#sfPlan.lmplan th, #sfPlan.lmplan td { padding-left: 3px; padding-right: 3px; }
+#sfPlan.lmplan th { letter-spacing: 0; }
