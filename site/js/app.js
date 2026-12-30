@@ -1739,24 +1739,28 @@ async function bodPage() {
   const d1 = iso2date(bod.prevDate), d2 = iso2date(bod.date);
   const monthLabel = selectedExpiry ? `future expiring ${pe2date(selectedExpiry)}` : `${MONTH_NAMES[month].toLowerCase()} future`;
   // the top boxes, two ways: margin per lot in rupees (moves with the price too) and SPAN + exposure % of price
+  const moved = (r, k, d) => r[k] != null && r[k] * d > 0.005; // d: 1 up, -1 down
   const tally = (k) => {
     const w = bod.rows.filter((r) => r[k] != null), by = [...w].sort((a, b) => b[k] - a[k]);
-    return { k, ups: w.filter((r) => r[k] > 0.005).length, downs: w.filter((r) => r[k] < -0.005).length,
+    return { k, ups: w.filter((r) => moved(r, k, 1)).length, downs: w.filter((r) => moved(r, k, -1)).length,
       rise: by[0]?.[k] > 0.005 ? by[0] : null, fall: by.at(-1)?.[k] < -0.005 ? by.at(-1) : null };
   };
   const TR = tally("totalChgPct"), TP = tally("mPctChg");
   const MP = `SPAN + ${MCX ? "ELM" : "exp"} %`;
   // summary: one row per way of measuring, Up / Down / Biggest rise / Biggest fall across
   const who = (x, k, unit) => (x ? `<b>${esc(x.sym)}</b> ${signed(x[k], 2, unit)}${caTag(x.ca)}` : '<span class="muted">none</span>');
+  // the counts are buttons: each lists its underlyings in the table below
+  const cnt = (t, label, d) => { const n = d > 0 ? t.ups : t.downs, w = d > 0 ? "up" : "down";
+    return n ? `<button class="cnt ${w}" data-k="${t.k}" data-d="${d}" data-l="${esc(label)}" data-n="${n}" aria-pressed="false" title="List the ${n} with ${esc(label)} ${w}">${n}</button>` : `<span class="${w}">0</span>`; };
   const sumRow = (t, label, hint, unit) => `<div class="row"><div class="h" title="${hint}">${label}</div>
-    <div class="c" data-h="Up"><span class="up">${t.ups}</span></div><div class="c" data-h="Down"><span class="down">${t.downs}</span></div>
+    <div class="c" data-h="Up">${cnt(t, label, 1)}</div><div class="c" data-h="Down">${cnt(t, label, -1)}</div>
     <div class="c w" data-h="Biggest rise">${who(t.rise, t.k, unit)}</div><div class="c w" data-h="Biggest fall">${who(t.fall, t.k, unit)}</div></div>`;
   const pchg = (x) => (x == null ? '<span class="muted">–</span>'
     : `<span class="${x > 0 ? "gain" : x < 0 ? "loss" : "muted"}">${x > 0 ? "+" : ""}${num(x)}%</span>`);
   const money = (x) => (x == null ? "–" : inr(x));
   const moneyChg = (x) => (x == null ? '<span class="muted">–</span>'
     : `<span class="${x > 0 ? "up" : x < 0 ? "down" : "muted"}">${x > 0 ? "+" : x < 0 ? "−" : ""}${inr(Math.abs(x))}</span>`);
-  let filter = "all", q = "", sortKey = "mPctChg", dir = -1;
+  let filter = "all", q = "", sortKey = "mPctChg", dir = -1, move = null; // move: the count clicked, {k, d, l, n}
   // corporate actions of F&O stocks with an ex-date from the previous BOD onwards (NSE's daily bc file)
   let caLine = "";
   if (!MCX) {
@@ -1785,7 +1789,7 @@ async function bodPage() {
       ${sumRow(TR, "Margin ₹ / lot", "Rupee margin on one lot. Moves with the price as well as with SPAN and exposure rates", "%")}
       ${sumRow(TP, MP, `${MP} of price: changes only when the exchange's rates change`, " pp")}
     </div>
-    <div class="card">
+    <div class="card" id="bodCard">
       <div class="toolbar" style="margin-bottom:10px">
         <span class="muted" style="font-size:13px">Futures expiry</span>
         <div class="chips" id="bodMonth">${selectedExpiry
@@ -1797,6 +1801,7 @@ async function bodPage() {
         <div class="chips"><button data-f="all" class="on">All</button><button data-f="index">Indices</button><button data-f="stock">${MCX ? "Commodities" : "Stocks"}</button></div>
         <span class="muted" style="font-size:12px">pp = percentage points. Margin rising is red. Click a row for its history.</span>
       </div>
+      <div id="bodMove" class="bodmove" hidden></div>
       <div class="scroll" id="bodBox"><table id="bodT" class="compact pin1"></table></div>
     </div>`;
 
@@ -1809,7 +1814,16 @@ async function bodPage() {
     ["expPct", `${EXPO}<br>%`], ["iv", "ATM<br>IV %"], ["ivChg", "IV<br>chg"],
   ];
   function draw() {
-    let rows = bod.rows.filter((r) => (filter === "all" || (filter === "index") === idx.has(r.sym)) && r.sym.includes(q));
+    let rows = bod.rows.filter((r) => (filter === "all" || (filter === "index") === idx.has(r.sym)) && r.sym.includes(q)
+      && (!move || moved(r, move.k, move.d)));
+    app.querySelectorAll(".bodsum .cnt").forEach((b) => b.setAttribute("aria-pressed", String(!!move && b.dataset.k === move.k && +b.dataset.d === move.d)));
+    const mv = $("#bodMove");
+    mv.hidden = !move;
+    if (move) {
+      mv.innerHTML = `<span>Showing <b>${rows.length === move.n ? move.n : `${rows.length} of ${move.n}`}</b> with <b>${esc(move.l)}</b>
+        <b class="${move.d > 0 ? "up" : "down"}">${move.d > 0 ? "up" : "down"}</b></span> <button class="linkbtn" id="bodMoveX">Show all</button>`;
+      $("#bodMoveX").onclick = () => showMove(null);
+    }
     rows.sort((a, b) => (sortKey === "sym" ? dir * a.sym.localeCompare(b.sym) : dir * ((a[sortKey] ?? -1e15) - (b[sortKey] ?? -1e15))));
     $("#bodT").innerHTML = `<tr>${cols().map(([k, l]) => `<th class="sort ${k === "sym" ? "" : "num"}" data-k="${k}">${l}${k === sortKey ? (dir < 0 ? " ↓" : " ↑") : ""}</th>`).join("")}</tr>` +
       rows.map((r) => {
@@ -1846,8 +1860,22 @@ async function bodPage() {
     $("#bodT").querySelectorAll("tr[data-s]").forEach((tr) => (tr.onclick = () => (location.hash = `#/history/${encodeURIComponent(tr.dataset.s)}`)));
   }
   $("#q").oninput = (e) => { q = e.target.value.trim().toUpperCase(); draw(); };
-  app.querySelectorAll(".chips button").forEach((b) => (b.onclick = () => {
-    filter = b.dataset.f; app.querySelectorAll(".chips button").forEach((x) => x.classList.toggle("on", x === b)); draw();
+  // a count: only its underlyings, biggest move first, search and type cleared so the list matches the number;
+  // clicked again: back to all
+  function showMove(m) {
+    move = m; sortKey = m ? m.k : "mPctChg"; dir = m ? -m.d : -1;
+    q = $("#q").value = ""; filter = "all";
+    app.querySelectorAll(".chips button[data-f]").forEach((x) => x.classList.toggle("on", x.dataset.f === "all"));
+    draw();
+  }
+  app.querySelectorAll(".bodsum .cnt").forEach((b) => (b.onclick = () => {
+    const { k, d, l, n } = b.dataset;
+    if (move && move.k === k && move.d === +d) { showMove(null); return; }
+    showMove({ k, d: +d, l, n: +n });
+    $("#bodCard").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+  }));
+  app.querySelectorAll(".chips button[data-f]").forEach((b) => (b.onclick = () => {
+    filter = b.dataset.f; app.querySelectorAll(".chips button[data-f]").forEach((x) => x.classList.toggle("on", x === b)); draw();
   }));
   draw();
 }
