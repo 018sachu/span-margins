@@ -1080,7 +1080,7 @@ async function shortfallPage() {
   const today = S.meta.latest.date.replace(/-/g, "");
   app.innerHTML = `
     <h1>Cover a shortfall or reduce delta</h1>
-    <p class="lede" id="lmLede" hidden>Checks one client's index options against NSE's position limits and picks which to cut if one is exceeded: the most delta per lot first, so there are the fewest lots to trade. Bought options are kept unless you allow selling them.</p>
+    <p class="lede" id="lmLede" hidden>Checks one client's index options against NSE's position limits and picks which to cut if one is exceeded: the most delta per lot first, so there are the fewest lots to trade. Sold options are cut first, then bought ones.</p>
     <p class="lede" id="sfLede">Enter the margin shortfall your broker shows, or switch to Delta and enter how much net delta to reduce. This picks the ideal calculator positions to cut, one lot
       at a time: nearest expiry first; within it, out-of-the-money sold options with the least premium left, then the rest (other sold options: those that cost the least premium to buy back for the margin they free). A sold call and a sold put of the same expiry (a strangle, an iron condor) are cut together, lot for lot, so the position stays balanced; the last lot is cut on one side only if that is enough. Among premiums within a few paise of each other, one contract is finished before the next, so there are fewer to trade. Bought options are kept unless you allow selling them. Uses ${XN}'s ${esc(SNAP[spanFile().snap] || spanFile().snap)} SPAN file of ${iso2date(spanFile().date)}${S.meta.bod ? ` (${useBod() ? "BOD" : "latest"}, as set in the <a href="#/calculator">calculator</a>)` : ""}.</p>
     <div class="grid2">
@@ -1107,7 +1107,6 @@ async function shortfallPage() {
             <div class="toolbar" style="margin:12px 0 0;gap:8px"><div class="chips" id="lmWhen" role="group" aria-label="Limit"><button data-w="intraday" title="Net ₹5,000 cr, gross ₹10,000 cr a side">Intraday</button><button data-w="eod" title="Net ₹1,500 cr, gross ₹10,000 cr a side">End of day</button></div></div>
             <div class="lmgrid">
               <label>Index price<input id="lmSpot" inputmode="decimal" autocomplete="off"></label>
-              <label title="Previous day's annualised volatility: the higher of the index's and its future's, filled in from the begin-of-day SPAN file (same as the last column of NSE's FOVOLT file)">Volatility, % a year<input id="lmVol" inputmode="decimal" autocomplete="off" placeholder="blank: SPAN deltas"></label>
               <label title="The latest RBI repo rate">Repo rate, %<input id="lmRate" inputmode="decimal" autocomplete="off"></label>
               <label>As of (IST)<input id="lmAt" type="datetime-local"></label>
             </div>
@@ -1219,9 +1218,12 @@ async function shortfallPage() {
     document.querySelectorAll("#lmWhen button").forEach((x) => { x.classList.toggle("on", x.dataset.w === lmWhen); x.setAttribute("aria-pressed", x.dataset.w === lmWhen); });
     $("#sfByDelta").hidden = !byDelta();
     $("#sfCashL").style.display = mode === "margin" ? "flex" : "none";
+    // position limit: bought options may always be sold; the other modes keep the person's own choice
+    longBox.disabled = byLimit();
+    try { longBox.checked = byLimit() || localStorage.getItem(LONG_KEY) === "1"; } catch { if (byLimit()) longBox.checked = true; }
   };
   const otmTxt = (p) => (isOtmShort(S.contracts[p.u], p) ? ' <span class="muted">· OTM</span>' : "");
-  const locked = (p) => isLongOption(p) && !longBox.checked;
+  const locked = (p) => isLongOption(p) && !byLimit() && !longBox.checked;
   const price = (p) => posContract(p)?.p || 0;
   const lotsTxt = (p, units) => (p.lot > 1 ? `${num(units / p.lot, 0)}` : num(units, 0));
   const naked = unhedgedUnits(active);
@@ -1332,29 +1334,42 @@ async function shortfallPage() {
   if (byLimit()) drawPos(); // the list depends on the index picked
   // Volatility: the begin-of-day SPAN file carries NSE's previous-day "Applicable Annualised Volatility" (the FOVOLT
   // file's last column, to 4 decimals), one figure per underlying. Later files move it with the day's prices.
-  let volFrom = null; // the BOD file the box was filled from; null once typed over
+  let bodVol = null; // { v, date } for the index picked; null if there's no BOD file: the SPAN file's deltas are used
   const fillVol = async () => {
     const u = lmSym.value, first = S.meta.bod || (S.meta.latest.snap === "i1" ? S.meta.latest : null);
-    volFrom = null; $("#lmVol").value = "";
+    bodVol = null;
     if (!u || !first) return;
     try {
       const c = await loadContracts(S.meta.bod ? contractCache.bod : contractCache.latest, !!S.meta.bod, u);
       if (S.meta.bod && !S.meta.bod.underlyings?.includes(u)) return; // came from the latest file instead
       const v = c.options.find((o) => o.v)?.v;
-      if (!v || !document.contains(lmSym) || lmSym.value !== u || $("#lmVol").value) return; // moved on, or typed meanwhile
-      $("#lmVol").value = +(v * 100).toFixed(2);
-      volFrom = first;
+      if (!v || !document.contains(lmSym) || lmSym.value !== u) return; // moved on meanwhile
+      bodVol = { v, date: first.date };
       if (byLimit()) run();
-    } catch { /* stays blank: the SPAN file's deltas are used */ }
+    } catch { /* the SPAN file's deltas are used */ }
   };
-  // the time of the check, in IST whatever the computer's time zone; the page's own clock when the box is empty
+  // the time of the check, in IST whatever the computer's time zone. The box follows the clock until a time is typed in
+  // it, and again once it's emptied.
+  const nowIST = () => new Date(Date.now() + 198e5).toISOString().slice(0, 16);
+  let ownTime = false;
+  $("#lmAt").value = nowIST();
+  $("#lmAt").addEventListener("input", () => { ownTime = !!$("#lmAt").value; });
+  const clock = setInterval(() => {
+    const box = $("#lmAt");
+    if (!document.contains(lmSym)) { clearInterval(clock); return; } // left the page
+    // waits while a time is being typed or a plan has been edited by hand, which a new plan would undo
+    if (ownTime || !byLimit() || document.activeElement === box || $("#sfResult").contains(document.activeElement)
+      || cuts.some((c, i) => c !== suggested[i]) || box.value === nowIST()) return;
+    box.value = nowIST();
+    run();
+  }, 5000);
   const limitTime = () => {
-    const t = $("#lmAt").value || new Date(Date.now() + 198e5).toISOString().slice(0, 16);
+    const t = $("#lmAt").value || nowIST();
     return { date: t.slice(0, 10).replace(/-/g, ""), min: +t.slice(11, 13) * 60 + +t.slice(14, 16) };
   };
   // everything the check needs, from the boxes; deltas per active position (0 where it isn't counted)
   function limitInputs() {
-    const u = lmSym.value, at = limitTime(), eod = lmWhen === "eod", spot = numOf("#lmSpot"), vol = numOf("#lmVol") / 100, rate = numOf("#lmRate") / 100;
+    const u = lmSym.value, at = limitTime(), eod = lmWhen === "eod", spot = numOf("#lmSpot"), vol = bodVol?.v || 0, rate = numOf("#lmRate") / 100;
     let gone = 0, missing = 0;
     const deltas = active.map((p) => {
       if (!inPlan(p)) return 0;
@@ -1383,10 +1398,10 @@ async function shortfallPage() {
       active.forEach((p, i) => { const v = Math.sign(p.qty) * (Math.abs(p.qty) - c[i]) * LM.deltas[i] * LM.spot; if (v > 0) long += v; else short -= v; });
       return { long, short, net: long - short };
     };
-    $("#lmNote").innerHTML = [LM.vol && volFrom ? `Volatility filled in from NSE's begin-of-day SPAN file of ${iso2date(volFrom.date)}: the previous trading day's figure.` : "", LM.vol ? "Deltas worked out as in the circular (Black-Scholes, whole minutes to 15:30 on expiry)." : "<b>Using the SPAN file's deltas</b>, which can differ from NSE's. Enter the previous day's volatility to work them out as the circular does.",
+    $("#lmNote").innerHTML = [LM.vol ? `Volatility ${num(LM.vol * 100, 2)}% a year, the previous trading day's figure, from NSE's begin-of-day SPAN file of ${iso2date(bodVol.date)}.` : "", LM.vol ? "Deltas worked out as in the circular (Black-Scholes, whole minutes to 15:30 on expiry)." : "<b>Using the SPAN file's deltas</b>, which can differ from NSE's. No begin-of-day file was found to take the volatility from.",
       LM.gone ? `${LM.gone} position${LM.gone > 1 ? "s" : ""} expired${LM.eod ? " or expiring today" : ""}: not counted.` : "",
       LM.missing ? `${LM.missing} not in this SPAN file, so counted as zero delta.` : ""].filter(Boolean).join(" ");
-    const plan = planLimit(active, LM.deltas, LM.spot, LM.limits, { aim: LIMIT_AIM, allowed: (p) => inPlan(p) && !p.keep, sellLongOptions: longBox.checked, unhedgedFirst: nakedBox.checked });
+    const plan = planLimit(active, LM.deltas, LM.spot, LM.limits, { aim: LIMIT_AIM, allowed: (p) => inPlan(p) && !p.keep, sellLongOptions: true, unhedgedFirst: nakedBox.checked });
     LM.before = plan.before;
     suggested = plan.cut; cuts = [...suggested]; together = false;
     order = active.map((p, i) => i).filter((i) => inPlan(active[i]) && LM.deltas[i] && !active[i].keep && !locked(active[i]))
@@ -1414,7 +1429,7 @@ async function shortfallPage() {
     try {
       localStorage.setItem(AMT_KEY, amt.value);
       localStorage.setItem(CASH_KEY, cashBox.checked ? "1" : "0");
-      localStorage.setItem(LONG_KEY, longBox.checked ? "1" : "0");
+      if (!byLimit()) localStorage.setItem(LONG_KEY, longBox.checked ? "1" : "0");
       localStorage.setItem(NAKED_KEY, nakedBox.checked ? "1" : "0");
     } catch {}
     if (byLimit()) { runLimit(); return; }
@@ -1556,9 +1571,8 @@ async function shortfallPage() {
   dAmt.addEventListener("input", () => { exact = null; run(); });
   lmSym.onchange = () => { sfSet("lsym", lmSym.value); showAll = false; fillLimitSym(); drawPos(); run(); fillVol(); };
   document.querySelectorAll("#lmWhen button").forEach((x) => (x.onclick = () => { lmWhen = x.dataset.w; sfSet("lwhen", lmWhen); showAll = false; drawMode(); run(); }));
-  $("#lmVol").addEventListener("input", () => { volFrom = null; });
   fillVol();
-  for (const id of ["lmSpot", "lmVol", "lmRate", "lmAt"]) $(`#${id}`).addEventListener("input", run);
+  for (const id of ["lmSpot", "lmRate", "lmAt"]) $(`#${id}`).addEventListener("input", run);
   drawMode();
   amt.addEventListener("input", run);
   cashBox.addEventListener("change", run);
