@@ -54,7 +54,8 @@
   "2026-12-24",
   "2026-12-28",
   "2026-12-29",
-  "2026-12-30"
+  "2026-12-30",
+  "2026-12-31"
  ],
  "actions": [
   {
@@ -1442,6 +1443,12 @@
    "exDate": "2027-01-01",
    "recordDate": "2027-01-01",
    "purpose": "INT DIV - RS 6 PER SHARE"
+  },
+  {
+   "sym": "KAMAHOLD",
+   "exDate": "2027-01-01",
+   "recordDate": "2027-01-01",
+   "purpose": "BUY BACK"
   },
   {
    "sym": "STYLAMIND",
