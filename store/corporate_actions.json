@@ -55,7 +55,8 @@
   "2026-12-28",
   "2026-12-29",
   "2026-12-30",
-  "2026-12-31"
+  "2026-12-31",
+  "2027-01-01"
  ],
  "actions": [
   {
@@ -1451,10 +1452,22 @@
    "purpose": "BUY BACK"
   },
   {
+   "sym": "SCPL",
+   "exDate": "2027-01-07",
+   "recordDate": "2027-01-07",
+   "purpose": "FVSPLT FRM RS 10 TO RS 5"
+  },
+  {
    "sym": "STYLAMIND",
    "exDate": "2027-01-08",
    "recordDate": "2027-01-08",
    "purpose": "FVSPLT FRM RS 5 TO RE 1"
+  },
+  {
+   "sym": "MONARCH",
+   "exDate": "2027-01-11",
+   "recordDate": "2027-01-11",
+   "purpose": "FVSPLT FRM RS 10 TO RS 2"
   }
  ]
 }
